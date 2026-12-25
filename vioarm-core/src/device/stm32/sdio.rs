@@ -161,7 +161,7 @@ impl SdioBehavior {
     fn start_transfer(&mut self, view: &mut Registers<&mut [u32]>, idx: u32, sta: &mut u32) {
         self.last_arg = view.get(0x08);
         let dlen = view.get(DLEN) as usize;
-        let write = view.get(DCTRL) & DCTRL_DTDIR != 0;
+        let write = view.get(DCTRL) & DCTRL_DTDIR == 0;
         self.multi = idx == 18 || idx == 25;
         self.fifo.clear();
         if dlen == 0 {
@@ -634,7 +634,7 @@ mod tests {
         // Enable DATAEND.
         write_word(&mut s, base + 0x3C, 1 << 8); // MASK DATAENDIE
         write_word(&mut s, base + 0x28, 512); // DLEN
-        write_word(&mut s, base + 0x2C, 0x0000_0001); // DCTRL DTEN
+        write_word(&mut s, base + 0x2C, 0x0000_0003); // DCTRL DTEN
         write_word(&mut s, base + 0x0C, (17 | (1 << 6)) | (1 << 10)); // CMD17 READ_SINGLE_BLOCK + CPSMEN
                                                                       // The paced path streams 512 + 2 CRC bytes, then completes.
         for _ in 0..1200 {
@@ -685,7 +685,11 @@ mod tests {
         write_word(&mut s, B + 0x08, 0); // ARG: block 0
         write_word(&mut s, B + super::DLEN, 9);
         write_word(&mut s, B + super::DTIMER, 0x2C);
-        write_word(&mut s, B + super::DCTRL, super::DCTRL_DTEN);
+        write_word(
+            &mut s,
+            B + super::DCTRL,
+            super::DCTRL_DTEN | super::DCTRL_DTDIR,
+        );
         write_word(&mut s, B + CMD, (17 | (1 << 6)) | (1 << 10)); // CMD17
                                                                   // Stream the payload + CRC bytes, then drain.
         for _ in 0..40 {
@@ -715,7 +719,11 @@ mod tests {
         assert_eq!(read_word(&mut s, B + super::RESP1) & 0xFF, 0x01);
         // Subsequent read should still work via block read
         write_word(&mut s, B + super::DLEN, 512);
-        write_word(&mut s, B + super::DCTRL, super::DCTRL_DTEN);
+        write_word(
+            &mut s,
+            B + super::DCTRL,
+            super::DCTRL_DTEN | super::DCTRL_DTDIR,
+        );
         write_word(&mut s, B + CMD, (17 | (1 << 6)) | (1 << 10)); // CMD17
         for _ in 0..1200 {
             s.tick(1);
@@ -753,7 +761,7 @@ mod tests {
         let pattern: Vec<u8> = (0..2048).map(|i| ((i * 7 + 3) & 0xFF) as u8).collect();
         write_word(&mut s, base + 0x08, 10 * 512); // ARG block 10
         write_word(&mut s, base + 0x28, 2048); // DLEN
-        write_word(&mut s, base + 0x2C, 0x0000_0003); // DCTRL DTEN|DTDIR
+        write_word(&mut s, base + 0x2C, 0x0000_0001); // DCTRL DTEN|DTDIR
         data_cmd(&mut s, base, 25);
         for b in &pattern {
             s.write(base + super::FIFO, *b).unwrap();
@@ -774,7 +782,7 @@ mod tests {
         write_word(&mut s, base + 0x38, 0xFFFF_FFFF); // ICR clears
         write_word(&mut s, base + 0x08, 10 * 512);
         write_word(&mut s, base + 0x28, 2048);
-        write_word(&mut s, base + 0x2C, 0x0000_0001); // DCTRL DTEN read
+        write_word(&mut s, base + 0x2C, 0x0000_0003); // DCTRL DTEN read
         data_cmd(&mut s, base, 18);
         let streamed = tick_until(&mut s, base, 1 << 10, 9000);
         assert_eq!(streamed, 2056, "2056 staged bytes at 1 per tick");
@@ -819,7 +827,7 @@ mod tests {
             write_word(s, base + 0x38, 0xFFFF_FFFF); // ICR clears stale flags
             write_word(s, base + 0x08, 0);
             write_word(s, base + 0x28, 512);
-            write_word(s, base + 0x2C, 0x0000_0001);
+            write_word(s, base + 0x2C, 0x0000_0003);
             data_cmd(s, base, 17);
             // `CMD13` polls tran state mid-transfer without clashing.
             data_cmd(s, base, 13);
@@ -849,7 +857,7 @@ mod tests {
         write_word(&mut s, base + 0x08, 0);
         write_word(&mut s, base + 0x28, 512);
         write_word(&mut s, base + 0x24, 10); // DTIMER far short of 1024
-        write_word(&mut s, base + 0x2C, 0x0000_0001);
+        write_word(&mut s, base + 0x2C, 0x0000_0003);
         data_cmd(&mut s, base, 17);
         tick_until(&mut s, base, 1 << 3, 100);
         assert_eq!(read_word(&mut s, base + 0x34) & (1 << 8), 0, "no DATAEND");
@@ -864,13 +872,13 @@ mod tests {
         let mut s = Sdio::new_for::<Stm32f103>();
         write_word(&mut s, base + 0x08, 0);
         write_word(&mut s, base + 0x28, 9);
-        write_word(&mut s, base + 0x2C, 0x0000_0001);
+        write_word(&mut s, base + 0x2C, 0x0000_0003);
         data_cmd(&mut s, base, 17);
         for _ in 0..5 {
             s.tick(1);
         }
         // A write command into the running read: refused.
-        write_word(&mut s, base + 0x2C, 0x0000_0003);
+        write_word(&mut s, base + 0x2C, 0x0000_0001);
         data_cmd(&mut s, base, 24);
         assert_ne!(read_word(&mut s, base + 0x34) & (1 << 2), 0, "CTIMEOUT");
         // The read still streams to its end (9 + 2 bytes, all zeros here).

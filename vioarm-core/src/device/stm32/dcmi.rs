@@ -43,10 +43,6 @@ impl Behavior for DcmiBehavior {
             }
             if !en {
                 self.pending = false;
-                view.set(0x04, view.get(0x04) & !RIS_FRAMERI); // RIS at 0x04? Check SVD: RIS at 0x08? For H7 DCMI RIS at 0x04?
-                                                               // Actually for H7 DCMI, RIS at 0x08, ICR at 0x0C
-                                                               // We handle both
-                view.set(0x08, view.get(0x08) & !RIS_FRAMERI);
             }
         }
         if offset == 0x14 {
@@ -57,10 +53,8 @@ impl Behavior for DcmiBehavior {
             }
             return 0;
         }
-        // ISR W1C at 0x08
-        if offset == 0x08 && word & RIS_FRAMERI != 0 {
-            view.set(0x08, view.get(0x08) & !RIS_FRAMERI);
-            self.pending = false;
+        // RIS at 0x08 is read-only (cleared via ICR at 0x14, RM0090 §15.7.3).
+        if offset == 0x08 {
             return view.get(0x08);
         }
         word
@@ -78,7 +72,11 @@ impl Behavior for DcmiBehavior {
             self.staged.push_back((value & 0xFF) as u8);
         }
     }
-    fn on_read(&mut self, _view: &mut Registers<&mut [u32]>, offset: u32, value: u32) -> u32 {
+    fn on_read(&mut self, view: &mut Registers<&mut [u32]>, offset: u32, value: u32) -> u32 {
+        // MIS at 0x10 is RIS (0x08) & IER (0x0C) (RM0090 §15.7.5).
+        if offset == 0x10 {
+            return view.get(0x08) & view.get(0x0C);
+        }
         // Snapshot data: one pop per word read (lanes share a counter,
         // like AES `DOUTR` — firmware always reads `DR` as words).
         if offset == DR {
@@ -105,6 +103,9 @@ impl Behavior for DcmiBehavior {
     }
     fn reset(&mut self) {
         self.pending = false;
+        self.staged.clear();
+        self.dr_word = 0;
+        self.dr_lane = 0;
     }
 }
 

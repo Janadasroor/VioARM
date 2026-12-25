@@ -101,7 +101,7 @@ impl Behavior for IwdgBehavior {
         if !self.running {
             return;
         }
-        let div = 1u64 << (view.get(PR) & 0x7);
+        let div = 4u64 << (view.get(PR) & 0x7).min(6);
         self.psc_phase += delta;
         let mut steps = self.psc_phase / div;
         self.psc_phase %= div;
@@ -168,8 +168,8 @@ impl Behavior for WwdgBehavior {
     ) -> u32 {
         match offset {
             WSR => {
-                // Any write clears EWIF (and with it the WWDG interrupt).
-                0
+                // EWIF is rc_w0: only writing 0 clears it (RM0090 §22.6.3).
+                view.merged(WSR, val, shift) & EWIF
             }
             WCR if shift == 0 => {
                 let was_running = view.get(WCR) & WDGA != 0;
@@ -399,10 +399,10 @@ mod tests {
         let (mut i, reset) = armed();
         // RLR ticks bring the counter to zero; the next tick underflows.
         for _ in 0..0x100 {
-            i.tick(1);
+            i.tick(4);
             assert!(!*reset.lock().unwrap_or_else(|e| e.into_inner()));
         }
-        i.tick(1);
+        i.tick(4);
         assert!(
             *reset.lock().unwrap_or_else(|e| e.into_inner()),
             "underflow latches the reset"
@@ -414,16 +414,16 @@ mod tests {
         let (mut i, reset) = armed();
         // Halfway down, the 0xAAAA key reloads the counter from RLR.
         for _ in 0..0x80 {
-            i.tick(1);
+            i.tick(4);
         }
         write_word(&mut i, IWDG_BASE, 0xAAAA);
         // A full RLR period (0x100 ticks) brings the counter to zero; the
         // next tick underflows.
         for _ in 0..0x100 {
-            i.tick(1);
+            i.tick(4);
             assert!(!*reset.lock().unwrap_or_else(|e| e.into_inner()));
         }
-        i.tick(1);
+        i.tick(4);
         assert!(
             *reset.lock().unwrap_or_else(|e| e.into_inner()),
             "resets after the reloaded period"
@@ -452,15 +452,15 @@ mod tests {
         let reset = latch();
         let mut i = Iwdg::new(reset.clone());
         write_word(&mut i, IWDG_BASE, 0x5555);
-        write_word(&mut i, IWDG_BASE + 0x04, 0x1); // PR: divide by 2
+        write_word(&mut i, IWDG_BASE + 0x04, 0x1); // PR=1: divide by 8 (4 << 1)
         write_word(&mut i, IWDG_BASE + 0x08, 0x0010); // RLR = 0x10
         write_word(&mut i, IWDG_BASE, 0xCCCC);
-        // 2 * RLR cycles brings the counter to zero without underflowing.
-        for _ in 0..0x20 {
+        // 8 * RLR cycles brings the counter to zero without underflowing.
+        for _ in 0..0x80 {
             i.tick(1);
             assert!(!*reset.lock().unwrap_or_else(|e| e.into_inner()));
         }
-        i.tick(2);
+        i.tick(8);
         assert!(
             *reset.lock().unwrap_or_else(|e| e.into_inner()),
             "underflows at 2 cycles per count"

@@ -394,11 +394,11 @@ impl CanBehavior {
             &mut self.fifo1
         };
         let locked = view.get(MCR) & RFLM != 0;
-        if queue.len() < 2 {
+        if queue.len() < 3 {
             queue.push(frame);
         } else if !locked {
-            // Full: overwrite the newest message and latch the overflow flag.
-            queue[1] = frame;
+            // Full (3-deep hardware FIFO, RM0090 §32.9.6): overwrite newest and latch FOVR.
+            queue[2] = frame;
             view.set(fifo_reg(fifo), view.get(fifo_reg(fifo)) | fovr_bit(fifo));
         }
         self.sync_fifo_flags(view, fifo);
@@ -422,7 +422,7 @@ impl CanBehavior {
         let clean = view.get(fifo_reg(fifo)) & !(FMP_MASK | full_bit(fifo));
         let fmp = u32::try_from(len).unwrap_or(u32::MAX) & FMP_MASK;
         let mut flags = clean | fmp;
-        if len == 2 {
+        if len >= 3 {
             flags |= full_bit(fifo);
         }
         view.set(fifo_reg(fifo), flags);
@@ -481,12 +481,12 @@ impl CanBehavior {
             if scale_32 {
                 if !mode_list {
                     // Mask mode: (ID & mask) == (filter & mask) on whole TI word.
-                    if (frame.ti & fr2) == (fr1 & fr2) {
+                    if ((frame.ti & !1) & fr2) == ((fr1 & !1) & fr2) {
                         return Some(fifo);
                     }
                 } else {
                     // List mode: exact match against either FR.
-                    if frame.ti == fr1 || frame.ti == fr2 {
+                    if (frame.ti & !1) == (fr1 & !1) || (frame.ti & !1) == (fr2 & !1) {
                         return Some(fifo);
                     }
                 }
@@ -1088,12 +1088,14 @@ mod tests {
         let mut c = can();
         inject(&mut c, 0x1, 1, &[1]);
         inject(&mut c, 0x2, 1, &[2]);
+        inject(&mut c, 0x3, 1, &[3]);
+        inject(&mut c, 0x4, 1, &[4]);
         assert_eq!(
             read_word(&mut c, BASE + 0x0C) & (0b11 | (1 << 3)),
-            0b10 | (1 << 3),
-            "FMP=2 FULL"
+            0b11 | (1 << 3),
+            "FMP=3 FULL"
         );
-        inject(&mut c, 0x3, 1, &[3]);
+        inject(&mut c, 0x4, 1, &[4]);
         assert_ne!(read_word(&mut c, BASE + 0x0C) & (1 << 4), 0, "FOVR0");
         assert_eq!(read_word(&mut c, BASE + 0x1B0), 0x1, "oldest preserved");
         assert_eq!(read_word(&mut c, BASE + 0x1B8) & 0xFF, 1);

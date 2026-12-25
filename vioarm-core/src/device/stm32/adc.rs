@@ -220,8 +220,12 @@ impl AdcBehavior {
     /// The channel at `index` in the injected sequence (`JSQR` JSQ1..JSQ4
     /// starting at bit 15 downward).
     fn injected_channel_at(&self, view: &Registers<&mut [u32]>, index: u32) -> u8 {
-        let shift = 15 - index * 5;
-        ((view.get(JSQR) >> shift) & 0x1F) as u8
+        // RM0090 §13.13.12 / RM0008 §11.12.12: JSQR is right-aligned ending at JSQ4.
+        let jsqr = view.get(JSQR);
+        let jl = (jsqr >> 20) & 0x3;
+        let start = 3 - jl;
+        let shift = (start + index) * 5;
+        ((jsqr >> shift) & 0x1F) as u8
     }
 
     /// Begin a conversion of the first channel in the sequence.
@@ -359,9 +363,13 @@ impl Behavior for AdcBehavior {
             let powered = word & self.config.adon_bit != 0;
             let was_powered = before & self.config.adon_bit != 0;
             let swstart = word & self.config.swstart != 0;
-            // F1/F4: JSWSTART (CR2 bit 21) strobes the injected sequence.
-            const JSWSTART: u32 = 1 << 21;
-            let jswstart = word & JSWSTART != 0;
+            // F1: JSWSTART is CR2 bit 21; F4: JSWSTART is CR2 bit 22 (RM0090 §13.13.3).
+            let jswstart_bit: u32 = if !self.config.adon_restarts && !self.config.has_adrdy {
+                1 << 22
+            } else {
+                1 << 21
+            };
+            let jswstart = word & jswstart_bit != 0;
             // SWSTART/ADSTART is a self-clearing strobe: it reads back as zero.
             let stored = word & !self.config.swstart;
             // H7: ADEN rising sets ISR.ADRDY (bit 0 of ISR). On F1/F4 SR
@@ -409,8 +417,10 @@ impl Behavior for AdcBehavior {
                     self.start_sequence(view);
                 }
             } else {
-                // Powering off aborts any in-flight conversion and clears ADRDY.
-                view.set(self.config.sr_off, view.get(self.config.sr_off) & !1);
+                // Powering off aborts any in-flight conversion; only clear bit 0 when it is ADRDY (not F1/F4 AWD).
+                if self.config.has_adrdy {
+                    view.set(self.config.sr_off, view.get(self.config.sr_off) & !1);
+                }
                 self.converting = None;
             }
             return stored;

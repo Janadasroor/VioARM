@@ -639,9 +639,14 @@ impl Eth {
             return Ok(());
         }
         if let Some(l) = lane(off, DMASR) {
-            // Write-one-to-clear of the latched status bits.
+            // Write-one-to-clear of the latched status bits; NIS clears when
+            // no normal status flags (TS|RS) remain active (RM0090 §33.8.5).
             let bits = u32::from(val) << (8 * l);
-            self.dma.set(DMASR, self.dma.get(DMASR) & !bits);
+            let mut next = self.dma.get(DMASR) & !bits;
+            if next & (DMASR_TS | DMASR_RS) == 0 {
+                next &= !DMASR_NIS;
+            }
+            self.dma.set(DMASR, next);
             return Ok(());
         }
         write_latch(&mut self.dma, off, val)

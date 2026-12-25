@@ -302,6 +302,14 @@ impl Behavior for SpiBehavior {
             return;
         }
         let Some(mut transfer) = self.transfer else {
+            if cr1 & SPE != 0 && view.get(CR2) & TXDMAEN != 0 && view.get(SR) & TXE != 0 {
+                if let Some((reqs, ctrl, ch)) = self.dma_tx.as_ref() {
+                    let reqs = Arc::clone(reqs);
+                    reqs.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .request(*ctrl, *ch, true);
+                }
+            }
             return;
         };
         if transfer.remaining > delta {

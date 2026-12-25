@@ -160,7 +160,7 @@ impl RtcBehavior {
             let bits = view.merged(NG_ISR, val, shift);
             // INIT is plain r/w; the status flags are write-0-to-clear.
             let mut next = bits;
-            for flag in [NG_ISR_RSF, NG_ISR_INITF, NG_ISR_ALRAF] {
+            for flag in [NG_ISR_RSF, NG_ISR_ALRAF] {
                 if bits & flag == 0 {
                     next &= !flag;
                 }
@@ -347,9 +347,10 @@ impl Behavior for RtcBehavior {
 
     fn pending(&self, view: &Registers<&[u32]>) -> u32 {
         if self.new_gen {
-            // Alarm A line: ISR.ALRAF gated by the CR-bank ALRAIE (ISR bit 12).
+            // Alarm A line: ISR.ALRAF gated by CR.ALRAIE (CR@0x08 bit 12, RM0090 §26.6.3).
             let isr = view.get(NG_ISR);
-            return u32::from(isr & NG_ISR_ALRAF != 0 && isr & NG_CR_ALRAIE != 0);
+            let cr = view.get(NG_CR);
+            return u32::from(isr & NG_ISR_ALRAF != 0 && cr & NG_CR_ALRAIE != 0);
         }
         let crl = view.get(CRL);
         let crh = view.get(CRH);

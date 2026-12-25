@@ -391,7 +391,10 @@ impl Behavior for I2cBehavior {
                     {
                         self.addr_second = false;
                         self.begin_start();
-                    } else if stop_edge && matches!(self.phase, Phase::Addr | Phase::Data) {
+                    } else if stop_edge
+                        && (matches!(self.phase, Phase::Addr | Phase::Data)
+                            || view.get(SR2) & BUSY != 0)
+                    {
                         self.phase = Phase::Stop;
                         self.addr_second = false;
                         self.remaining = BYTE_CYCLES;
@@ -630,7 +633,7 @@ impl Behavior for I2cBehavior {
             Phase::Stop => {
                 // The stop condition ends the transfer and releases the bus.
                 view.set(CR1, view.get(CR1) & !(START | STOP));
-                view.set(SR2, view.get(SR2) & !BUSY);
+                view.set(SR2, view.get(SR2) & !(BUSY | MSL));
                 self.reset_transfer();
             }
             Phase::Idle => {}

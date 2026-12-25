@@ -1038,9 +1038,9 @@ fn iwdg_underflow_requests_a_full_reset() {
         mem.write_word(0x4000_3008, 0x0010).unwrap(); // RLR = 0x10
         mem.write_word(0x4000_3000, 0xCCCC).unwrap(); // start
     }
-    // The counter runs 0x10..=0x01 over 16 cycles; the 17th underflows and
-    // latches a reset request. `b .` is 3c (taken branch).
-    for _ in 0..5 {
+    // The counter runs 0x10..=0x01 over 16 * 4 = 64 cycles (PR=0 divides by 4);
+    // the 65th cycle underflows and latches a reset request. `b .` is 3c.
+    for _ in 0..22 {
         m.step().unwrap();
         assert!(!m.core.mem().reset_requested());
     }

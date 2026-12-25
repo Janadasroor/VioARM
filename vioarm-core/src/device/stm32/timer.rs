@@ -265,10 +265,10 @@ impl TimerBehavior {
         let ccer = view.get(CCER);
         for ch in 0..4usize {
             let (ccxp_bit, ccxnp_bit, ccxe_bit, ccxne_bit) = match ch {
-                0 => (1, 1 << 2, CC1E, 1 << 2),
-                1 => (1 << 5, 1 << 7, CC2E, 1 << 10),
-                2 => (1 << 9, 1 << 11, CC3E, 1 << 12),
-                _ => (1 << 13, 1 << 15, CC4E, 1 << 14),
+                0 => (1 << 1, 1 << 3, CC1E, 1 << 2),
+                1 => (1 << 5, 1 << 7, CC2E, 1 << 6),
+                2 => (1 << 9, 1 << 11, CC3E, 1 << 10),
+                _ => continue, // CH4 has no complementary output (RM0090 §17.4.9).
             };
             let _ = ccxp_bit;
             // The complementary output exists when CCxNE is enabled.
@@ -531,7 +531,11 @@ impl Behavior for TimerBehavior {
                 // overflow would.
                 view.set(CNT, 0);
                 self.psc_phase = 0;
-                view.set(SR, view.get(SR) | UIF);
+                // CR1.URS (bit 2) suppresses UIF on UG; CR1.UDIS (bit 1) disables updates.
+                let cr1 = view.get(CR1);
+                if cr1 & ((1 << 2) | (1 << 1)) == 0 {
+                    view.set(SR, view.get(SR) | UIF);
+                }
                 // OPM: if set, UG also clears CEN? On silicon update event
                 // clears CEN when OPM=1. For UG we also handle.
                 if view.get(CR1) & OPM != 0 {
@@ -1020,7 +1024,11 @@ impl Timer {
             "TIM2" | "TIM5" => u32::MAX,
             _ => 0xFFFF,
         };
-        let irq_line = if name == "TIM1" { 1 } else { 0 };
+        let irq_line = if matches!(name, "TIM1" | "TIM8") {
+            1
+        } else {
+            0
+        };
         Self::for_device::<D>(name, name, width, irq_line)
     }
 

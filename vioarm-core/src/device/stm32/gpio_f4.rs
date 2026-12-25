@@ -35,6 +35,8 @@ const BSRR: u32 = 0x18;
 #[derive(Clone, Debug, Default)]
 struct Gpio4Behavior {
     input: u32,
+    /// Low-halfword BS bits from an in-progress 32-bit BSRR write so BS beats BR.
+    bsrr_set: u16,
     /// Shared analog bus (WP-R4): when wired and driven, input and
     /// alternate pins follow it through the Schmitt path.
     analog_bus: Option<Arc<Mutex<AnalogBusState>>>,
@@ -112,14 +114,25 @@ impl Behavior for Gpio4Behavior {
         shift: u32,
     ) -> u32 {
         if offset == BSRR {
-            // A byte in the low half sets pins `shift..shift+7`; in the high
-            // half it resets pins `shift-16..shift-9`. There is no `BRR`.
+            // RM0090 §8.4.7: if both BSy and BRy are set in the same BSRR write,
+            // BSy takes priority over BRy.
             let odr = view.get(ODR);
-            if shift < 16 {
-                view.set(ODR, odr | (u32::from(val) << shift));
-            } else {
-                view.set(ODR, odr & !(u32::from(val) << (shift - 16)));
+            if shift == 0 {
+                self.bsrr_set = (self.bsrr_set & 0xFF00) | u16::from(val);
+                view.set(ODR, odr | u32::from(val));
+            } else if shift == 8 {
+                self.bsrr_set = (self.bsrr_set & 0x00FF) | (u16::from(val) << 8);
+                view.set(ODR, odr | (u32::from(val) << 8));
+            } else if shift == 16 {
+                let clear = u32::from(val) & !u32::from(self.bsrr_set & 0xFF);
+                view.set(ODR, odr & !clear);
+            } else if shift == 24 {
+                let clear = (u32::from(val) & !u32::from(self.bsrr_set >> 8)) << 8;
+                view.set(ODR, odr & !clear);
+                self.bsrr_set = 0;
             }
+        } else {
+            self.bsrr_set = 0;
         }
         view.merged(offset, val, shift)
     }
