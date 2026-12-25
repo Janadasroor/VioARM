@@ -1,0 +1,10 @@
+[package]
+name = "vioarm-svd-tables"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Generated CMSIS-SVD peripheral register tables for VioARM (45 donors, 577 D-names)"
+
+[lints]
+workspace = true

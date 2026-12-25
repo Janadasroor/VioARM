@@ -18,7 +18,7 @@ const ABC_DIGEST: [u32; 8] = [
 ];
 
 fn blob() -> Vec<u8> {
-    include_bytes!("../benches/data/sha256.bin").to_vec()
+    include_bytes!("../../benches/data/sha256.bin").to_vec()
 }
 
 #[test]

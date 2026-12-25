@@ -863,6 +863,7 @@ dependencies = [
  "dynasm",
  "dynasmrt",
  "vioarm-jit-call",
+ "vioarm-svd-tables",
 ]
 
 [[package]]
@@ -901,6 +902,10 @@ version = "1.12.0"
 dependencies = [
  "quick-xml",
 ]
+
+[[package]]
+name = "vioarm-svd-tables"
+version = "1.12.0"
 
 [[package]]
 name = "walkdir"

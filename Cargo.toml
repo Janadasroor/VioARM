@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["vioarm-core", "vioarm-cli", "vioarm-svd", "vioarm-gdb", "vioarm-qemu", "vioarm-jit-call", "vioarm-cosim", "xtask"]
+members = ["vioarm-svd-tables", "vioarm-core", "vioarm-cli", "vioarm-svd", "vioarm-gdb", "vioarm-qemu", "vioarm-jit-call", "vioarm-cosim", "xtask"]
 
 [workspace.package]
 version = "1.12.0"
@@ -39,3 +39,5 @@ manual_range_contains = "allow"
 
 [profile.release]
 lto = true
+[profile.dev.package.vioarm-svd-tables]
+debug = 0

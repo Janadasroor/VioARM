@@ -4,7 +4,7 @@ fn main() {
         println!("Fetching packs: see packs/PROVENANCE.md for URLs");
         println!("Packs already vendored 16 DFP: Keil.STM32F0xx_DFP.2.1.0 F1xx 2.4.1 F3xx 2.2.2 F4xx 2.17.1 G4xx 1.5.0 H7xx 3.1.1 L4xx 2.6.2 F7xx 2.15.1 G0xx 1.4.0 F2xx 3.1.0 U5xx 3.2.0 H5xx 2.3.1 WBAxx 2.2.0 L5xx 2.1.0 TM4C 1.1.0 + ARM.CMSIS 5.9.0 33M CMSIS/Core/Include 30 headers");
         println!("To re-fetch: curl -L https://www.keil.com/pack/Keil.STM32F0xx_DFP.2.1.0.pack | unzip -q -d packs/ && cargo test -p vioarm-svd --test committed_tables_regenerate_identically");
-        println!("Packs are gitignored per .gitignore packs/ 4.8G, only generated SVD tables in vioarm-core/src/device/svd/ + per_dname.rs committed");
+        println!("Packs are gitignored per .gitignore packs/ 4.8G, only generated SVD tables in vioarm-svd-tables/src/ + per_dname.rs committed");
         return;
     }
     if args.iter().any(|a| a == "--verify") {
