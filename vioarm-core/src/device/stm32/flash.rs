@@ -1163,7 +1163,7 @@ impl Behavior for FlashL4Behavior {
                 }
                 view.merged(L4_KEYR, val, shift)
             }
-            G0_OPTKEYR if self.is_g0 => {
+            G0_OPTKEYR => {
                 self.opt_key_word =
                     (self.opt_key_word & !(0xFF << shift)) | (u32::from(val) << shift);
                 if shift == 24 {
@@ -1212,7 +1212,7 @@ impl Behavior for FlashL4Behavior {
                     gate.unlocked = false;
                 }
                 gate.program = word & L4_PG != 0;
-                if self.is_g0 && (u32::from(val) << shift) & G0_OPTLOCK != 0 {
+                if (u32::from(val) << shift) & G0_OPTLOCK != 0 {
                     self.opt_unlocked = false;
                 }
                 if word & L4_START != 0 {
@@ -1226,10 +1226,21 @@ impl Behavior for FlashL4Behavior {
                         gate.region.len / 2
                     };
                     let bank_base = gate.region.base + u32::from(bank) * bank_len;
-                    if word & (L4_MER1 | L4_MER2) != 0 {
+                    let mer1 = word & L4_MER1 != 0;
+                    let mer2 = word & L4_MER2 != 0;
+                    if mer1 || mer2 {
                         gate.eop = true;
-                        gate.eop_bank = bank;
-                        gate.erase = Some(FlashErase::Range(bank_base, bank_len));
+                        if mer1 && mer2 {
+                            gate.eop_bank = 0;
+                            gate.erase = Some(FlashErase::Range(gate.region.base, gate.region.len));
+                        } else if mer2 {
+                            gate.eop_bank = 1;
+                            gate.erase =
+                                Some(FlashErase::Range(gate.region.base + bank_len, bank_len));
+                        } else {
+                            gate.eop_bank = 0;
+                            gate.erase = Some(FlashErase::Range(gate.region.base, bank_len));
+                        }
                     } else if word & L4_PER != 0 {
                         let pnb = (word >> 3) & pnb_mask;
                         gate.eop = true;
@@ -1261,10 +1272,8 @@ impl Behavior for FlashL4Behavior {
                 // `LOCK` reflects the gate and `START` never reads back set.
                 let mut cr =
                     (value & !(L4_START | L4_LOCK)) | if gate.unlocked { 0 } else { L4_LOCK };
-                if self.is_g0 {
-                    cr = (cr & !(G0_OPTSTRT | G0_OPTLOCK))
-                        | if self.opt_unlocked { 0 } else { G0_OPTLOCK };
-                }
+                cr = (cr & !(G0_OPTSTRT | G0_OPTLOCK))
+                    | if self.opt_unlocked { 0 } else { G0_OPTLOCK };
                 cr
             }
             _ => value,

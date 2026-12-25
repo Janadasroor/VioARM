@@ -15,6 +15,8 @@ use std::sync::{Arc, Mutex};
 /// RM0008/RM0090 PVD levels; H7/G0/U5 ladders differ and follow in
 /// phase 2).
 const PVD_LADDER_MV: [u32; 8] = [2200, 2300, 2400, 2500, 2600, 2700, 2800, 2900];
+/// RM0351 §5.4.2 L4/G4 PVD threshold ladder in millivolts by `CR2.PLS[3:1]`.
+const PVD_L4_LADDER_MV: [u32; 8] = [2000, 2200, 2400, 2500, 2600, 2800, 2900, 2900];
 
 #[derive(Debug, Default)]
 struct PwrBehavior {
@@ -35,13 +37,19 @@ impl PwrBehavior {
         let Some(vdd) = self.vdd.as_ref() else {
             return false;
         };
-        let cr = view.get(0x00);
-        if cr & (1 << 4) == 0 {
+        let (pvde, pls, ladder) = if self.is_sr2 {
+            // RM0351 §5.4.2: L4/G4 PVD lives in CR2@0x04 (PVDE@0, PLS[3:1]).
+            let cr2 = view.try_get(0x04).unwrap_or(0);
+            (cr2 & 1 != 0, ((cr2 >> 1) & 7) as usize, &PVD_L4_LADDER_MV)
+        } else {
+            let cr = view.get(0x00);
+            (cr & (1 << 4) != 0, ((cr >> 5) & 7) as usize, &PVD_LADDER_MV)
+        };
+        if !pvde {
             return false; // PVDE clear.
         }
-        let pls = ((cr >> 5) & 7) as usize;
         let rail = vdd.lock().unwrap_or_else(|poison| poison.into_inner());
-        rail.millivolts() < PVD_LADDER_MV[pls]
+        rail.millivolts() < ladder[pls]
     }
 }
 impl Behavior for PwrBehavior {
@@ -150,6 +158,12 @@ impl Behavior for PwrBehavior {
                 let mut out = value & !(1 << 10);
                 if self.has_flash_rdy {
                     out |= 1 << 7;
+                }
+                // RM0351 §5.4.6: SR2.REGLPF@9 mirrors CR1.LPR@14.
+                if view.try_get(0x00).unwrap_or(0) & (1 << 14) != 0 {
+                    out |= 1 << 9;
+                } else {
+                    out &= !(1 << 9);
                 }
                 if self.pvd_tripped(view) {
                     out |= 1 << 11;

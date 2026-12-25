@@ -70,6 +70,7 @@ mod hooks_coverage;
 mod host_channels;
 mod i2c_eeprom;
 mod l476_closeout;
+mod l4_audit_p0a;
 mod m33_boards;
 mod m3_cycle;
 mod micropython_repl;

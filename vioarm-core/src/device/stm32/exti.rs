@@ -25,6 +25,9 @@ const RTSR: u32 = 0x08;
 const FTSR: u32 = 0x0C;
 const SWIER: u32 = 0x10;
 const PR: u32 = 0x14;
+/// L4 Bank 2 registers (RM0351 §14.5): lines 32..=40.
+const SWIER2: u32 = 0x30;
+const PR2: u32 = 0x34;
 
 /// Register offsets within the STM32H7 3-bank EXTI controller (RM0433 §20).
 const H7_RTSR1: u32 = 0x00;
@@ -63,6 +66,7 @@ struct ExtiBehavior {
     is_h7: bool,
     /// STM32G0 EXTI (`RPR1@0x0C` & `FPR1@0x10` separate rising/falling pending).
     is_g0: bool,
+    has_bank2: bool,
 }
 
 impl ExtiBehavior {
@@ -152,6 +156,16 @@ impl Behavior for ExtiBehavior {
             SWIER => view.set(PR, view.get(PR) | (u32::from(val) << shift)),
             // PR is write-1-to-clear: only the written byte's bits clear.
             PR => return view.get(PR) & !(u32::from(val) << shift),
+            SWIER2 if self.has_bank2 => {
+                if let Some(pr2) = view.try_get(PR2) {
+                    view.try_set(PR2, pr2 | (u32::from(val) << shift));
+                }
+            }
+            PR2 if self.has_bank2 => {
+                if let Some(pr2) = view.try_get(PR2) {
+                    return pr2 & !(u32::from(val) << shift);
+                }
+            }
             _ => {}
         }
         view.merged(offset, val, shift)
@@ -250,6 +264,8 @@ impl Exti {
             .registers
             .iter()
             .any(|r| r.name == "RPR1" || r.name == "EXTI_RPR1");
+        behavior.has_bank2 =
+            !behavior.is_h7 && !behavior.is_g0 && def.registers.iter().any(|r| r.name == "PR2");
         Self {
             inner: RegisterFile::new(def, behavior),
         }

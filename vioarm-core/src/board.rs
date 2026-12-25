@@ -10221,8 +10221,60 @@ pub fn stm32f303xe() -> BoardMemory {
 
 /// STM32L476 (L4, Cortex-M4) flash size in bytes (1 MiB).
 pub const STM32_L476_FLASH_LEN: u32 = 0x0010_0000;
-/// STM32L476 RAM size in bytes (128 KiB).
+/// STM32L476 RAM size in bytes (128 KiB: 96 KiB SRAM1 + 32 KiB SRAM2).
 pub const STM32_L476_RAM_LEN: u32 = 0x0002_0000;
+/// STM32L476 SRAM2 base (32 KiB at `0x1000_0000`, aliased at `0x2001_8000`).
+pub const STM32_L476_SRAM2: u32 = 0x1000_0000;
+/// STM32L476 SRAM2 alias at the top of contiguous SRAM1+SRAM2.
+pub const STM32_L476_SRAM2_ALIAS: u32 = 0x2001_8000;
+/// STM32L476 SRAM2 size in bytes (32 KiB).
+pub const STM32_L476_SRAM2_LEN: u32 = 0x0000_8000;
+
+/// Two-window aliased SRAM backing (e.g. STM32L476 SRAM2 at `0x1000_0000` and `0x2001_8000`).
+#[derive(Debug)]
+struct AliasedRam {
+    ranges: [Region; 2],
+    data: Vec<u8>,
+}
+
+impl AliasedRam {
+    fn new(base_a: u32, base_b: u32, len: u32) -> Self {
+        Self {
+            ranges: [Region::new(base_a, len), Region::new(base_b, len)],
+            data: vec![0; len as usize],
+        }
+    }
+    fn index(&self, addr: u32) -> Result<usize, crate::error::BusError> {
+        for r in &self.ranges {
+            if addr >= r.base && addr < r.base + r.len {
+                return Ok((addr - r.base) as usize);
+            }
+        }
+        Err(crate::error::BusError::Reserved)
+    }
+}
+
+impl crate::device::Peripheral for AliasedRam {
+    fn ranges(&self) -> &[Region] {
+        &self.ranges
+    }
+    fn read(&mut self, addr: u32) -> Result<u8, crate::error::BusError> {
+        Ok(self.data[self.index(addr)?])
+    }
+    fn write(&mut self, addr: u32, val: u8) -> Result<(), crate::error::BusError> {
+        let idx = self.index(addr)?;
+        self.data[idx] = val;
+        Ok(())
+    }
+    fn reset(&mut self) {
+        self.data.fill(0);
+    }
+    fn name(&self) -> &'static str {
+        "sram2"
+    }
+}
+
+impl crate::device::InterruptSource for AliasedRam {}
 
 /// An STM32L476 board: the L4 line with `Stm32l476` tables.
 #[must_use]
@@ -10242,6 +10294,12 @@ pub fn stm32l476() -> BoardMemory {
     )));
     let mut mem = SystemMemory::new(backing);
     mem.set_flash_gate(gate.clone());
+    // RM0351 §2.2.2: 32 KiB SRAM2 lives at 0x1000_0000 and aliases at 0x2001_8000.
+    mem.attach(Box::new(AliasedRam::new(
+        STM32_L476_SRAM2,
+        STM32_L476_SRAM2_ALIAS,
+        STM32_L476_SRAM2_LEN,
+    )));
     let clock = ClockState::shared();
     mem.set_clock(clock.clone());
     // L4 flash has its own register layout (KEYR@0x08, page erase).
@@ -10252,7 +10310,13 @@ pub fn stm32l476() -> BoardMemory {
         Rcc::for_device::<Stm32l476>().with_clock(clock.clone()),
     ));
     if <Stm32l476 as crate::device::svd::Device>::peripheral("PWR").is_some() {
-        mem.attach(Box::new(Pwr::new_for::<Stm32l476>()));
+        mem.attach(Box::new(
+            Pwr::new_for::<Stm32l476>().with_vdd(mem.vdd_handle()),
+        ));
+    }
+    if <Stm32l476 as crate::device::svd::Device>::peripheral("DBGMCU").is_some() {
+        // RM0351 §44.6.1: STM32L47x/48x DEV_ID = 0x415.
+        mem.attach(Box::new(Dbgmcu::new_for::<Stm32l476>(0x1000_6415)));
     }
     if <Stm32l476 as crate::device::svd::Device>::peripheral("CRC").is_some() {
         mem.attach(Box::new(Crc::new_for::<Stm32l476>()));

@@ -173,13 +173,14 @@ impl RtcBehavior {
             return view.get(offset);
         }
         if offset == NG_ISR {
-            if !self.ng_unlocked() {
-                return view.get(NG_ISR);
-            }
             let cur = view.get(NG_ISR);
             let bits = view.merged(NG_ISR, val, shift);
-            // INIT is r/w; RSF/ALRAF are rc_w0 (writing 0 clears, 1 keeps); RO bits preserve cur.
-            let mut next = (cur & !NG_ISR_INIT) | (bits & NG_ISR_INIT);
+            // RM0351 §38.6.4: `INIT` requires WPR unlock; rc_w0 clears (`RSF`/`ALRAF`) do not.
+            let mut next = if self.ng_unlocked() {
+                (cur & !NG_ISR_INIT) | (bits & NG_ISR_INIT)
+            } else {
+                cur
+            };
             if shift == 0 && bits & NG_ISR_RSF == 0 {
                 next &= !NG_ISR_RSF;
             }
@@ -476,9 +477,27 @@ impl Peripheral for Rtc {
         "rtc"
     }
 }
+impl Rtc {
+    fn ng_alarm_exception(&self) -> Option<u8> {
+        if self.inner.behavior().new_gen {
+            if let Some(irq) = self
+                .inner
+                .def()
+                .irqs
+                .iter()
+                .find(|i| i.name.contains("ALARM"))
+            {
+                return Some(16 + irq.number as u8);
+            }
+        }
+        None
+    }
+}
+
 impl InterruptSource for Rtc {
     fn exception_number(&self) -> Option<u8> {
-        self.inner.exception_number()
+        self.ng_alarm_exception()
+            .or_else(|| self.inner.exception_number())
     }
     fn pending(&self) -> u32 {
         self.inner.pending()
@@ -490,6 +509,11 @@ impl InterruptSource for Rtc {
         self.inner.lines()
     }
     fn exception_for_line(&self, line: u32) -> Option<u8> {
+        if line == 0 {
+            if let Some(exc) = self.ng_alarm_exception() {
+                return Some(exc);
+            }
+        }
         self.inner.exception_for_line(line)
     }
 }
