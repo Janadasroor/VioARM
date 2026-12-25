@@ -1979,6 +1979,7 @@ struct HrtimBehavior {
     pending: bool,
     ticks: u8,
     active: bool,
+    dll_ticks: u8,
 }
 
 impl Behavior for HrtimBehavior {
@@ -2002,6 +2003,9 @@ impl Behavior for HrtimBehavior {
                 self.pending = false;
             }
         }
+        if offset == 0x4C && (word & 0x3) != 0 {
+            self.dll_ticks = 1;
+        }
         // ICR-like at 0x08 clear ISR
         if offset == 0x08 || offset == 0x0C {
             // write-1-to-clear ISR at 0x08
@@ -2017,6 +2021,15 @@ impl Behavior for HrtimBehavior {
         word
     }
     fn tick(&mut self, view: &mut Registers<&mut [u32]>, delta: u64) {
+        if self.dll_ticks > 0 {
+            let dec = u8::try_from(delta.min(u64::from(self.dll_ticks))).unwrap_or(self.dll_ticks);
+            self.dll_ticks -= dec;
+            if self.dll_ticks == 0 {
+                if let Some(isr) = view.try_get(0x08) {
+                    view.try_set(0x08, isr | (1 << 16));
+                }
+            }
+        }
         if !self.active || self.ticks == 0 {
             return;
         }

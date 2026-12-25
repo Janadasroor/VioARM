@@ -1605,7 +1605,7 @@ fn g4_full_board(flash_len: u32, ram_len: u32) -> BoardMemory {
     let clock = ClockState::shared();
     mem.set_clock(clock.clone());
     if <Stm32g474 as crate::device::svd::Device>::peripheral("FLASH").is_some() {
-        mem.attach(Box::new(FlashF1::for_device::<Stm32g474>(gate)));
+        mem.attach(Box::new(FlashL4::for_device::<Stm32g474>(gate)));
     }
     mem.attach(Box::new(
         Rcc::for_device::<Stm32g474>().with_clock(clock.clone()),
@@ -10300,11 +10300,14 @@ pub const STM32_G474_RAM_LEN: u32 = 0x0002_0000;
 #[must_use]
 pub fn stm32g474xx() -> BoardMemory {
     use crate::device::svd::stm32g474xx::Stm32g474;
+    const STM32_G474_CCM: u32 = 0x1000_0000;
+    const STM32_G474_CCM_LEN: u32 = 0x0000_8000;
     let backing = FlatMemory::with_layout(
-        &[FLASH, STM32_MAIN_FLASH, RAM],
+        &[FLASH, STM32_MAIN_FLASH, STM32_G474_CCM, RAM],
         &[
             STM32_G474_FLASH_LEN,
             STM32_G474_FLASH_LEN,
+            STM32_G474_CCM_LEN,
             STM32_G474_RAM_LEN,
         ],
     );
@@ -10317,7 +10320,7 @@ pub fn stm32g474xx() -> BoardMemory {
     let clock = ClockState::shared();
     mem.set_clock(clock.clone());
     if <Stm32g474 as crate::device::svd::Device>::peripheral("FLASH").is_some() {
-        mem.attach(Box::new(FlashF1::for_device::<Stm32g474>(gate)));
+        mem.attach(Box::new(FlashL4::for_device::<Stm32g474>(gate)));
     }
     mem.attach(Box::new(
         Rcc::for_device::<Stm32g474>().with_clock(clock.clone()),

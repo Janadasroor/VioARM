@@ -73,6 +73,10 @@ const CSR_F1_OFFSET: u32 = 0x24;
 /// F4 `RCC_BDCR` and `RCC_CSR` offsets (RM0090 §7.3.19–20).
 const BDCR_F4_OFFSET: u32 = 0x70;
 const CSR_F4_OFFSET: u32 = 0x74;
+const BDCR_G4_OFFSET: u32 = 0x90;
+const CSR_G4_OFFSET: u32 = 0x94;
+const CRRCR_G4_OFFSET: u32 = 0x98;
+const CSR_G4_RMVF: u32 = 1 << 23;
 /// `CSR` LSION / LSIRDY / RMVF bits and reset-flag mask (bits 31:25).
 const LSION: u32 = 1 << 0;
 const LSIRDY: u32 = 1 << 1;
@@ -118,6 +122,8 @@ pub enum RccFamily {
     /// G0: `CFGR` at `0x08` (HPRE at 11:8, single PPRE) + `PLLSYSCFGR`
     /// (the `R` output drives `SYSCLK`), `HSI` 16 MHz.
     G0,
+    /// G4: `CFGR@0x08` + `PLLCFGR@0x0C` + `BDCR@0x90` + `CSR@0x94` + `CRRCR@0x98`.
+    G4,
 }
 
 /// AHB/APB prescaler and frequency state decoded from RCC clock-configuration
@@ -478,6 +484,18 @@ impl RccBehavior {
                     _ => HSI_F4_HZ,
                 }
             }
+            RccFamily::G4 => {
+                let (pllm, plln, pllr, pllsrc) = self.pll_f4;
+                match self.sw {
+                    2 => hse,
+                    3 => {
+                        let src = if pllsrc { hse } else { HSI_F4_HZ };
+                        let ref_ck = src / pllm.max(1);
+                        ref_ck.saturating_mul(plln) / pllr.max(1)
+                    }
+                    _ => HSI_F4_HZ,
+                }
+            }
             RccFamily::H7 => match self.sw {
                 // H7 PLL DIVM/DIVN/DIVP hold the factor directly (min 1).
                 1 => CSI_HZ,
@@ -768,6 +786,7 @@ impl Behavior for RccBehavior {
             value | HSION | self.hsi_rdy | hse | pll | pll2 | pll3 | csi
         } else if (offset == CSR_F1_OFFSET && self.family == RccFamily::F1)
             || (offset == CSR_F4_OFFSET && self.family == RccFamily::F4)
+            || (offset == CSR_G4_OFFSET && self.family == RccFamily::G4)
         {
             // LSI ready follows LSION after the modeled startup delay.
             if value & LSION != 0 && self.lsi_startup == 0 {
@@ -775,7 +794,10 @@ impl Behavior for RccBehavior {
             } else {
                 value & !LSIRDY
             }
-        } else if offset == BDCR_F4_OFFSET && self.family == RccFamily::F4 {
+        } else if (offset == BDCR_F4_OFFSET && self.family == RccFamily::F4)
+            || (offset == BDCR_G4_OFFSET && self.family == RccFamily::G4)
+            || (offset == CRRCR_G4_OFFSET && self.family == RccFamily::G4)
+        {
             // LSE ready follows LSEON on F4 BDCR so HAL_RCC_OscConfig exits.
             if value & LSEON != 0 {
                 value | LSERDY
@@ -826,6 +848,28 @@ impl Behavior for RccBehavior {
                     return word & !(CSR_RESET_FLAGS | CSR_RMVF);
                 }
             }
+            (RccFamily::G4, CSR_G4_OFFSET) => {
+                let old = view.get(CSR_G4_OFFSET);
+                if old & LSION == 0 && word & LSION != 0 {
+                    self.lsi_startup = LSI_STARTUP_TICKS;
+                }
+                if word & CSR_G4_RMVF != 0 {
+                    return word & !(CSR_RESET_FLAGS | CSR_G4_RMVF);
+                }
+            }
+            (RccFamily::G4, CFGR_F4_OFFSET) => {
+                let f4_equiv =
+                    (word & 0xFF) | (((word >> 8) & 0x7) << 10) | (((word >> 11) & 0x7) << 13);
+                self.note_cfgr_f4(f4_equiv);
+            }
+            (RccFamily::G4, PLLSYSCFGR_G0_OFFSET) => {
+                let pllm = ((word >> 4) & 0xF) + 1;
+                let plln = (word >> 8) & 0x7F;
+                let pllr = (((word >> 25) & 0x3) + 1) * 2;
+                let src_hse = (word & 0x3) == 3;
+                self.pll_f4 = (pllm, plln, pllr, src_hse);
+                self.push_sysclk();
+            }
             (_, CR_OFFSET) => {
                 // Rising ON edges arm the modeled startup delays.
                 let old = view.get(CR_OFFSET);
@@ -866,7 +910,7 @@ impl RccBehavior {
     const fn cfgr_offset(&self) -> u32 {
         match self.family {
             RccFamily::F1 => CFGR_F1_OFFSET,
-            RccFamily::F4 => CFGR_F4_OFFSET,
+            RccFamily::F4 | RccFamily::G4 => CFGR_F4_OFFSET,
             RccFamily::H7 => CFGR_H7_OFFSET,
             RccFamily::G0 => CFGR_G0_OFFSET,
         }
@@ -909,6 +953,8 @@ impl Rcc {
         let has = |name: &str| def.registers.iter().any(|r| r.name == name);
         let family = if h7 {
             RccFamily::H7
+        } else if has("CRRCR") || has("CCIPR2") {
+            RccFamily::G4
         } else if has("PLLSYSCFGR") {
             RccFamily::G0
         } else if has("PLLCFGR") || has("AHB2ENR") {

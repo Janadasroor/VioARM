@@ -182,6 +182,12 @@ impl Behavior for UsartBehavior {
                     v |= self.tc_bit;
                     if cr1 & self.te_bit != 0 {
                         v |= self.txe_bit;
+                        if self.icr_off.is_some() {
+                            v |= 1 << 21; // ISR.TEACK (RM0440 §37.5.10)
+                        }
+                    }
+                    if cr1 & self.re_bit != 0 && self.icr_off.is_some() {
+                        v |= 1 << 22; // ISR.REACK (RM0440 §37.5.10)
                     }
                 }
             }
@@ -238,7 +244,7 @@ impl Behavior for UsartBehavior {
                 }
                 // A zero write to the data register acknowledges `RXNE`,
                 // matching the silicon rule that zero is not data.
-                if val == 0 {
+                if val == 0 && self.rdr_off == self.tdr_off {
                     if let Some(sr) = view.try_get(self.sr_off) {
                         view.try_set(self.sr_off, sr & !self.rxne_bit);
                     }
@@ -263,7 +269,7 @@ impl Behavior for UsartBehavior {
         // `PECF` clears the matching `ISR` error flag.
         if Some(offset) == self.icr_off {
             if let Some(sr) = view.try_get(self.sr_off) {
-                let written = u32::from(val);
+                let written = u32::from(val) << shift;
                 let mut sr = sr;
                 if written & self.icr_orecf != 0 {
                     sr &= !self.ore_bit;
@@ -273,6 +279,12 @@ impl Behavior for UsartBehavior {
                 }
                 if written & self.icr_pecf != 0 {
                     sr &= !self.pe_bit;
+                }
+                if written & (1 << 4) != 0 {
+                    sr &= !(1 << 4);
+                }
+                if written & (1 << 6) != 0 {
+                    sr &= !self.tc_bit;
                 }
                 view.try_set(self.sr_off, sr);
             }
@@ -341,7 +353,9 @@ impl Behavior for UsartBehavior {
         let err = ue
             && ((sr & (self.ore_bit | self.fe_bit) != 0 && eie)
                 || (sr & self.pe_bit != 0 && cr1 & self.peie_bit != 0));
-        let lbd = view.try_get(CR2_F1).is_some_and(|cr2| cr2 & LBDIE_F1 != 0) && sr & LBD_F1 != 0;
+        let lbd = self.icr_off.is_none()
+            && view.try_get(CR2_F1).is_some_and(|cr2| cr2 & LBDIE_F1 != 0)
+            && sr & LBD_F1 != 0;
         u32::from(rx || lbd || err)
     }
 

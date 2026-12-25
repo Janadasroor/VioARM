@@ -30,6 +30,7 @@ const PUPDR: u32 = 0x0C;
 const IDR: u32 = 0x10;
 const ODR: u32 = 0x14;
 const BSRR: u32 = 0x18;
+const BRR: u32 = 0x28;
 
 /// The cross-register side effects the SVD cannot express.
 #[derive(Clone, Debug, Default)]
@@ -131,6 +132,13 @@ impl Behavior for Gpio4Behavior {
                 view.set(ODR, odr & !clear);
                 self.bsrr_set = 0;
             }
+        } else if offset == BRR {
+            self.bsrr_set = 0;
+            if shift < 16 {
+                let odr = view.get(ODR);
+                view.set(ODR, odr & !(u32::from(val) << shift));
+            }
+            return 0;
         } else {
             self.bsrr_set = 0;
         }
