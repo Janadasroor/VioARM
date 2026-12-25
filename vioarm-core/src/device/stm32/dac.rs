@@ -67,8 +67,10 @@ struct DacBehavior {
     analog_bus: Option<Arc<Mutex<AnalogBusState>>>,
     ten1_bit: u32,
     tsel1_shift: u32,
+    tsel1_mask: u32,
     ten2_bit: u32,
     tsel2_shift: u32,
+    tsel2_mask: u32,
 }
 
 /// Noise LFSR seed (silicon reset value).
@@ -87,8 +89,10 @@ impl Default for DacBehavior {
             analog_bus: None,
             ten1_bit: CR_TEN1,
             tsel1_shift: CR_TSEL1_SHIFT,
+            tsel1_mask: 0x7,
             ten2_bit: CR_TEN2,
             tsel2_shift: CR_TSEL2_SHIFT,
+            tsel2_mask: 0x7,
         }
     }
 }
@@ -96,18 +100,24 @@ impl Default for DacBehavior {
 impl DacBehavior {
     fn from_def(def: &'static crate::device::svd::PeripheralDef) -> Self {
         let mut b = Self::default();
-        if let Some(cr) = def.registers.iter().find(|r| r.name == "CR") {
+        if let Some(cr) = def
+            .registers
+            .iter()
+            .find(|r| r.name == "CR" || r.name == "DAC_CR")
+        {
             if let Some(f) = cr.fields.iter().find(|f| f.name == "TEN1") {
                 b.ten1_bit = 1u32 << f.offset;
             }
             if let Some(f) = cr.fields.iter().find(|f| f.name == "TSEL1") {
                 b.tsel1_shift = u32::from(f.offset);
+                b.tsel1_mask = (1u32 << f.width.min(8)) - 1;
             }
             if let Some(f) = cr.fields.iter().find(|f| f.name == "TEN2") {
                 b.ten2_bit = 1u32 << f.offset;
             }
             if let Some(f) = cr.fields.iter().find(|f| f.name == "TSEL2") {
                 b.tsel2_shift = u32::from(f.offset);
+                b.tsel2_mask = (1u32 << f.width.min(8)) - 1;
             }
         }
         b
@@ -258,10 +268,9 @@ impl Behavior for DacBehavior {
             SWTRIGR => {
                 if word & (1 << 0) != 0 {
                     let cr = view.get(CR);
-                    if cr & CR_EN1 != 0
-                        && cr & self.ten1_bit != 0
-                        && matches!((cr >> self.tsel1_shift) & 0x7, 0 | 7)
-                    {
+                    let tsel1 = (cr >> self.tsel1_shift) & self.tsel1_mask;
+                    let sw1 = tsel1 == 0 || (self.tsel1_mask == 0x7 && tsel1 == 7);
+                    if cr & CR_EN1 != 0 && cr & self.ten1_bit != 0 && sw1 {
                         if cr & CR_DMAEN1 != 0 {
                             self.assert_dma(3);
                         } else if (cr >> CR_WAVE1_SHIFT) & 0x3 != 0 {
@@ -275,10 +284,9 @@ impl Behavior for DacBehavior {
                 }
                 if word & (1 << 1) != 0 {
                     let cr = view.get(CR);
-                    if cr & CR_EN2 != 0
-                        && cr & self.ten2_bit != 0
-                        && matches!((cr >> self.tsel2_shift) & 0x7, 0 | 7)
-                    {
+                    let tsel2 = (cr >> self.tsel2_shift) & self.tsel2_mask;
+                    let sw2 = tsel2 == 0 || (self.tsel2_mask == 0x7 && tsel2 == 7);
+                    if cr & CR_EN2 != 0 && cr & self.ten2_bit != 0 && sw2 {
                         if cr & CR_DMAEN2 != 0 {
                             self.assert_dma(4);
                         } else if (cr >> CR_WAVE2_SHIFT) & 0x3 != 0 {

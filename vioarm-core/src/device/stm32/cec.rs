@@ -150,7 +150,9 @@ impl Cec {
     /// A new `Cec` on another chip's device tables.
     #[must_use]
     pub fn new_for<D: Device>() -> Self {
-        let def = D::peripheral("CEC").expect("CEC");
+        let def = D::peripheral("CEC")
+            .or_else(|| D::peripheral("HDMI_CEC"))
+            .expect("CEC/HDMI_CEC");
         let f1 = CecBehavior::is_f1(def);
         Self {
             inner: RegisterFile::new(

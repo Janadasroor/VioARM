@@ -767,9 +767,21 @@ impl Usart {
         def.registers.iter().find(|r| {
             r.name == name
                 || r.name == format!("{name}_enabled")
+                || r.name == format!("{name}_FIFO_ENABLED")
+                || r.name == format!("{name}_FIFO_DISABLED")
                 || r.name == format!("USART_{name}")
                 || r.name == format!("USART_{name}_enabled")
+                || r.name == format!("USART_{name}_FIFO_ENABLED")
+                || r.name == format!("USART_{name}_FIFO_DISABLED")
+                || r.name == format!("LPUART_{name}")
+                || r.name == format!("LPUART_{name}_enabled")
         })
+    }
+
+    /// A `Usart` for an arbitrary SVD peripheral name (e.g. `LPUART`, `LPUART2`, `USART4`).
+    #[must_use]
+    pub fn for_name<D: Device>(peripheral: &str, name: &'static str) -> Self {
+        Self::for_device_with::<D>(peripheral, name, None, None)
     }
     fn reg_offset(def: &crate::device::svd::PeripheralDef, name: &str) -> Option<u32> {
         Self::reg_find(def, name).map(|r| r.offset)

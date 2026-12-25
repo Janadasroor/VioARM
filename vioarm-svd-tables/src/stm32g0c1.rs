@@ -7109,7 +7109,16 @@ pub const PERIPHERALS: &[PeripheralDef] = &[
         name: "FDCAN1",
         base: 0x4000_6400,
         window: 0x0000_0400,
-        irqs: &[],
+        irqs: &[
+            IrqDef {
+                number: 21,
+                name: "TIM16_FDCAN_IT0",
+            },
+            IrqDef {
+                number: 22,
+                name: "TIM17_FDCAN_IT1",
+            },
+        ],
         registers: &[
             RegisterDef {
                 name: "FDCAN_CREL",
@@ -8378,7 +8387,16 @@ pub const PERIPHERALS: &[PeripheralDef] = &[
         name: "FDCAN2",
         base: 0x4000_6800,
         window: 0x0000_0400,
-        irqs: &[],
+        irqs: &[
+            IrqDef {
+                number: 21,
+                name: "TIM16_FDCAN_IT0",
+            },
+            IrqDef {
+                number: 22,
+                name: "TIM17_FDCAN_IT1",
+            },
+        ],
         registers: &[
             RegisterDef {
                 name: "FDCAN_CREL",
@@ -25149,7 +25167,7 @@ pub const PERIPHERALS: &[PeripheralDef] = &[
                 offset: 0x00,
                 width: 32,
                 access: Access::ReadWrite,
-                reset: 0x0000_0007,
+                reset: 0x0000_0000,
                 fields: &[
                     FieldDef {
                         name: "SU",
@@ -27266,7 +27284,10 @@ pub const PERIPHERALS: &[PeripheralDef] = &[
         name: "TAMP",
         base: 0x4000_b000,
         window: 0x0000_0400,
-        irqs: &[],
+        irqs: &[IrqDef {
+            number: 2,
+            name: "RTC_TAMP",
+        }],
         registers: &[
             RegisterDef {
                 name: "TAMP_CR1",
@@ -39039,8 +39060,8 @@ pub const PERIPHERALS: &[PeripheralDef] = &[
         base: 0x4000_4c00,
         window: 0x0000_0400,
         irqs: &[IrqDef {
-            number: 27,
-            name: "USART1",
+            number: 29,
+            name: "USART3_USART4_USART5_USART6_LPUART1",
         }],
         registers: &[
             RegisterDef {
@@ -40188,8 +40209,8 @@ pub const PERIPHERALS: &[PeripheralDef] = &[
         base: 0x4000_5000,
         window: 0x0000_0400,
         irqs: &[IrqDef {
-            number: 27,
-            name: "USART1",
+            number: 29,
+            name: "USART3_USART4_USART5_USART6_LPUART1",
         }],
         registers: &[
             RegisterDef {
@@ -41337,8 +41358,8 @@ pub const PERIPHERALS: &[PeripheralDef] = &[
         base: 0x4001_3c00,
         window: 0x0000_0400,
         irqs: &[IrqDef {
-            number: 27,
-            name: "USART1",
+            number: 29,
+            name: "USART3_USART4_USART5_USART6_LPUART1",
         }],
         registers: &[
             RegisterDef {

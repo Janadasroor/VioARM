@@ -336,7 +336,13 @@ impl Ucpd {
     /// peripheral.
     #[must_use]
     pub fn new_for<D: Device>() -> Self {
-        let def = D::peripheral("UCPD1").expect("generated tables contain UCPD1");
+        Self::new_for_name::<D>("UCPD1")
+    }
+
+    /// A new `UCPD` instance (`UCPD1`/`UCPD2`) on another chip's device tables.
+    #[must_use]
+    pub fn new_for_name<D: Device>(name: &str) -> Self {
+        let def = D::peripheral(name).unwrap_or_else(|| panic!("generated tables contain {name}"));
         Self {
             inner: RegisterFile::new(def, UcpdBehavior::default()),
         }

@@ -52,6 +52,7 @@ mod fast_mode;
 mod fdcan_boards;
 mod g0_audit_p0a;
 mod g0_audit_p0b;
+mod g0_audit_p1_p2;
 mod g474_closeout;
 mod g4_audit_p0;
 mod g4_audit_p1;

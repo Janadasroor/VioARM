@@ -206,7 +206,9 @@ struct I2cBehavior {
 impl I2cBehavior {
     /// Whether `def` carries the new-generation register set.
     fn is_new_gen(def: &PeripheralDef) -> bool {
-        def.registers.iter().any(|r| r.name == "TIMINGR")
+        def.registers
+            .iter()
+            .any(|r| r.name == "TIMINGR" || r.name == "I2C_TIMINGR")
     }
 
     /// Begin a start condition, clearing any pending stop.

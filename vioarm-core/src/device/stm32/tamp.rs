@@ -147,13 +147,18 @@ impl Peripheral for Tamp {
     fn reset(&mut self) {
         // Backup domain: BKPxR survive system reset while everything
         // else returns to table resets.
-        let saved: Vec<u32> = self
-            .inner
-            .with_view(|view, _| (0..32).map(|i| view.get(BKP0R + 4 * i)).collect());
+        let saved: Vec<(u32, u32)> = self.inner.with_view(|view, _| {
+            (0..32)
+                .filter_map(|i| {
+                    let off = BKP0R + 4 * i;
+                    view.try_get(off).map(|w| (off, w))
+                })
+                .collect()
+        });
         self.inner.reset();
         self.inner.with_view(|view, _| {
-            for (i, w) in saved.iter().enumerate() {
-                view.set(BKP0R + 4 * i as u32, *w);
+            for &(off, w) in &saved {
+                view.try_set(off, w);
             }
         });
     }

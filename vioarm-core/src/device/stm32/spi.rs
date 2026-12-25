@@ -647,7 +647,8 @@ impl Spi {
         behavior.v3 = def.registers.iter().any(|r| r.name == "TXDR");
         behavior.v2 = !behavior.v3
             && def.registers.iter().any(|r| {
-                r.name == "CR2" && r.fields.iter().any(|f| f.name == "FRXTH" || f.name == "DS")
+                (r.name == "CR2" || r.name == "SPI_CR2")
+                    && r.fields.iter().any(|f| f.name == "FRXTH" || f.name == "DS")
             });
         Self {
             inner: RegisterFile::new(def, behavior),

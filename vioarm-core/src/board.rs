@@ -1154,8 +1154,15 @@ fn g0_full_board<L: crate::device::svd::Device>(
     if live_b("CRC") {
         mem.attach(Box::new(Crc::new_for::<B>()));
     }
-    if live_b("RTC") {
+    if live_l("RTC") {
+        mem.attach(Box::new(Rtc::new_for::<L>()));
+    } else if live_b("RTC") {
         mem.attach(Box::new(Rtc::new_for::<B>()));
+    }
+    if live_l("TAMP") {
+        mem.attach(Box::new(Tamp::new_for::<L>()));
+    } else if live_b("TAMP") {
+        mem.attach(Box::new(Tamp::new_for::<B>()));
     }
     for (base, name) in [
         (0x5000_0000u32, "gpioa"),
@@ -1165,55 +1172,75 @@ fn g0_full_board<L: crate::device::svd::Device>(
         (0x5000_1000, "gpioe"),
         (0x5000_1400, "gpiof"),
     ] {
-        if B::by_base(base).is_some() && !mem.window_claimed(base) {
-            mem.attach(Box::new(GpioF4::at_in::<B>(base, name)));
+        if !mem.window_claimed(base) {
+            if L::by_base(base).is_some() {
+                mem.attach(Box::new(GpioF4::at_in::<L>(base, name)));
+            } else if B::by_base(base).is_some() {
+                mem.attach(Box::new(GpioF4::at_in::<B>(base, name)));
+            }
         }
     }
-    // DMAMUX Table 56 routing for G0 USARTs (TX, RX).
-    for (ctor, peripheral, tx_id, rx_id) in [
-        (
-            Usart::for_device::<B> as fn() -> Usart,
-            "USART1",
-            51u8,
-            50u8,
-        ),
-        (Usart::usart2_for::<B>, "USART2", 53, 52),
-        (Usart::usart3_for::<B>, "USART3", 55, 54),
-        (Usart::uart4_for::<B>, "UART4", 57, 56),
+    // DMAMUX Table 56 routing for G0 USART1..6 and LPUART/LPUART1/LPUART2 (TX, RX).
+    for (peripheral, label, tx_id, rx_id) in [
+        ("USART1", "usart1", 51u8, 50u8),
+        ("USART2", "usart2", 53, 52),
+        ("USART3", "usart3", 55, 54),
+        ("USART4", "usart4", 57, 56),
+        ("USART5", "usart5", 73, 72),
+        ("USART6", "usart6", 75, 74),
+        ("LPUART", "lpuart1", 15, 14),
+        ("LPUART1", "lpuart1", 15, 14),
+        ("LPUART2", "lpuart2", 65, 64),
     ] {
-        if live_b(peripheral) {
-            mem.attach(Box::new(ctor().with_dma_routed(
+        if live_l(peripheral) {
+            let u = Usart::for_name::<L>(peripheral, label).with_dma_routed(
                 dma_requests.clone(),
                 DmaRequests::DMAMUX_BUS,
                 tx_id,
                 rx_id,
-            )));
-        }
-    }
-    // DMAMUX Table 56 routing for G0 TIM_UP.
-    for (ctor, peripheral, up_id) in [
-        (Timer::tim1_for::<B> as fn() -> Timer, "TIM1", 24u8),
-        (Timer::tim2_for::<B>, "TIM2", 29),
-        (Timer::tim3_for::<B>, "TIM3", 35),
-        (Timer::tim6_for::<B>, "TIM6", 38),
-        (Timer::tim7_for::<B>, "TIM7", 39),
-    ] {
-        if live_b(peripheral) {
-            mem.attach(Box::new(ctor().with_dma_update(
+            );
+            if !mem.window_claimed(u.ranges()[0].base) {
+                mem.attach(Box::new(u));
+            }
+        } else if live_b(peripheral) {
+            let u = Usart::for_name::<B>(peripheral, label).with_dma_routed(
                 dma_requests.clone(),
                 DmaRequests::DMAMUX_BUS,
-                up_id,
-            )));
+                tx_id,
+                rx_id,
+            );
+            if !mem.window_claimed(u.ranges()[0].base) {
+                mem.attach(Box::new(u));
+            }
         }
     }
-    for name in ["TIM14", "TIM15", "TIM16", "TIM17"] {
-        if live_b(name) {
-            if let Some(def) = B::peripheral(name) {
-                if !mem.window_claimed(def.base) {
-                    mem.attach(Box::new(
-                        crate::device::stm32::timer::Timer::new_for_name::<B>(name),
-                    ));
-                }
+    // DMAMUX Table 56 routing for G0 TIM1..4, TIM6, TIM7, TIM14..17.
+    for (name, up_id) in [
+        ("TIM1", Some(24u8)),
+        ("TIM2", Some(29)),
+        ("TIM3", Some(35)),
+        ("TIM4", Some(70)),
+        ("TIM6", Some(38)),
+        ("TIM7", Some(39)),
+        ("TIM14", None),
+        ("TIM15", Some(42)),
+        ("TIM16", Some(45)),
+        ("TIM17", Some(47)),
+    ] {
+        let timer = if live_l(name) {
+            Some(crate::device::stm32::timer::Timer::new_for_name::<L>(name))
+        } else if live_b(name) {
+            Some(crate::device::stm32::timer::Timer::new_for_name::<B>(name))
+        } else {
+            None
+        };
+        if let Some(t) = timer {
+            if !mem.window_claimed(t.ranges()[0].base) {
+                mem.attach(Box::new(if let Some(id) = up_id {
+                    t.with_dma_update(dma_requests.clone(), DmaRequests::DMAMUX_BUS, id)
+                } else {
+                    t
+                }));
             }
         }
     }
@@ -1229,17 +1256,62 @@ fn g0_full_board<L: crate::device::svd::Device>(
                 .with_analog_bus(mem.analog_handle()),
         ));
     }
-    if live_b("SPI1") {
+    if live_l("SPI1") {
+        mem.attach(Box::new(Spi::spi1_for::<L>().with_dma(
+            Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 17)),
+            Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 16)),
+        )));
+    } else if live_b("SPI1") {
         mem.attach(Box::new(Spi::spi1_for::<B>().with_dma(
             Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 17)),
             Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 16)),
         )));
     }
-    if live_b("SPI2") {
+    if live_l("SPI2") {
+        mem.attach(Box::new(Spi::spi2_for::<L>().with_dma(
+            Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 19)),
+            Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 18)),
+        )));
+    } else if live_b("SPI2") {
         mem.attach(Box::new(Spi::spi2_for::<B>().with_dma(
             Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 19)),
             Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 18)),
         )));
+    }
+    if live_l("SPI3") {
+        mem.attach(Box::new(Spi::spi3_for::<L>().with_dma(
+            Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 67)),
+            Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 66)),
+        )));
+    }
+    // New-gen I2C1..3 (TIMINGR / ISR / ICR / RXDR / TXDR).
+    if live_l("I2C1") {
+        mem.attach(Box::new(I2c::for_device::<L>()));
+    } else if live_b("I2C1") {
+        mem.attach(Box::new(I2c::for_device::<B>()));
+    }
+    if live_l("I2C2") {
+        mem.attach(Box::new(I2c::i2c2_for::<L>()));
+    } else if live_b("I2C2") {
+        mem.attach(Box::new(I2c::i2c2_for::<B>()));
+    }
+    if live_l("I2C3") {
+        mem.attach(Box::new(I2c::i2c3_for::<L>()));
+    }
+    if live_l("DAC") {
+        mem.attach(Box::new(
+            Dac::new_for::<L>().with_analog_bus(mem.analog_handle()),
+        ));
+    }
+    if live_l("COMP") {
+        mem.attach(Box::new(
+            crate::device::stm32::comp::Comp::new_for::<L>().with_analog_bus(mem.analog_handle()),
+        ));
+    }
+    for ucpd_name in ["UCPD1", "UCPD2"] {
+        if live_l(ucpd_name) {
+            mem.attach(Box::new(Ucpd::new_for_name::<L>(ucpd_name)));
+        }
     }
     // Cut-down FDCAN on verified CAN RAM (G0/G4 0x4000B400/0x4000A400 from
     // CMSIS; G0C1/G0B1 carry FDCAN1/2): stubs where no base is known.
@@ -1262,16 +1334,16 @@ fn g0_full_board<L: crate::device::svd::Device>(
             )));
         }
     }
-    if live_b("RNG") {
-        mem.attach(Box::new(Rng::new_for::<B>()));
+    if live_l("RNG") {
+        mem.attach(Box::new(Rng::new_for::<L>()));
     }
     // AES behavior where the donor tables carry it (G081/G0C1 128/256-bit;
     // G070/G071/G0B1 skip it via `skip`); G041 has no tables (see below).
     if live_l("AES") {
         mem.attach(Box::new(Aes::new_for::<L>()));
     }
-    if live_b("HDMI_CEC") {
-        mem.attach(Box::new(Cec::new_for::<B>()));
+    if live_l("HDMI_CEC") {
+        mem.attach(Box::new(Cec::new_for::<L>()));
     }
     if live_l("USB") {
         // RM0444: STM32G0B1/G0C1 USB DRD FS has a 2 KB 32-bit-aligned PMA at 0x4000_9800.
@@ -1330,10 +1402,14 @@ fn g0_full_board<L: crate::device::svd::Device>(
         }
     }
     for name in ["LPTIM1", "LPTIM2"] {
-        if live_b(name) {
-            mem.attach(Box::new(crate::device::stm32::lptim::Lptim::new_for::<B>(
-                name,
-            )));
+        if live_l(name) {
+            if let Some(def) = L::peripheral(name) {
+                if !mem.window_claimed(def.base) {
+                    mem.attach(Box::new(crate::device::stm32::lptim::Lptim::new_for::<L>(
+                        name,
+                    )));
+                }
+            }
         }
     }
     mem.attach(Box::new(Dwt::new()));

@@ -31,13 +31,17 @@ const H7_CFGR_EN: u32 = 1 << 0;
 struct CompBehavior {
     pending_out1: bool,
     pending_out2: bool,
+    pending_out3: bool,
     is_h7: bool,
+    /// STM32G0 separate CSRs (`COMP1_CSR@0x00`, `COMP2_CSR@0x04`, `COMP3_CSR@0x08`, `EN@0`, `VALUE@30`).
+    is_g0: bool,
     /// Shared analog bus (WP-R4): when wired and driven, `tick` derives
     /// the outputs from it instead of latching high on enable.
     analog_bus: Option<Arc<Mutex<AnalogBusState>>>,
     /// Previous bus-derived outputs (hysteresis holds between thresholds).
     out1: bool,
     out2: bool,
+    out3: bool,
 }
 
 impl CompBehavior {
@@ -86,6 +90,28 @@ impl CompBehavior {
             self.out2 = n2;
             return;
         }
+        if self.is_g0 {
+            for (idx, off) in [(0usize, 0x00u32), (1, 0x04), (2, 0x08)] {
+                let Some(csr) = view.try_get(off) else {
+                    continue;
+                };
+                let en = csr & CSR_EN1 != 0;
+                let prev = match idx {
+                    0 => self.out1,
+                    1 => self.out2,
+                    _ => self.out3,
+                };
+                let next = if en { comp_level(mv, prev) } else { false };
+                let updated = (csr & !CSR_OUT2) | if next { CSR_OUT2 } else { 0 };
+                view.try_set(off, updated);
+                match idx {
+                    0 => self.out1 = next,
+                    1 => self.out2 = next,
+                    _ => self.out3 = next,
+                }
+            }
+            return;
+        }
         let en1 = view.get(0x00) & CSR_EN1 != 0;
         let en2 = view.get(0x00) & CSR_EN2 != 0;
         let n1 = if en1 {
@@ -120,6 +146,22 @@ impl Behavior for CompBehavior {
         shift: u32,
     ) -> u32 {
         let word = view.merged(offset, val, shift);
+        if self.is_g0 && matches!(offset, 0x00 | 0x04 | 0x08) {
+            let en = word & CSR_EN1 != 0;
+            let prev_en = view.get(offset) & CSR_EN1 != 0;
+            let cur = word & !CSR_OUT2;
+            let slot = match offset {
+                0x00 => &mut self.pending_out1,
+                0x04 => &mut self.pending_out2,
+                _ => &mut self.pending_out3,
+            };
+            if !en {
+                *slot = false;
+            } else if !prev_en {
+                *slot = true;
+            }
+            return cur;
+        }
         // F0 CSR at 0x00: latch EN, schedule OUT to be set next tick
         if offset == 0x00 {
             if self.is_h7 {
@@ -198,6 +240,27 @@ impl Behavior for CompBehavior {
                 return;
             }
         }
+        if self.is_g0 {
+            if self.pending_out1 {
+                if let Some(cur) = view.try_get(0x00) {
+                    view.try_set(0x00, cur | CSR_OUT2);
+                }
+                self.pending_out1 = false;
+            }
+            if self.pending_out2 {
+                if let Some(cur) = view.try_get(0x04) {
+                    view.try_set(0x04, cur | CSR_OUT2);
+                }
+                self.pending_out2 = false;
+            }
+            if self.pending_out3 {
+                if let Some(cur) = view.try_get(0x08) {
+                    view.try_set(0x08, cur | CSR_OUT2);
+                }
+                self.pending_out3 = false;
+            }
+            return;
+        }
         if self.pending_out1 {
             let cur = view.get(0x00);
             if self.is_h7 {
@@ -232,8 +295,10 @@ impl Behavior for CompBehavior {
     fn reset(&mut self) {
         self.pending_out1 = false;
         self.pending_out2 = false;
+        self.pending_out3 = false;
         self.out1 = false;
         self.out2 = false;
+        self.out3 = false;
         // The shared bus survives: it is host-owned.
     }
 }
@@ -258,8 +323,10 @@ impl Comp {
             .or_else(|| D::peripheral("COMP1"))
             .expect("COMP/comp peripheral");
         let is_h7 = def.name == "COMP1";
+        let is_g0 = !is_h7 && def.registers.iter().any(|r| r.name == "COMP1_CSR");
         let beh = CompBehavior {
             is_h7,
+            is_g0,
             ..CompBehavior::default()
         };
         let mut lo = u32::MAX;
