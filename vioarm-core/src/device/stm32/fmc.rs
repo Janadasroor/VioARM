@@ -88,14 +88,66 @@ impl QspiGate {
     }
 }
 
+const QSPI_CR: u32 = 0x00;
+const QSPI_SR: u32 = 0x08;
+const QSPI_FCR: u32 = 0x0C;
+const QSPI_DLR: u32 = 0x10;
+const QSPI_CCR: u32 = 0x14;
+const QSPI_AR: u32 = 0x18;
+const QSPI_DR: u32 = 0x20;
+const QSPI_SR_TCF: u32 = 1 << 1;
+const QSPI_SR_FTF: u32 = 1 << 2;
+const QSPI_CR_TCIE: u32 = 1 << 17;
+const QSPI_CR_FTIE: u32 = 1 << 18;
+const QSPI_INDIRECT_BUF_LEN: usize = 4096;
+
 #[derive(Debug)]
 struct QspiBehavior {
     gate: Option<Arc<Mutex<QspiGate>>>,
+    /// Backing store for minimal indirect-mode reads/writes (`FMODE=0/1`).
+    buf: Vec<u8>,
+    /// Active indirect mode (`0` = write, `1` = read, `0xFF` = idle).
+    active_fmode: u8,
+    /// Current byte address for indirect-mode `DR` accesses.
+    addr: u32,
+    /// Remaining bytes in the active indirect transfer (`DLR + 1`).
+    remaining: u32,
 }
 
 impl QspiBehavior {
     const fn new(gate: Option<Arc<Mutex<QspiGate>>>) -> Self {
-        Self { gate }
+        Self {
+            gate,
+            buf: Vec::new(),
+            active_fmode: 0xFF,
+            addr: 0,
+            remaining: 0,
+        }
+    }
+
+    fn start_transaction(&mut self, view: &mut Registers<&mut [u32]>, ccr: u32, ar: u32) {
+        if view.try_get(QSPI_CR).unwrap_or(0) & 1 == 0 {
+            return;
+        }
+        let fmode = ((ccr >> 26) & 0x3) as u8;
+        let dmode = (ccr >> 24) & 0x3;
+        let mut sr = view.try_get(QSPI_SR).unwrap_or(0);
+        if dmode == 0 || fmode == 2 {
+            // Command-only or auto-polling: complete immediately with TCF.
+            self.active_fmode = 0xFF;
+            self.remaining = 0;
+            sr = (sr & !QSPI_SR_FTF) | QSPI_SR_TCF;
+            view.try_set(QSPI_SR, sr);
+        } else if fmode == 0 || fmode == 1 {
+            if self.buf.is_empty() {
+                self.buf.resize(QSPI_INDIRECT_BUF_LEN, 0);
+            }
+            self.active_fmode = fmode;
+            self.addr = ar;
+            self.remaining = view.try_get(QSPI_DLR).unwrap_or(0).saturating_add(1);
+            sr = (sr & !QSPI_SR_TCF) | QSPI_SR_FTF;
+            view.try_set(QSPI_SR, sr);
+        }
     }
 }
 
@@ -108,20 +160,84 @@ impl Behavior for QspiBehavior {
         shift: u32,
     ) -> u32 {
         let word = view.merged(offset, val, shift);
-        if offset == 0x00 {
-            if let Some(g) = &self.gate {
-                g.lock().unwrap_or_else(|e| e.into_inner()).enabled = word & 1 != 0;
+        match offset {
+            QSPI_CR => {
+                if let Some(g) = &self.gate {
+                    g.lock().unwrap_or_else(|e| e.into_inner()).enabled = word & 1 != 0;
+                }
             }
+            QSPI_FCR => {
+                if let Some(sr) = view.try_get(QSPI_SR) {
+                    let clear = (u32::from(val) << shift) & 0x1B;
+                    view.try_set(QSPI_SR, sr & !clear);
+                }
+            }
+            QSPI_CCR if shift == 24 => {
+                // When ADMODE == 0 (no address phase), writing CCR starts the sequence.
+                if (word >> 10) & 0x3 == 0 {
+                    let ar = view.try_get(QSPI_AR).unwrap_or(0);
+                    self.start_transaction(view, word, ar);
+                }
+            }
+            QSPI_AR if shift == 24 => {
+                // When ADMODE != 0, writing AR starts the sequence (RM0433 §22.3.10).
+                let ccr = view.try_get(QSPI_CCR).unwrap_or(0);
+                if (ccr >> 10) & 0x3 != 0 {
+                    self.start_transaction(view, ccr, word);
+                }
+            }
+            QSPI_DR if self.active_fmode == 0 && self.remaining > 0 => {
+                let len = self.buf.len();
+                if len > 0 {
+                    self.buf[(self.addr as usize) % len] = val;
+                }
+                self.addr = self.addr.wrapping_add(1);
+                self.remaining -= 1;
+                if self.remaining == 0 {
+                    self.active_fmode = 0xFF;
+                    let sr = view.try_get(QSPI_SR).unwrap_or(0);
+                    view.try_set(QSPI_SR, (sr & !QSPI_SR_FTF) | QSPI_SR_TCF);
+                }
+            }
+            _ => {}
         }
         word
     }
-    fn on_read(&mut self, _view: &mut Registers<&mut [u32]>, _offset: u32, value: u32) -> u32 {
+    fn on_read(&mut self, view: &mut Registers<&mut [u32]>, offset: u32, value: u32) -> u32 {
+        if offset == QSPI_DR && self.active_fmode == 1 && self.remaining > 0 {
+            let b = if self.buf.is_empty() {
+                0
+            } else {
+                self.buf[(self.addr as usize) % self.buf.len()]
+            };
+            self.addr = self.addr.wrapping_add(1);
+            self.remaining -= 1;
+            if self.remaining == 0 {
+                self.active_fmode = 0xFF;
+                let sr = view.try_get(QSPI_SR).unwrap_or(0);
+                view.try_set(QSPI_SR, (sr & !QSPI_SR_FTF) | QSPI_SR_TCF);
+            }
+            // Replicate the popped byte across all 4 lanes so byte, halfword,
+            // and word reads of DR each receive the exact next byte per lane.
+            return u32::from_le_bytes([b, b, b, b]);
+        }
         value
+    }
+    fn pending(&self, view: &Registers<&[u32]>) -> u32 {
+        let cr = view.try_get(QSPI_CR).unwrap_or(0);
+        let sr = view.try_get(QSPI_SR).unwrap_or(0);
+        let tcf = (sr & QSPI_SR_TCF != 0) && (cr & QSPI_CR_TCIE != 0);
+        let ftf = (sr & QSPI_SR_FTF != 0) && (cr & QSPI_CR_FTIE != 0);
+        u32::from(tcf || ftf)
     }
     fn reset(&mut self) {
         if let Some(g) = &self.gate {
             g.lock().unwrap_or_else(|e| e.into_inner()).reset();
         }
+        self.buf.clear();
+        self.active_fmode = 0xFF;
+        self.addr = 0;
+        self.remaining = 0;
     }
 }
 
@@ -1072,6 +1188,9 @@ struct BdmaBehavior {
     active: [bool; 8],
     ticks: [u8; 8],
     pending: u32,
+    requests: Option<Arc<Mutex<crate::device::stm32::dma::DmaRequests>>>,
+    dmamux: Option<Arc<Mutex<DmamuxRoutes>>>,
+    mailbox: Option<Arc<Mutex<Vec<crate::device::stm32::dma::DmaUnit>>>>,
 }
 
 impl Behavior for BdmaBehavior {
@@ -1126,6 +1245,69 @@ impl Behavior for BdmaBehavior {
             if !self.active[ch] || self.ticks[ch] == 0 {
                 continue;
             }
+            let ccr_off = 0x08 + (ch as u32) * 0x14;
+            let ccr = view.try_get(ccr_off).unwrap_or(0);
+            let mem2mem = ccr & (1 << 14) != 0;
+            let mux_id = self
+                .dmamux
+                .as_ref()
+                .and_then(|r| r.lock().ok().map(|g| g.ccr_id[ch] & 0x3F))
+                .unwrap_or(0);
+            if !mem2mem && mux_id != 0 {
+                if let Some(reqs) = &self.requests {
+                    let mut reqs = reqs.lock().unwrap_or_else(|e| e.into_inner());
+                    if !reqs.asserted(crate::device::stm32::dma::DmaRequests::DMAMUX2_BUS, mux_id) {
+                        continue;
+                    }
+                    reqs.release(
+                        crate::device::stm32::dma::DmaRequests::DMAMUX2_BUS,
+                        mux_id,
+                        true,
+                    );
+                    reqs.release(
+                        crate::device::stm32::dma::DmaRequests::DMAMUX2_BUS,
+                        mux_id,
+                        false,
+                    );
+                }
+                let cndtr = view.try_get(ccr_off + 0x04).unwrap_or(0) & 0xFFFF;
+                if cndtr > 0 {
+                    if let Some(mb) = &self.mailbox {
+                        let cpar = view.try_get(ccr_off + 0x08).unwrap_or(0);
+                        let cmar = view.try_get(ccr_off + 0x0C).unwrap_or(0);
+                        let dir_m2p = ccr & (1 << 4) != 0;
+                        let pinc = ccr & (1 << 6) != 0;
+                        let minc = ccr & (1 << 7) != 0;
+                        let psize: u8 = match (ccr >> 8) & 0x3 {
+                            1 => 2,
+                            2 => 4,
+                            _ => 1,
+                        };
+                        let msize: u8 = match (ccr >> 10) & 0x3 {
+                            1 => 2,
+                            2 => 4,
+                            _ => 1,
+                        };
+                        let width = psize.min(msize);
+                        let (src, dst) = if dir_m2p { (cmar, cpar) } else { (cpar, cmar) };
+                        mb.lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push((src, dst, width));
+                        if pinc {
+                            view.try_set(ccr_off + 0x08, cpar.wrapping_add(u32::from(psize)));
+                        }
+                        if minc {
+                            view.try_set(ccr_off + 0x0C, cmar.wrapping_add(u32::from(msize)));
+                        }
+                    }
+                    let next = cndtr - 1;
+                    view.try_set(ccr_off + 0x04, next);
+                    if next > 0 {
+                        self.ticks[ch] = 1;
+                        continue;
+                    }
+                }
+            }
             let dec = (delta as u8).min(self.ticks[ch]);
             self.ticks[ch] -= dec;
             if self.ticks[ch] == 0 {
@@ -1137,7 +1319,6 @@ impl Behavior for BdmaBehavior {
                 isr |= (1 << gif_bit) | (1 << tcif_bit);
                 view.try_set(0x00, isr);
                 // clear EN in CCR
-                let ccr_off = 0x08 + (ch as u32) * 0x14;
                 if let Some(mut ccr) = view.try_get(ccr_off) {
                     ccr &= !1;
                     view.try_set(ccr_off, ccr);
@@ -1180,6 +1361,33 @@ impl Bdma {
         Self {
             inner: RegisterFile::new(def, BdmaBehavior::default()),
         }
+    }
+
+    /// Wire shared peripheral request lines for `DMAMUX2` gating.
+    #[must_use]
+    pub fn with_requests(
+        mut self,
+        requests: Arc<Mutex<crate::device::stm32::dma::DmaRequests>>,
+    ) -> Self {
+        self.inner.behavior_mut().requests = Some(requests);
+        self
+    }
+
+    /// Wire the shared `DMAMUX2` routing table (channels 0..=7).
+    #[must_use]
+    pub fn with_dmamux(mut self, routes: Arc<Mutex<DmamuxRoutes>>) -> Self {
+        self.inner.behavior_mut().dmamux = Some(routes);
+        self
+    }
+
+    /// Wire the shared DMA transfer mailbox for `DMAMUX2`-routed transfers.
+    #[must_use]
+    pub fn with_mailbox(
+        mut self,
+        mailbox: Arc<Mutex<Vec<crate::device::stm32::dma::DmaUnit>>>,
+    ) -> Self {
+        self.inner.behavior_mut().mailbox = Some(mailbox);
+        self
     }
 }
 

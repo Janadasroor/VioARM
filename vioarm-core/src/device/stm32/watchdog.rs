@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex};
 const KR: u32 = 0x00;
 const PR: u32 = 0x04;
 const RLR: u32 = 0x08;
+const WINR: u32 = 0x10;
 
 /// IWDG key values (`KR.`KEY[15:0]``).
 const KEY_ACCESS: u32 = 0x5555;
@@ -69,30 +70,39 @@ impl Behavior for IwdgBehavior {
     ) -> u32 {
         match offset {
             KR => {
-                // KR is write-only; the key is the low 16 bits of the stored
-                // word, which a halfword/word write assembles lane by lane.
+                // KR is write-only; evaluate the 16-bit key once on the high
+                // byte (`shift == 8`) so 32-bit word writes do not re-trigger
+                // on upper zero lanes or fire on partial low-byte writes.
                 let word = view.merged(KR, val, shift);
-                match word & 0xFFFF {
-                    KEY_ACCESS => self.access = true,
-                    KEY_RELOAD => {
-                        if self.running {
-                            self.counter = view.get(RLR) & 0x0FFF;
+                if shift == 8 {
+                    match word & 0xFFFF {
+                        KEY_ACCESS => self.access = true,
+                        KEY_RELOAD => {
+                            if self.running {
+                                // Window mode (RM0433 §44.3.2): refreshing above
+                                // `WINR` triggers an immediate watchdog reset.
+                                let win = view.try_get(WINR).map_or(0x0FFF, |w| w & 0x0FFF);
+                                if self.counter > win {
+                                    *self.reset.lock().unwrap_or_else(|e| e.into_inner()) = true;
+                                }
+                                self.counter = view.get(RLR) & 0x0FFF;
+                            }
+                            self.psc_phase = 0;
                         }
-                        self.psc_phase = 0;
+                        KEY_START => {
+                            self.running = true;
+                            self.access = false;
+                            self.counter = view.get(RLR) & 0x0FFF;
+                            self.psc_phase = 0;
+                        }
+                        _ => self.access = false,
                     }
-                    KEY_START => {
-                        self.running = true;
-                        self.access = false;
-                        self.counter = view.get(RLR) & 0x0FFF;
-                        self.psc_phase = 0;
-                    }
-                    _ => self.access = false,
                 }
                 word
             }
-            // PR and RLR are only writable after the 0x5555 key.
-            PR | RLR if self.access => view.merged(offset, val, shift),
-            PR | RLR => view.get(offset),
+            // PR, RLR, and WINR are only writable after the 0x5555 key.
+            PR | RLR | WINR if self.access => view.merged(offset, val, shift),
+            PR | RLR | WINR => view.get(offset),
             _ => view.merged(offset, val, shift),
         }
     }

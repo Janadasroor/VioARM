@@ -10759,91 +10759,100 @@ pub fn stm32h743() -> BoardMemory {
             mem.attach(Box::new(GpioF4::at_in::<Stm32h743>(base, name)));
         }
     }
-    // DMA request routing follows the F407 board convention (streams as
-    // channels); programming a DMAMUX1 channel's `DMAREQ_ID` remaps that
-    // stream to the selected input. Each tuple is (controller, tx stream,
-    // rx stream).
-    for (ctor, route) in [
-        (
-            Usart::for_device::<Stm32h743> as fn() -> Usart,
-            (1u8, 1u8, 0u8),
-        ),
-        (Usart::usart2_for::<Stm32h743>, (0, 3, 2)),
-        (Usart::usart3_for::<Stm32h743>, (0, 3, 2)),
-        (Usart::usart6_for::<Stm32h743>, (1, 3, 2)),
-        (Usart::uart4_for::<Stm32h743>, (1, 3, 2)),
-        (Usart::uart5_for::<Stm32h743>, (1, 3, 2)),
-        (Usart::uart7_for::<Stm32h743>, (1, 3, 2)),
-        (Usart::uart8_for::<Stm32h743>, (1, 3, 2)),
+    // DMAMUX1 request routing (RM0433 Table 110): each peripheral asserts its
+    // 7-bit `DMAREQ_ID` on `DmaRequests::DMAMUX_BUS` (TX, RX).
+    for (ctor, tx_id, rx_id) in [
+        (Usart::for_device::<Stm32h743> as fn() -> Usart, 42u8, 41u8),
+        (Usart::usart2_for::<Stm32h743>, 44, 43),
+        (Usart::usart3_for::<Stm32h743>, 46, 45),
+        (Usart::uart4_for::<Stm32h743>, 64, 63),
+        (Usart::uart5_for::<Stm32h743>, 66, 65),
+        (Usart::usart6_for::<Stm32h743>, 72, 71),
+        (Usart::uart7_for::<Stm32h743>, 80, 79),
+        (Usart::uart8_for::<Stm32h743>, 82, 81),
     ] {
         let base = ctor().ranges()[0].base;
         if <Stm32h743 as crate::device::svd::Device>::by_base(base).is_some() {
             mem.attach(Box::new(ctor().with_dma_routed(
                 dma_requests.clone(),
-                route.0,
-                route.1,
-                route.2,
+                DmaRequests::DMAMUX_BUS,
+                tx_id,
+                rx_id,
             )));
         }
     }
-    // TIM update routes: TIM1/2/3/4 share DMA1 S6; TIM5/6/7 stay unwired.
-    for (ctor, routed) in [
-        (Timer::tim2_for::<Stm32h743> as fn() -> Timer, true),
-        (Timer::tim6_for::<Stm32h743>, false),
-        (Timer::tim7_for::<Stm32h743>, false),
-        (Timer::tim1_for::<Stm32h743>, true),
-        (Timer::tim3_for::<Stm32h743>, true),
-        (Timer::tim4_for::<Stm32h743>, true),
-        (Timer::tim5_for::<Stm32h743>, false),
+    // TIM_UP routes on DMAMUX1 (RM0433 Table 110).
+    for (ctor, up_id) in [
+        (Timer::tim1_for::<Stm32h743> as fn() -> Timer, 15u8),
+        (Timer::tim2_for::<Stm32h743>, 22),
+        (Timer::tim3_for::<Stm32h743>, 27),
+        (Timer::tim4_for::<Stm32h743>, 32),
+        (Timer::tim5_for::<Stm32h743>, 59),
+        (Timer::tim6_for::<Stm32h743>, 69),
+        (Timer::tim7_for::<Stm32h743>, 70),
     ] {
         let base = ctor().ranges()[0].base;
         if <Stm32h743 as crate::device::svd::Device>::by_base(base).is_some() {
-            let timer = ctor();
-            mem.attach(Box::new(if routed {
-                timer.with_dma_update(dma_requests.clone(), 0, 6)
-            } else {
-                timer
-            }));
+            mem.attach(Box::new(ctor().with_dma_update(
+                dma_requests.clone(),
+                DmaRequests::DMAMUX_BUS,
+                up_id,
+            )));
         }
     }
-    for name in ["TIM8", "TIM12", "TIM13", "TIM14"] {
-        if <Stm32h743 as crate::device::svd::Device>::peripheral(name).is_some() {
-            if let Some(def) = crate::device::svd::stm32h743::peripheral(name) {
-                if !mem.window_claimed(def.base) {
-                    mem.attach(Box::new(
-                        crate::device::stm32::timer::Timer::new_for_name::<Stm32h743>(name),
-                    ));
-                    let _ = def.base;
-                }
+    for (name, up_id) in [
+        ("TIM8", Some(51u8)),
+        ("TIM12", None),
+        ("TIM13", None),
+        ("TIM14", None),
+    ] {
+        if let Some(def) = crate::device::svd::stm32h743::peripheral(name) {
+            if !mem.window_claimed(def.base) {
+                let timer = crate::device::stm32::timer::Timer::new_for_name::<Stm32h743>(name);
+                mem.attach(Box::new(if let Some(id) = up_id {
+                    timer.with_dma_update(dma_requests.clone(), DmaRequests::DMAMUX_BUS, id)
+                } else {
+                    timer
+                }));
             }
         }
     }
+    // SPI1..SPI5 on DMAMUX1 (RM0433 Table 110); SPI6 on DMAMUX2/BDMA (Table 111).
     if <Stm32h743 as crate::device::svd::Device>::peripheral("SPI1").is_some() {
         mem.attach(Box::new(Spi::spi1_for::<Stm32h743>().with_dma(
-            Some((dma_requests.clone(), 0, 1)),
-            Some((dma_requests.clone(), 0, 0)),
+            Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 38)),
+            Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 37)),
         )));
     }
     if <Stm32h743 as crate::device::svd::Device>::peripheral("SPI2").is_some() {
         mem.attach(Box::new(Spi::spi2_for::<Stm32h743>().with_dma(
-            Some((dma_requests.clone(), 1, 5)),
-            Some((dma_requests.clone(), 1, 4)),
+            Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 40)),
+            Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 39)),
         )));
     }
     if <Stm32h743 as crate::device::svd::Device>::peripheral("SPI3").is_some() {
         mem.attach(Box::new(Spi::spi3_for::<Stm32h743>().with_dma(
-            Some((dma_requests.clone(), 1, 5)),
-            Some((dma_requests.clone(), 1, 4)),
+            Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 62)),
+            Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 61)),
         )));
     }
     if <Stm32h743 as crate::device::svd::Device>::peripheral("SPI4").is_some() {
-        mem.attach(Box::new(Spi::spi4_for::<Stm32h743>()));
+        mem.attach(Box::new(Spi::spi4_for::<Stm32h743>().with_dma(
+            Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 84)),
+            Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 83)),
+        )));
     }
     if <Stm32h743 as crate::device::svd::Device>::peripheral("SPI5").is_some() {
-        mem.attach(Box::new(Spi::spi5_for::<Stm32h743>()));
+        mem.attach(Box::new(Spi::spi5_for::<Stm32h743>().with_dma(
+            Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 86)),
+            Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 85)),
+        )));
     }
     if <Stm32h743 as crate::device::svd::Device>::peripheral("SPI6").is_some() {
-        mem.attach(Box::new(Spi::spi6_for::<Stm32h743>()));
+        mem.attach(Box::new(Spi::spi6_for::<Stm32h743>().with_dma(
+            Some((dma_requests.clone(), DmaRequests::DMAMUX2_BUS, 12)),
+            Some((dma_requests.clone(), DmaRequests::DMAMUX2_BUS, 11)),
+        )));
     }
     // I2C
     if <Stm32h743 as crate::device::svd::Device>::peripheral("I2C1").is_some() {
@@ -10875,7 +10884,7 @@ pub fn stm32h743() -> BoardMemory {
         mem.attach(Box::new(
             Adc::adc1_for::<Stm32h743>()
                 .with_common(adc12_common_state.clone())
-                .with_dma(dma_requests.clone(), 0, 7)
+                .with_dma(dma_requests.clone(), DmaRequests::DMAMUX_BUS, 9)
                 .with_analog_bus(mem.analog_handle()),
         ));
     }
@@ -10883,7 +10892,7 @@ pub fn stm32h743() -> BoardMemory {
         mem.attach(Box::new(
             Adc::adc2_for::<Stm32h743>()
                 .with_common(adc12_common_state.clone())
-                .with_dma(dma_requests.clone(), 0, 7)
+                .with_dma(dma_requests.clone(), DmaRequests::DMAMUX_BUS, 10)
                 .with_analog_bus(mem.analog_handle()),
         ));
     }
@@ -10891,17 +10900,15 @@ pub fn stm32h743() -> BoardMemory {
         mem.attach(Box::new(
             Adc::adc3_for::<Stm32h743>()
                 .with_common(adc3_common_state.clone())
-                .with_dma(dma_requests.clone(), 0, 7)
+                .with_dma(dma_requests.clone(), DmaRequests::DMAMUX_BUS, 115)
                 .with_analog_bus(mem.analog_handle()),
         ));
     }
-    // DMA - H7 uses stream DMA like F4 plus DMAMUX; use DmaF4 with Vec mailbox.
-    // DMAMUX1 channels 0..=7 feed DMA1 streams and 8..=15 feed DMA2 streams:
-    // a nonzero `DMAREQ_ID` remaps the stream to that input, zero (reset)
-    // keeps the F407 stream-numbered convention (DMAMUX2/BDMA stays a latch).
+    // DMA1/DMA2 via DMAMUX1 (RM0433 Table 110) and BDMA via DMAMUX2 (Table 111).
     let dma = Arc::new(Mutex::new(Vec::new()));
     mem.set_dma_mailbox(dma.clone());
     let dmamux_routes = Arc::new(Mutex::new(DmamuxRoutes::new()));
+    let dmamux2_routes = Arc::new(Mutex::new(DmamuxRoutes::new()));
     if <Stm32h743 as crate::device::svd::Device>::peripheral("DMA1").is_some() {
         mem.attach(Box::new(
             DmaF4::dma1_for::<Stm32h743>(dma.clone())
@@ -10911,7 +10918,7 @@ pub fn stm32h743() -> BoardMemory {
     }
     if <Stm32h743 as crate::device::svd::Device>::peripheral("DMA2").is_some() {
         mem.attach(Box::new(
-            DmaF4::dma2_for::<Stm32h743>(dma)
+            DmaF4::dma2_for::<Stm32h743>(dma.clone())
                 .with_requests(dma_requests.clone(), 1)
                 .with_dmamux(dmamux_routes.clone(), 1),
         ));
@@ -10922,7 +10929,9 @@ pub fn stm32h743() -> BoardMemory {
         ));
     }
     if <Stm32h743 as crate::device::svd::Device>::peripheral("DMAMUX2").is_some() {
-        mem.attach(Box::new(Dmamux::dmamux2_for::<Stm32h743>()));
+        mem.attach(Box::new(
+            Dmamux::dmamux2_for::<Stm32h743>().with_routes(dmamux2_routes.clone()),
+        ));
     }
     if <Stm32h743 as crate::device::svd::Device>::peripheral("LTDC").is_some() {
         mem.attach(Box::new(Ltdc::new_for::<Stm32h743>()));
@@ -10935,7 +10944,12 @@ pub fn stm32h743() -> BoardMemory {
         ));
     }
     if <Stm32h743 as crate::device::svd::Device>::peripheral("BDMA").is_some() {
-        mem.attach(Box::new(Bdma::new_for::<Stm32h743>()));
+        mem.attach(Box::new(
+            Bdma::new_for::<Stm32h743>()
+                .with_requests(dma_requests.clone())
+                .with_dmamux(dmamux2_routes)
+                .with_mailbox(dma),
+        ));
     }
     if <Stm32h743 as crate::device::svd::Device>::peripheral("MDMA").is_some() {
         mem.attach(Box::new(Mdma::new_for::<Stm32h743>()));
@@ -11236,66 +11250,16 @@ pub fn stm32h743() -> BoardMemory {
             }
         }
     }
+    // LPUART1 on DMAMUX2/BDMA (RM0433 Table 111: TX=10, RX=9).
     if <Stm32h743 as crate::device::svd::Device>::peripheral("LPUART1").is_some() {
-        mem.attach(Box::new(crate::device::stm32::usart::Usart::lpuart1_for::<
-            Stm32h743,
-        >()));
-    }
-    for (name, ctor) in [
-        (
-            "UART4",
-            crate::device::stm32::usart::Usart::for_device::<Stm32h743>
-                as fn() -> crate::device::stm32::usart::Usart,
-        ),
-        (
-            "UART5",
-            crate::device::stm32::usart::Usart::for_device::<Stm32h743>
-                as fn() -> crate::device::stm32::usart::Usart,
-        ),
-        (
-            "UART7",
-            crate::device::stm32::usart::Usart::for_device::<Stm32h743>
-                as fn() -> crate::device::stm32::usart::Usart,
-        ),
-        (
-            "UART8",
-            crate::device::stm32::usart::Usart::for_device::<Stm32h743>
-                as fn() -> crate::device::stm32::usart::Usart,
-        ),
-        (
-            "USART1",
-            crate::device::stm32::usart::Usart::for_device::<Stm32h743>
-                as fn() -> crate::device::stm32::usart::Usart,
-        ),
-        (
-            "USART2",
-            crate::device::stm32::usart::Usart::usart2_for::<Stm32h743>
-                as fn() -> crate::device::stm32::usart::Usart,
-        ),
-        (
-            "USART3",
-            crate::device::stm32::usart::Usart::usart3_for::<Stm32h743>
-                as fn() -> crate::device::stm32::usart::Usart,
-        ),
-        (
-            "USART6",
-            crate::device::stm32::usart::Usart::usart6_for::<Stm32h743>
-                as fn() -> crate::device::stm32::usart::Usart,
-        ),
-    ] {
-        if <Stm32h743 as crate::device::svd::Device>::peripheral(name).is_some() {
-            // Check if already attached via earlier mounts (e.g., USART1 via previous logic)
-            // Use try to attach
-            // For now, we attempt to attach; if base already taken, skip
-            let def = match <Stm32h743 as crate::device::svd::Device>::peripheral(name) {
-                Some(d) => d,
-                None => continue,
-            };
-            if !mem.window_claimed(def.base) {
-                // Use generic Usart for these UARTs
-                mem.attach(Box::new(ctor()));
-            }
-        }
+        mem.attach(Box::new(
+            crate::device::stm32::usart::Usart::lpuart1_for::<Stm32h743>().with_dma_routed(
+                dma_requests.clone(),
+                DmaRequests::DMAMUX2_BUS,
+                10,
+                9,
+            ),
+        ));
     }
     // Mount any remaining H7 peripherals as pure latches so the 119-peripheral
     // H743 SVD never faults as Reserved for the 500-chip universe. This closes

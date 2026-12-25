@@ -251,8 +251,8 @@ impl Behavior for UsartBehavior {
                     self.drop_rx_request();
                 }
                 // A data-register write completes the F1 error-clear
-                // sequence the same way a read does.
-                if self.sr_armed {
+                // sequence the same way a read does (never on new-gen ICR parts).
+                if self.sr_armed && self.icr_off.is_none() {
                     if let Some(sr) = view.try_get(self.sr_off) {
                         view.try_set(
                             self.sr_off,

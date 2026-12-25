@@ -59,6 +59,7 @@ mod h743_closeout;
 mod h7_audit_p0a;
 mod h7_audit_p0b;
 mod h7_audit_p1;
+mod h7_audit_p2;
 mod hooks_coverage;
 mod host_channels;
 mod i2c_eeprom;

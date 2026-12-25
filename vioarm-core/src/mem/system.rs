@@ -975,7 +975,7 @@ impl<M: Bus> SystemMemory<M> {
                         // source flag is legitimately still set until firmware
                         // clears it (see `active`). Held lines refire after
                         // the return clears the mark, like silicon.
-                        if self.active & (1u128 << bit) == 0 {
+                        if bit < 128 && self.active & (1u128 << bit) == 0 {
                             self.nvic.latch(1u128 << bit);
                         }
                     }
@@ -1426,7 +1426,7 @@ impl<M: Bus> PeripheralBus for SystemMemory<M> {
     }
 
     fn note_exception_return(&mut self, n: u8) {
-        if n >= 16 {
+        if n >= 16 && u32::from(n - 16) < 128 {
             self.active &= !(1u128 << u32::from(n - 16));
         }
     }

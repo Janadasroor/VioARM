@@ -56,15 +56,21 @@ pub struct DmaRequests {
     f4_to_periph: [u64; 2],
     /// STM32F4 (stream*8 + chsel) peripheral→memory requests per controller.
     f4_from_periph: [u64; 2],
-    /// DMAMUX 128-slot memory→peripheral requests (indexed by DMAREQ_ID 1..=127).
+    /// DMAMUX1 128-slot memory→peripheral requests (indexed by DMAREQ_ID 1..=127).
     dmamux_to_periph: u128,
-    /// DMAMUX 128-slot peripheral→memory requests (indexed by DMAREQ_ID 1..=127).
+    /// DMAMUX1 128-slot peripheral→memory requests (indexed by DMAREQ_ID 1..=127).
     dmamux_from_periph: u128,
+    /// DMAMUX2 64-slot memory→peripheral requests (RM0433 Table 111, IDs 1..=63).
+    dmamux2_to_periph: u64,
+    /// DMAMUX2 64-slot peripheral→memory requests (RM0433 Table 111, IDs 1..=63).
+    dmamux2_from_periph: u64,
 }
 
 impl DmaRequests {
-    /// Virtual controller ID selecting the 128-slot DMAMUX request bus.
+    /// Virtual controller ID selecting the 128-slot DMAMUX1 request bus.
     pub const DMAMUX_BUS: u8 = 0xFF;
+    /// Virtual controller ID selecting the 64-slot DMAMUX2 (BDMA) request bus.
+    pub const DMAMUX2_BUS: u8 = 0xFE;
 
     /// Encode an STM32F4 `(stream, chsel)` pair into the `channel` byte
     /// passed to `with_dma_routed` / `with_dma_update` (bit 7 marks F4 mode).
@@ -83,12 +89,19 @@ impl DmaRequests {
             f4_from_periph: [0; 2],
             dmamux_to_periph: 0,
             dmamux_from_periph: 0,
+            dmamux2_to_periph: 0,
+            dmamux2_from_periph: 0,
         }
     }
 
     /// The request bit for `controller`'s hardware `channel` (1-based).
     fn bit(controller: u8, channel: u8) -> u32 {
-        1 << (8 * u32::from(controller) + u32::from(channel))
+        let shift = 8 * u32::from(controller) + u32::from(channel);
+        if shift < 32 {
+            1 << shift
+        } else {
+            0
+        }
     }
 
     /// Assert the request for hardware `channel` on `controller` (both 1-based
@@ -102,6 +115,17 @@ impl DmaRequests {
                     self.dmamux_to_periph |= 1u128 << id;
                 } else {
                     self.dmamux_from_periph |= 1u128 << id;
+                }
+            }
+            return;
+        }
+        if controller == Self::DMAMUX2_BUS {
+            let id = u32::from(channel & 0x3F);
+            if id != 0 {
+                if to_periph {
+                    self.dmamux2_to_periph |= 1u64 << id;
+                } else {
+                    self.dmamux2_from_periph |= 1u64 << id;
                 }
             }
             return;
@@ -133,6 +157,17 @@ impl DmaRequests {
                     self.dmamux_to_periph &= !(1u128 << id);
                 } else {
                     self.dmamux_from_periph &= !(1u128 << id);
+                }
+            }
+            return;
+        }
+        if controller == Self::DMAMUX2_BUS {
+            let id = u32::from(channel & 0x3F);
+            if id != 0 {
+                if to_periph {
+                    self.dmamux2_to_periph &= !(1u64 << id);
+                } else {
+                    self.dmamux2_from_periph &= !(1u64 << id);
                 }
             }
             return;
@@ -183,6 +218,16 @@ impl DmaRequests {
     /// Whether either direction is asserted for (`controller`, `channel`).
     #[must_use]
     pub fn asserted(&self, controller: u8, channel: u8) -> bool {
+        if controller == Self::DMAMUX_BUS {
+            let id = u32::from(channel & 0x7F);
+            return id != 0
+                && ((self.dmamux_to_periph | self.dmamux_from_periph) & (1u128 << id)) != 0;
+        }
+        if controller == Self::DMAMUX2_BUS {
+            let id = u32::from(channel & 0x3F);
+            return id != 0
+                && ((self.dmamux2_to_periph | self.dmamux2_from_periph) & (1u64 << id)) != 0;
+        }
         let bit = Self::bit(controller, channel);
         self.to_periph & bit != 0 || self.from_periph & bit != 0
     }

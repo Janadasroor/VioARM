@@ -53,11 +53,14 @@ const CFGR_H7_OFFSET: u32 = 0x10;
 /// plus `PLLSYSCFGR` (PLLSRC/PLLM/PLLN/PLLR) at `0x0C`.
 const CFGR_G0_OFFSET: u32 = 0x08;
 const PLLSYSCFGR_OFFSET: u32 = 0x0C;
-/// H7 `D1CFGR`/`D2CFGR` live at `0x18`/`0x1C` (HPRE/D1CPRE/D1PPRE, D2PPRE1/2).
+/// H7 `D1CFGR`/`D2CFGR`/`D3CFGR` live at `0x18`/`0x1C`/`0x20`.
 const D1CFGR_OFFSET: u32 = 0x18;
 const D2CFGR_OFFSET: u32 = 0x1C;
-/// H7 `PLLCKSELR` (PLLSRC/DIVM1) and `PLL1DIVR` (DIVN1/DIVP1).
+const D3CFGR_OFFSET: u32 = 0x20;
+/// H7 `PLLCKSELR` (PLLSRC/DIVM1..3), `PLLCFGR` (DIVxEN), and `PLL1DIVR`.
 const PLLCKSELR_OFFSET: u32 = 0x28;
+const PLLCFGR_H7_OFFSET: u32 = 0x2C;
+const PLLCFGR_H7_RESET: u32 = 0x01FF_0000;
 const PLL1DIVR_OFFSET: u32 = 0x30;
 /// H7 `PLL2DIVR` (`DIVN2`/`DIVP2`/`DIVQ2`/`DIVR2`) and `PLL3DIVR`.
 const PLL2DIVR_OFFSET: u32 = 0x38;
@@ -153,6 +156,8 @@ pub struct ClockState {
     pub ppre1: u32,
     /// APB2 divider (`PPRE2`, H7 `D2PPRE2`).
     pub ppre2: u32,
+    /// H7 D3 domain APB4 divider (`D3CFGR.D3PPRE`); always 1 off-H7.
+    pub d3ppre: u32,
     /// H7 `CFGR.TIMPRE`: with divided `PPRE`, timers run 4x `PCLK`.
     pub timpre: bool,
     /// `SYSCLK` in Hz, from `SW` + PLL math over the oscillators below.
@@ -193,6 +198,7 @@ impl ClockState {
             d1cpre: 1,
             ppre1: 1,
             ppre2: 1,
+            d3ppre: 1,
             timpre: false,
             sysclk_hz: HSI_F1_HZ,
             hse_hz: HSE_HZ,
@@ -331,6 +337,12 @@ impl ClockState {
         self.hclk_hz() / self.ppre2.max(1)
     }
 
+    /// D3 domain APB4 clock (`HCLK / D3PPRE`) in Hz on H7.
+    #[must_use]
+    pub fn pclk4_hz(&self) -> u32 {
+        self.hclk_hz() / self.d3ppre.max(1)
+    }
+
     /// `(numerator, denominator)` of the `SysTick` rate relative to core
     /// cycles: the processor clock (`HCLK`, `d1cpre`x core on H7), or that
     /// divided by 8 when firmware clears `CLKSOURCE` (`external`).
@@ -410,6 +422,8 @@ struct RccBehavior {
     pll2_startup: u32,
     /// Remaining PLL3 lock ticks (`0` = ready).
     pll3_startup: u32,
+    /// Cached H7 `PLLCFGR@0x2C` (`DIVP1EN..DIVR3EN`, bits 16..=24; reset `0x01FF_0000`).
+    pllcfgr_h7: u32,
 }
 
 impl Default for RccBehavior {
@@ -431,6 +445,7 @@ impl Default for RccBehavior {
             pll_startup: 0,
             pll2_startup: 0,
             pll3_startup: 0,
+            pllcfgr_h7: PLLCFGR_H7_RESET,
             pll_g0: (1, 1, 16, 1),
         }
     }
@@ -501,14 +516,18 @@ impl RccBehavior {
                 1 => CSI_HZ,
                 2 => hse,
                 3 => {
-                    let (pllsrc, divm, divn, divp) = self.pll_h7;
-                    let src = match pllsrc {
-                        1 => CSI_HZ,
-                        2 => hse,
-                        _ => HSI_H7_HZ,
-                    };
-                    let ref_ck = src / divm.max(1);
-                    ref_ck.saturating_mul(divn.max(1)) / divp.max(1)
+                    if self.pllcfgr_h7 & (1 << 16) == 0 {
+                        0
+                    } else {
+                        let (pllsrc, divm, divn, divp) = self.pll_h7;
+                        let src = match pllsrc {
+                            1 => CSI_HZ,
+                            2 => hse,
+                            _ => HSI_H7_HZ,
+                        };
+                        let ref_ck = src / divm.max(1);
+                        ref_ck.saturating_mul(divn.max(1)) / divp.max(1)
+                    }
                 }
                 _ => HSI_H7_HZ,
             },
@@ -556,20 +575,45 @@ impl RccBehavior {
         };
         let (divm2, divn2, divp2, divq2, divr2) = self.pll2_h7;
         let (divm3, divn3, divp3, divq3, divr3) = self.pll3_h7;
+        let cfg = self.pllcfgr_h7;
         let (p2, q2, r2) = if cr & PLL2ON != 0 && self.pll2_startup == 0 {
             (
-                out(divm2, divn2, divp2),
-                out(divm2, divn2, divq2),
-                out(divm2, divn2, divr2),
+                if cfg & (1 << 19) != 0 {
+                    out(divm2, divn2, divp2)
+                } else {
+                    0
+                },
+                if cfg & (1 << 20) != 0 {
+                    out(divm2, divn2, divq2)
+                } else {
+                    0
+                },
+                if cfg & (1 << 21) != 0 {
+                    out(divm2, divn2, divr2)
+                } else {
+                    0
+                },
             )
         } else {
             (0, 0, 0)
         };
         let (p3, q3, r3) = if cr & PLL3ON != 0 && self.pll3_startup == 0 {
             (
-                out(divm3, divn3, divp3),
-                out(divm3, divn3, divq3),
-                out(divm3, divn3, divr3),
+                if cfg & (1 << 22) != 0 {
+                    out(divm3, divn3, divp3)
+                } else {
+                    0
+                },
+                if cfg & (1 << 23) != 0 {
+                    out(divm3, divn3, divq3)
+                } else {
+                    0
+                },
+                if cfg & (1 << 24) != 0 {
+                    out(divm3, divn3, divr3)
+                } else {
+                    0
+                },
             )
         } else {
             (0, 0, 0)
@@ -712,6 +756,20 @@ impl RccBehavior {
             clock.ppre2 = decode_ppre((word >> 8) & 0x7);
         });
     }
+
+    /// Push a decoded H7 `D3CFGR` word (`D3PPRE[6:4]`).
+    fn note_d3cfgr(&mut self, word: u32) {
+        self.push(|clock| {
+            clock.d3ppre = decode_ppre((word >> 4) & 0x7);
+        });
+    }
+
+    /// Update cached H7 `PLLCFGR@0x2C` enable bits and recompute PLL outputs.
+    fn note_pllcfgr_h7(&mut self, word: u32, view: &mut Registers<&mut [u32]>) {
+        self.pllcfgr_h7 = word;
+        self.push_sysclk();
+        self.push_pll23(view.get(CR_OFFSET));
+    }
 }
 
 impl Behavior for RccBehavior {
@@ -757,6 +815,7 @@ impl Behavior for RccBehavior {
         self.pll_startup = 0;
         self.pll2_startup = 0;
         self.pll3_startup = 0;
+        self.pllcfgr_h7 = PLLCFGR_H7_RESET;
     }
     fn on_read(&mut self, _view: &mut Registers<&mut [u32]>, offset: u32, value: u32) -> u32 {
         if offset == CR_OFFSET {
@@ -914,7 +973,9 @@ impl Behavior for RccBehavior {
             (RccFamily::H7, CFGR_H7_OFFSET) => self.note_cfgr_h7(word),
             (RccFamily::H7, D1CFGR_OFFSET) => self.note_d1cfgr(word),
             (RccFamily::H7, D2CFGR_OFFSET) => self.note_d2cfgr(word),
+            (RccFamily::H7, D3CFGR_OFFSET) => self.note_d3cfgr(word),
             (RccFamily::H7, PLLCKSELR_OFFSET) => self.note_pllckselr(word, view),
+            (RccFamily::H7, PLLCFGR_H7_OFFSET) => self.note_pllcfgr_h7(word, view),
             (RccFamily::H7, PLL1DIVR_OFFSET) => self.note_pll1divr(word),
             (RccFamily::H7, PLL2DIVR_OFFSET) => self.note_pll23divr(true, word, view),
             (RccFamily::H7, PLL3DIVR_OFFSET) => self.note_pll23divr(false, word, view),

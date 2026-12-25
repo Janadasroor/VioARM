@@ -240,45 +240,54 @@ impl DmaF4Behavior {
         }
     }
 
-    /// The request bit stream `s` listens on after DMAMUX remapping: a
-    /// nonzero `DMAREQ_ID` on this controller's multiplexer channel wins
-    /// over the `CHSEL`/stream selection.
-    fn listen_bit(&self, cr_word: u32, s: u8) -> u8 {
-        let mut sel = Self::request_sel(cr_word, s);
+    /// Programmed 7-bit `DMAREQ_ID` on this stream's DMAMUX1 channel (`0` = unmapped).
+    fn dmamux_id(&self, s: u8) -> u8 {
         if let (Some((_, controller)), Some((routes, mux_ctl))) = (&self.requests, &self.dmamux) {
             if controller == mux_ctl {
                 let idx = usize::from(*mux_ctl) * 8 + usize::from(s);
                 if let Ok(routes) = routes.lock() {
                     if let Some(&id) = routes.ccr_id.get(idx) {
-                        if id != 0 {
-                            sel = id;
-                        }
+                        return id & 0x7F;
                     }
                 }
             }
         }
-        sel
+        0
     }
 
     /// Whether stream `s` may transfer this tick: always, unless request
-    /// lines are wired, in which case its listened bit must be asserted.
+    /// lines are wired, in which case its listened bit (or programmed 7-bit
+    /// `DMAMUX1` `DMAREQ_ID` on `DMAMUX_BUS`) must be asserted.
     fn requested(&self, cr_word: u32, s: u8) -> bool {
         let Some((reqs, controller)) = &self.requests else {
             return true;
         };
-        let chsel = ((cr_word >> CHSEL_SHIFT) & 0x7) as u8;
         let guard = reqs.lock().unwrap_or_else(|e| e.into_inner());
+        let mux_id = self.dmamux_id(s);
+        if mux_id != 0 {
+            return guard.asserted(DmaRequests::DMAMUX_BUS, mux_id)
+                || guard.asserted(*controller, mux_id);
+        }
+        let chsel = ((cr_word >> CHSEL_SHIFT) & 0x7) as u8;
         guard.asserted_f4(*controller, s, chsel)
-            || guard.asserted(*controller, self.listen_bit(cr_word, s))
+            || guard.asserted(*controller, Self::request_sel(cr_word, s))
     }
 
-    /// Consume one request assertion on stream `s`'s listened bit.
+    /// Consume one request assertion on stream `s`'s listened bit or DMAMUX1 ID.
     fn consume(&self, cr_word: u32, s: u8) {
         if let Some((reqs, controller)) = &self.requests {
-            let chsel = ((cr_word >> CHSEL_SHIFT) & 0x7) as u8;
-            let sel = self.listen_bit(cr_word, s);
-            let slot = DmaRequests::f4_slot(s, chsel);
             let mut reqs = reqs.lock().unwrap_or_else(|e| e.into_inner());
+            let mux_id = self.dmamux_id(s);
+            if mux_id != 0 {
+                reqs.release(DmaRequests::DMAMUX_BUS, mux_id, true);
+                reqs.release(DmaRequests::DMAMUX_BUS, mux_id, false);
+                reqs.release(*controller, mux_id, true);
+                reqs.release(*controller, mux_id, false);
+                return;
+            }
+            let chsel = ((cr_word >> CHSEL_SHIFT) & 0x7) as u8;
+            let sel = Self::request_sel(cr_word, s);
+            let slot = DmaRequests::f4_slot(s, chsel);
             reqs.release(*controller, slot, true);
             reqs.release(*controller, slot, false);
             reqs.release(*controller, sel, true);
