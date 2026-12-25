@@ -164,7 +164,15 @@ impl Behavior for ExtiBehavior {
         } else if self.is_g0 {
             u32::from((view.get(G0_RPR1) | view.get(G0_FPR1)) & view.get(G0_IMR1) & 0x3 != 0)
         } else {
-            u32::from(view.get(PR) & view.get(IMR) & 1 != 0)
+            let active = view.get(PR) & view.get(IMR);
+            let mut mask = active & 0x1F; // lines 0..=4 -> EXTI0..EXTI4
+            if active & 0x03E0 != 0 {
+                mask |= 1 << 5; // lines 5..=9 -> EXTI9_5
+            }
+            if active & 0xFC00 != 0 {
+                mask |= 1 << 6; // lines 10..=15 -> EXTI15_10
+            }
+            mask
         }
     }
 
@@ -294,8 +302,25 @@ impl Peripheral for Exti {
 
 impl InterruptSource for Exti {
     fn exception_number(&self) -> Option<u8> {
-        // The SVD groups several lines here; the model only wires line 0.
         self.inner.irq_exception("EXTI0")
+    }
+
+    fn lines(&self) -> u32 {
+        0x7F
+    }
+
+    fn exception_for_line(&self, line: u32) -> Option<u8> {
+        let name = match line {
+            0 => "EXTI0",
+            1 => "EXTI1",
+            2 => "EXTI2",
+            3 => "EXTI3",
+            4 => "EXTI4",
+            5 => "EXTI9_5",
+            6 => "EXTI15_10",
+            _ => return None,
+        };
+        self.inner.irq_exception(name)
     }
 
     fn pending(&self) -> u32 {

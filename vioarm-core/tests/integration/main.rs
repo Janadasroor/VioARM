@@ -37,6 +37,7 @@ mod f101_closeout;
 mod f102_closeout;
 mod f103_closeout;
 mod f105_closeout;
+mod f1_audit_p0a;
 mod f2_clock_dma;
 mod f303xe_closeout;
 mod f3_cache;

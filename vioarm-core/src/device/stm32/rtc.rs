@@ -260,8 +260,8 @@ impl Behavior for RtcBehavior {
                 // CNF is bit 4, r/w.
                 if (word & CRL_CNF) != (crl & CRL_CNF) {
                     if word & CRL_CNF != 0 {
-                        // Enter config: RTOFF -> 0 until exit.
-                        crl = (crl & !CRL_RTOFF) | CRL_CNF;
+                        // RM0008 §18.4.2: RTOFF stays 1 while in config mode.
+                        crl = crl | CRL_CNF | CRL_RTOFF;
                     } else {
                         // Exit config: set RSF, RTOFF=1, sync div.
                         crl = (crl & !CRL_CNF) | CRL_RSF | CRL_RTOFF;
@@ -339,8 +339,13 @@ impl Behavior for RtcBehavior {
             return;
         }
         // No tick while in config.
-        if view.get(CRL) & CRL_CNF != 0 {
+        let crl_now = view.get(CRL);
+        if crl_now & CRL_CNF != 0 {
             return;
+        }
+        // RM0008 §18.3.4: RSF re-sets after synchronization once cleared by software.
+        if crl_now & CRL_RSF == 0 {
+            view.set(CRL, crl_now | CRL_RSF);
         }
         for _ in 0..delta {
             if self.div == 0 {
@@ -398,7 +403,7 @@ impl Behavior for RtcBehavior {
     }
 
     fn lines(&self) -> u32 {
-        2
+        0b11
     }
 
     fn reset(&mut self) {

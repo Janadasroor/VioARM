@@ -269,6 +269,10 @@ impl Behavior for FlashBehavior {
     fn on_read(&mut self, _view: &mut Registers<&mut [u32]>, offset: u32, value: u32) -> u32 {
         let gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
         let synth = match offset {
+            0x00 => {
+                // ACR.PRFTBS@5 mirrors ACR.PRFTBE@4 (RM0008 §3.5.1).
+                (value & !(1 << 5)) | ((value & (1 << 4)) << 1)
+            }
             SR => {
                 value
                     | if gate.eop { SR_EOP } else { 0 }
@@ -344,6 +348,17 @@ impl Peripheral for FlashF1 {
     }
 
     fn write(&mut self, addr: u32, val: u8) -> Result<(), BusError> {
+        // WRPR@0x20 is marked Access::ReadOnly in stm32f103 SVD, so bypass the
+        // RegisterFile RO short-circuit to run FlashBehavior's unlock-gated write.
+        let base = self.inner.ranges()[0].base;
+        if addr >= base + WRPR && addr < base + WRPR + 4 {
+            let shift = (addr - (base + WRPR)) * 8;
+            self.inner.with_view(|view, beh| {
+                let w = beh.on_write(view, WRPR, val, shift);
+                view.set(WRPR, w);
+            });
+            return Ok(());
+        }
         self.inner.write(addr, val)
     }
 

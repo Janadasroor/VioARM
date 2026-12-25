@@ -77,6 +77,7 @@ const HSE_STARTUP_TICKS: u32 = 512;
 const LSI_STARTUP_TICKS: u32 = 512;
 /// F1 `RCC_CSR` offset (LSION/LSIRDY live here on all modeled families
 /// with this layout; other families ignore the CSR arm).
+const BDCR_F1_OFFSET: u32 = 0x20;
 const CSR_F1_OFFSET: u32 = 0x24;
 /// F4 `RCC_BDCR` and `RCC_CSR` offsets (RM0090 §7.3.19–20).
 const BDCR_F4_OFFSET: u32 = 0x70;
@@ -881,7 +882,8 @@ impl Behavior for RccBehavior {
             } else {
                 value & !LSIRDY
             }
-        } else if (offset == BDCR_F4_OFFSET && self.family == RccFamily::F4)
+        } else if (offset == BDCR_F1_OFFSET && self.family == RccFamily::F1)
+            || (offset == BDCR_F4_OFFSET && self.family == RccFamily::F4)
             || (offset == BDCR_G0_OFFSET && self.family == RccFamily::G0)
             || (offset == BDCR_G4_OFFSET && self.family == RccFamily::G4)
             || (offset == CRRCR_G4_OFFSET && self.family == RccFamily::G4)
@@ -926,6 +928,9 @@ impl Behavior for RccBehavior {
                 let old = view.get(CSR_F1_OFFSET);
                 if old & LSION == 0 && word & LSION != 0 {
                     self.lsi_startup = LSI_STARTUP_TICKS;
+                }
+                if word & CSR_RMVF != 0 {
+                    return word & !(CSR_RESET_FLAGS | CSR_RMVF);
                 }
             }
             (RccFamily::F4, CSR_F4_OFFSET) => {

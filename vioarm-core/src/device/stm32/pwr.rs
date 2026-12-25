@@ -78,14 +78,18 @@ impl Behavior for PwrBehavior {
         // by inspecting the tables: CR at offset 0x00, CSR at 0x04 on F1.
         if offset == 0x00 {
             let word = view.merged(offset, val, shift);
-            // Detect CWUF as bit 2 if the tables declare it; otherwise any
-            // write of bit 2 still clears WUF for the test harness.
             if word & (1 << 2) != 0 {
                 if let Some(csr) = view.try_get(0x04) {
                     view.try_set(0x04, csr & !(1 << 0));
                 }
             }
-            return word;
+            if word & (1 << 3) != 0 {
+                if let Some(csr) = view.try_get(0x04) {
+                    view.try_set(0x04, csr & !(1 << 1));
+                }
+            }
+            // CWUF@2 and CSBF@3 are write-only clear bits and always read 0.
+            return word & !((1 << 2) | (1 << 3));
         }
         view.merged(offset, val, shift)
     }
