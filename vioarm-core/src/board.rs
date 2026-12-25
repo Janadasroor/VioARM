@@ -10305,7 +10305,13 @@ pub fn stm32g474xx() -> BoardMemory {
     const STM32_G474_USB_PMA: u32 = 0x4000_6000;
     const STM32_G474_USB_PMA_LEN: u32 = 0x0000_0400;
     let backing = FlatMemory::with_layout(
-        &[FLASH, STM32_MAIN_FLASH, STM32_G474_CCM, RAM, STM32_G474_USB_PMA],
+        &[
+            FLASH,
+            STM32_MAIN_FLASH,
+            STM32_G474_CCM,
+            RAM,
+            STM32_G474_USB_PMA,
+        ],
         &[
             STM32_G474_FLASH_LEN,
             STM32_G474_FLASH_LEN,
@@ -10347,17 +10353,25 @@ pub fn stm32g474xx() -> BoardMemory {
             mem.attach(Box::new(GpioF4::at_in::<Stm32g474>(base, name)));
         }
     }
-    for ctor in [
-        Usart::for_device::<Stm32g474> as fn() -> Usart,
-        Usart::usart2_for::<Stm32g474>,
-        Usart::usart3_for::<Stm32g474>,
-        Usart::uart4_for::<Stm32g474>,
-        Usart::uart5_for::<Stm32g474>,
-        Usart::lpuart1_for::<Stm32g474>,
+    let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
+    let dmamux_routes = Arc::new(Mutex::new(DmamuxRoutes::new()));
+    // RM0440 Table 91 DMAMUX1 request IDs for USART1..3, UART4..5, LPUART1.
+    for (ctor, tx_id, rx_id) in [
+        (Usart::for_device::<Stm32g474> as fn() -> Usart, 25u8, 24u8),
+        (Usart::usart2_for::<Stm32g474>, 27, 26),
+        (Usart::usart3_for::<Stm32g474>, 29, 28),
+        (Usart::uart4_for::<Stm32g474>, 31, 30),
+        (Usart::uart5_for::<Stm32g474>, 33, 32),
+        (Usart::lpuart1_for::<Stm32g474>, 35, 34),
     ] {
         let base = ctor().ranges()[0].base;
         if <Stm32g474 as crate::device::svd::Device>::by_base(base).is_some() {
-            mem.attach(Box::new(ctor()));
+            mem.attach(Box::new(ctor().with_dma_routed(
+                dma_requests.clone(),
+                DmaRequests::DMAMUX_BUS,
+                tx_id,
+                rx_id,
+            )));
         }
     }
     for ctor in [Timer::tim2_for::<Stm32g474>, Timer::tim6_for::<Stm32g474>] {
@@ -10375,15 +10389,19 @@ pub fn stm32g474xx() -> BoardMemory {
     if <Stm32g474 as crate::device::svd::Device>::peripheral("VREFBUF").is_some() {
         mem.attach(Box::new(Vrefbuf::new_for::<Stm32g474>()));
     }
-    for ctor in [
-        Spi::spi1_for::<Stm32g474> as fn() -> Spi,
-        Spi::spi2_for::<Stm32g474>,
-        Spi::spi3_for::<Stm32g474>,
-        Spi::spi4_for::<Stm32g474>,
+    // RM0440 Table 91 DMAMUX1 request IDs for SPI1..4.
+    for (ctor, tx_id, rx_id) in [
+        (Spi::spi1_for::<Stm32g474> as fn() -> Spi, 11u8, 10u8),
+        (Spi::spi2_for::<Stm32g474>, 13, 12),
+        (Spi::spi3_for::<Stm32g474>, 15, 14),
+        (Spi::spi4_for::<Stm32g474>, 107, 106),
     ] {
         let base = ctor().ranges()[0].base;
         if <Stm32g474 as crate::device::svd::Device>::by_base(base).is_some() {
-            mem.attach(Box::new(ctor()));
+            mem.attach(Box::new(ctor().with_dma(
+                Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, tx_id)),
+                Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, rx_id)),
+            )));
         }
     }
     if <Stm32g474 as crate::device::svd::Device>::peripheral("I2C1").is_some() {
@@ -10524,27 +10542,22 @@ pub fn stm32g474xx() -> BoardMemory {
         }
     }
     if <Stm32g474 as crate::device::svd::Device>::peripheral("DMAMUX").is_some() {
-        mem.attach(Box::new(Dmamux::new_for::<Stm32g474>()));
+        mem.attach(Box::new(
+            Dmamux::new_for::<Stm32g474>().with_routes(dmamux_routes.clone()),
+        ));
     }
-    // DMA controllers share one mailbox; no peripheral DMA routes are
-    // wired on this board (CPU paths only, documented). G4 DMA is the
-    // F1-style channel engine (CCR/CNDTR), not F4 streams.
-    let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
     let dma = Arc::new(Mutex::new(Vec::new()));
     mem.set_dma_mailbox(dma.clone());
     if <Stm32g474 as crate::device::svd::Device>::peripheral("DMA1").is_some() {
-        mem.attach(Box::new(DmaF1::dma_for::<Stm32g474>(
-            "DMA1",
-            dma.clone(),
-            dma_requests.clone(),
-        )));
+        mem.attach(Box::new(
+            DmaF1::dma_for::<Stm32g474>("DMA1", dma.clone(), dma_requests.clone())
+                .with_dmamux(dmamux_routes.clone()),
+        ));
     }
     if <Stm32g474 as crate::device::svd::Device>::peripheral("DMA2").is_some() {
-        mem.attach(Box::new(DmaF1::dma_for::<Stm32g474>(
-            "DMA2",
-            dma,
-            dma_requests,
-        )));
+        mem.attach(Box::new(
+            DmaF1::dma_for::<Stm32g474>("DMA2", dma, dma_requests).with_dmamux(dmamux_routes),
+        ));
     }
     let watchdog = Arc::new(Mutex::new(false));
     mem.set_watchdog_reset(watchdog.clone());

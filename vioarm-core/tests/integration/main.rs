@@ -53,6 +53,7 @@ mod fdcan_boards;
 mod g474_closeout;
 mod g4_audit_p0;
 mod g4_audit_p1;
+mod g4_audit_p2;
 mod golden_traces;
 mod h743_closeout;
 mod hooks_coverage;

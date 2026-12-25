@@ -72,9 +72,16 @@ struct RtcBehavior {
     div: u32,
     /// New-generation tables (`ISR`/`ICSR` present): WPR gate + calendar mode.
     new_gen: bool,
-    /// Byte offset of `ALRMAR` (`0x1C` on L4-family, `0x40` on U5/H5/WBA;
+    /// Byte offset of `ALRMAR` (`0x1C` on L4-family, `0x40` on G4/U5/H5/WBA;
     /// resolved from the tables so both layouts model alarms).
     alrmar_off: u32,
+    /// Byte offset of `CR` (`0x08` on RTC v2/L4, `0x18` on RTC v3/G4/H5/U5).
+    cr_off: u32,
+    /// Byte offset of `SR` (`Some(0x50)` on RTC v3 where `ALRAF` is bit 0;
+    /// `None` on RTC v2 where `ALRAF` lives in `ISR@0x0C` bit 8).
+    sr_off: Option<u32>,
+    /// Byte offset of `SCR` (`Some(0x5C)` on RTC v3, W1C clear for `SR`).
+    scr_off: Option<u32>,
     /// `WPR` unlock state for new-gen (0xCA then 0x53 seen as words).
     wpr_step: u8,
     /// The `WPR` word being assembled from byte-lane writes.
@@ -87,6 +94,9 @@ impl RtcBehavior {
             div: 0x8000,
             new_gen: false,
             alrmar_off: NG_ALRMAR,
+            cr_off: NG_CR,
+            sr_off: None,
+            scr_off: None,
             wpr_step: 0,
             wpr_word: 0,
         }
@@ -144,9 +154,17 @@ impl RtcBehavior {
             }
             return 0;
         }
-        // Protected registers ignore writes while locked. `ISR` is special:
-        // INIT is r/w, ALRAF/RSF are write-0-to-clear.
-        let protected = (offset == NG_CR
+        // RTC v3 `SCR` (0x5C): write-1-to-clear status flags in `SR` (0x50).
+        if self.scr_off == Some(offset) {
+            if let Some(sr_off) = self.sr_off {
+                let clr = u32::from(val) << shift;
+                view.set(sr_off, view.get(sr_off) & !clr);
+            }
+            return 0;
+        }
+        // Protected registers ignore writes while locked. `ISR`/`ICSR` is special:
+        // INIT is r/w, ALRAF (v2)/RSF are write-0-to-clear.
+        let protected = (offset == self.cr_off
             || offset == NG_PRER
             || offset == self.alrmar_off
             || offset == NG_TR
@@ -160,10 +178,11 @@ impl RtcBehavior {
             let bits = view.merged(NG_ISR, val, shift);
             // INIT is plain r/w; the status flags are write-0-to-clear.
             let mut next = bits;
-            for flag in [NG_ISR_RSF, NG_ISR_ALRAF] {
-                if bits & flag == 0 {
-                    next &= !flag;
-                }
+            if bits & NG_ISR_RSF == 0 {
+                next &= !NG_ISR_RSF;
+            }
+            if self.sr_off.is_none() && bits & NG_ISR_ALRAF == 0 {
+                next &= !NG_ISR_ALRAF;
             }
             // Entering init: INITF set immediately in this model; leaving
             // clears it and marks the calendar initialized.
@@ -195,7 +214,11 @@ impl RtcBehavior {
             }
             let alarm_secs = ((alrmar >> 4) & 0x7) * 10 + (alrmar & 0xF);
             if next == alarm_secs {
-                view.set(NG_ISR, view.get(NG_ISR) | NG_ISR_ALRAF);
+                if let Some(sr_off) = self.sr_off {
+                    view.set(sr_off, view.get(sr_off) | 1);
+                } else {
+                    view.set(NG_ISR, view.get(NG_ISR) | NG_ISR_ALRAF);
+                }
             }
         }
     }
@@ -347,10 +370,14 @@ impl Behavior for RtcBehavior {
 
     fn pending(&self, view: &Registers<&[u32]>) -> u32 {
         if self.new_gen {
-            // Alarm A line: ISR.ALRAF gated by CR.ALRAIE (CR@0x08 bit 12, RM0090 §26.6.3).
-            let isr = view.get(NG_ISR);
-            let cr = view.get(NG_CR);
-            return u32::from(isr & NG_ISR_ALRAF != 0 && cr & NG_CR_ALRAIE != 0);
+            // Alarm A line: SR.ALRAF (v3) or ISR.ALRAF (v2) gated by CR.ALRAIE (bit 12).
+            let alraf = if let Some(sr_off) = self.sr_off {
+                view.get(sr_off) & 1 != 0
+            } else {
+                view.get(NG_ISR) & NG_ISR_ALRAF != 0
+            };
+            let cr = view.get(self.cr_off);
+            return u32::from(alraf && cr & NG_CR_ALRAIE != 0);
         }
         let crl = view.get(CRL);
         let crh = view.get(CRH);
@@ -400,6 +427,22 @@ impl Rtc {
             .find(|r| r.name == "ALRMAR" || r.name == "RTC_ALRMAR")
             .map(|r| r.offset)
             .unwrap_or(NG_ALRMAR);
+        b.cr_off = def
+            .registers
+            .iter()
+            .find(|r| r.name == "CR" || r.name == "RTC_CR")
+            .map(|r| r.offset)
+            .unwrap_or(NG_CR);
+        b.sr_off = def
+            .registers
+            .iter()
+            .find(|r| r.name == "SR" || r.name == "RTC_SR")
+            .map(|r| r.offset);
+        b.scr_off = def
+            .registers
+            .iter()
+            .find(|r| r.name == "SCR" || r.name == "RTC_SCR")
+            .map(|r| r.offset);
         Self {
             inner: RegisterFile::new(def, b),
         }

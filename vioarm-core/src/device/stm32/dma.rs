@@ -28,6 +28,7 @@
 //! reports a per-channel bitmask; a line is asserted when its enable and flag
 //! match (`TCIE`&`TCIF`, `HTIE`&`HTIF`, or `TEIE`&`TEIF`).
 
+use crate::device::stm32::fmc::DmamuxRoutes;
 use crate::device::svd::stm32f103;
 use crate::device::svd::{Behavior, Device, RegisterFile, Registers};
 use crate::device::{InterruptSource, Peripheral};
@@ -55,9 +56,16 @@ pub struct DmaRequests {
     f4_to_periph: [u64; 2],
     /// STM32F4 (stream*8 + chsel) peripheral→memory requests per controller.
     f4_from_periph: [u64; 2],
+    /// DMAMUX 128-slot memory→peripheral requests (indexed by DMAREQ_ID 1..=127).
+    dmamux_to_periph: u128,
+    /// DMAMUX 128-slot peripheral→memory requests (indexed by DMAREQ_ID 1..=127).
+    dmamux_from_periph: u128,
 }
 
 impl DmaRequests {
+    /// Virtual controller ID selecting the 128-slot DMAMUX request bus.
+    pub const DMAMUX_BUS: u8 = 0xFF;
+
     /// Encode an STM32F4 `(stream, chsel)` pair into the `channel` byte
     /// passed to `with_dma_routed` / `with_dma_update` (bit 7 marks F4 mode).
     #[must_use]
@@ -73,6 +81,8 @@ impl DmaRequests {
             from_periph: 0,
             f4_to_periph: [0; 2],
             f4_from_periph: [0; 2],
+            dmamux_to_periph: 0,
+            dmamux_from_periph: 0,
         }
     }
 
@@ -85,6 +95,17 @@ impl DmaRequests {
     /// where channels are numbered 1..=7 on `DMA1`, 1..=5 on `DMA2`);
     /// `to_periph` selects the memory→peripheral direction.
     pub fn request(&mut self, controller: u8, channel: u8, to_periph: bool) {
+        if controller == Self::DMAMUX_BUS {
+            let id = u32::from(channel & 0x7F);
+            if id != 0 {
+                if to_periph {
+                    self.dmamux_to_periph |= 1u128 << id;
+                } else {
+                    self.dmamux_from_periph |= 1u128 << id;
+                }
+            }
+            return;
+        }
         if channel & 0x80 != 0 {
             let slot = u32::from(channel & 0x3F);
             let idx = usize::from(controller & 1);
@@ -105,6 +126,17 @@ impl DmaRequests {
 
     /// Deassert the request for hardware `channel` on `controller`.
     pub fn release(&mut self, controller: u8, channel: u8, to_periph: bool) {
+        if controller == Self::DMAMUX_BUS {
+            let id = u32::from(channel & 0x7F);
+            if id != 0 {
+                if to_periph {
+                    self.dmamux_to_periph &= !(1u128 << id);
+                } else {
+                    self.dmamux_from_periph &= !(1u128 << id);
+                }
+            }
+            return;
+        }
         if channel & 0x80 != 0 {
             let slot = u32::from(channel & 0x3F);
             let idx = usize::from(controller & 1);
@@ -251,6 +283,9 @@ struct DmaBehavior {
     /// bus errors cannot reach the device (the mailbox is one-way), so this
     /// is the only `TEIF` source, and it is documented as such.
     error: u8,
+    /// Optional shared DMAMUX1 routing table (RM0440 §12.3): when present,
+    /// channel `ch` consumes the request ID programmed in `CxCR.DMAREQ_ID`.
+    dmamux: Option<Arc<Mutex<DmamuxRoutes>>>,
 }
 
 impl DmaBehavior {
@@ -271,6 +306,7 @@ impl DmaBehavior {
                 cmar0: 0,
             }; 8],
             error: 0,
+            dmamux: None,
         }
     }
 
@@ -433,9 +469,33 @@ impl Behavior for DmaBehavior {
                 }
             } else {
                 // Peripheral request: one unit per request-line assertion.
-                // The request lines are keyed by the hardware channel number.
-                let bit = DmaRequests::bit(self.controller, ch + 1);
-                let (src, dst) = {
+                let (src, dst) = if let Some(routes) = self.dmamux.as_ref() {
+                    let mux_ch = usize::from(self.controller) * 8 + usize::from(ch);
+                    let req_id = routes
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .ccr_id
+                        .get(mux_ch)
+                        .copied()
+                        .unwrap_or(0)
+                        & 0x7F;
+                    if req_id == 0 {
+                        continue;
+                    }
+                    let mask = 1u128 << u32::from(req_id);
+                    let mut req = self.requests.lock().unwrap_or_else(|e| e.into_inner());
+                    if req.dmamux_to_periph & mask != 0 {
+                        req.dmamux_to_periph &= !mask;
+                        (cmar, cpar)
+                    } else if req.dmamux_from_periph & mask != 0 {
+                        req.dmamux_from_periph &= !mask;
+                        (cpar, cmar)
+                    } else {
+                        continue;
+                    }
+                } else {
+                    // Static F1 request lines keyed by the hardware channel number.
+                    let bit = DmaRequests::bit(self.controller, ch + 1);
                     let mut req = self.requests.lock().unwrap_or_else(|e| e.into_inner());
                     if req.to_periph & bit != 0 {
                         // Memory → peripheral (e.g. USART TX into `DR`).
@@ -560,6 +620,14 @@ impl DmaF1 {
                 DmaBehavior::new(mailbox, requests, controller, channels),
             ),
         }
+    }
+
+    /// Attach a shared `DMAMUX1` routing table so channels consume requests
+    /// by their programmed `CxCR.DMAREQ_ID` (RM0440 §12.3).
+    #[must_use]
+    pub fn with_dmamux(mut self, routes: Arc<Mutex<DmamuxRoutes>>) -> Self {
+        self.inner.behavior_mut().dmamux = Some(routes);
+        self
     }
 
     /// Inject a bus fault on hardware channel `ch` (0-based): the next tick

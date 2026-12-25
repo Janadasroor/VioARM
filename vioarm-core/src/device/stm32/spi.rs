@@ -146,6 +146,9 @@ struct SpiBehavior {
     rx_crc: u16,
     dma_tx: Option<(Arc<Mutex<DmaRequests>>, u8, u8)>,
     dma_rx: Option<(Arc<Mutex<DmaRequests>>, u8, u8)>,
+    /// SPI v2 (F0/F3/L4/G4): `CR2.DS[11:8]` selects frame width instead of
+    /// `CR1.DFF`, and `SR` exposes `FRLVL[10:9]`/`FTLVL[12:11]`.
+    v2: bool,
 }
 
 impl Default for SpiBehavior {
@@ -163,15 +166,22 @@ impl Default for SpiBehavior {
             dma_rx: None,
             slave_staged: false,
             sr_armed: false,
+            v2: false,
         }
     }
 }
 
 impl SpiBehavior {
     /// The `DR` byte lane whose write completes the frame and starts the shift
-    /// (lane 0 for the 8-bit `DFF` mode, lane 1 for 16-bit).
-    const fn frame_lane(cr1: u32) -> u32 {
-        if cr1 & DFF != 0 {
+    /// (lane 0 for 8-bit frames, lane 1 for 16-bit).
+    const fn frame_lane(&self, cr1: u32, cr2: u32) -> u32 {
+        if self.v2 {
+            if ((cr2 >> 8) & 0xF) > 7 {
+                8
+            } else {
+                0
+            }
+        } else if cr1 & DFF != 0 {
             8
         } else {
             0
@@ -224,7 +234,8 @@ impl Behavior for SpiBehavior {
             // writes bytes or halfwords; only the frame lane stages).
             // `TXE`/`RXNE` are untouched: transmission is paced by the
             // controller's clocks, reception flags below.
-            if !i2s && cr1 & (SPE | MSTR) == SPE && shift == Self::frame_lane(cr1) {
+            let lane = self.frame_lane(cr1, view.get(CR2));
+            if !i2s && cr1 & (SPE | MSTR) == SPE && shift == lane {
                 self.mosi.push(val);
                 self.slave_staged = true;
                 return word;
@@ -233,7 +244,7 @@ impl Behavior for SpiBehavior {
             // not in I2S audio mode, and with the transmit buffer empty;
             // writes while busy are dropped.
             let ready = view.get(SR) & TXE != 0 && cr1 & (SPE | MSTR) == (SPE | MSTR) && !i2s;
-            if ready && shift == Self::frame_lane(cr1) {
+            if ready && shift == lane {
                 view.set(SR, (view.get(SR) & !TXE) | BSY);
                 let byte = (word & 0xFF) as u8;
                 // CRCNEXT armed: this frame shifts out the running TX CRC and
@@ -271,6 +282,17 @@ impl Behavior for SpiBehavior {
         if offset == SR {
             // Reading the status register arms the error-clear sequence.
             self.sr_armed = true;
+            if self.v2 {
+                // Synthesize FIFO level fields: FRLVL[10:9] and FTLVL[12:11].
+                let mut sr = value & !((0x3 << 9) | (0x3 << 11));
+                if value & RXNE != 0 {
+                    sr |= 1 << 9;
+                }
+                if self.transfer.is_some() {
+                    sr |= 1 << 11;
+                }
+                return sr;
+            }
         }
         if offset == DR {
             // Reading the data register acknowledges `RXNE`. `OVR`/`UDR`
@@ -510,8 +532,12 @@ impl Spi {
     fn for_device<D: Device>(peripheral: &str, name: &'static str) -> Self {
         let def = D::peripheral(peripheral)
             .unwrap_or_else(|| panic!("generated tables contain {peripheral}"));
+        let mut behavior = SpiBehavior::default();
+        behavior.v2 = def.registers.iter().any(|r| {
+            r.name == "CR2" && r.fields.iter().any(|f| f.name == "FRXTH" || f.name == "DS")
+        });
         Self {
-            inner: RegisterFile::new(def, SpiBehavior::default()),
+            inner: RegisterFile::new(def, behavior),
             name,
         }
     }
