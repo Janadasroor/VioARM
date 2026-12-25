@@ -1465,22 +1465,76 @@ fn m33_full_board<D: crate::device::svd::Device>(
     skip: &[&str],
     latch: &'static [crate::device::svd::PeripheralDef],
 ) -> BoardMemory {
-    let backing = FlatMemory::with_layout(
-        &[FLASH, STM32_MAIN_FLASH, RAM],
-        &[flash_len, flash_len, ram_len],
-    );
+    let is_u5_rcc = D::peripheral("RCC").is_some_and(|d| {
+        d.registers.iter().any(|r| r.name == "RCC_PLL1CFGR")
+            && d.registers.iter().any(|r| r.name == "RCC_CFGR1")
+    });
+    let is_u5_flash = D::peripheral("FLASH").is_some_and(|d| {
+        d.registers
+            .iter()
+            .any(|r| r.name == "FLASH_NSCR" && r.offset == 0x28)
+    });
+    let backing = if is_u5_rcc {
+        // RM0456 §2.2.2: secure Flash alias (0x0C00_0000), SRAM4 (16 KB @ 0x2800_0000),
+        // and BKPSRAM (2 KB @ 0x4003_6400) alongside main Flash and SRAM1+2+3.
+        FlatMemory::with_layout(
+            &[
+                FLASH,
+                STM32_MAIN_FLASH,
+                0x0C00_0000,
+                RAM,
+                0x2800_0000,
+                0x4003_6400,
+            ],
+            &[flash_len, flash_len, flash_len, ram_len, 0x4000, 0x800],
+        )
+    } else {
+        FlatMemory::with_layout(
+            &[FLASH, STM32_MAIN_FLASH, RAM],
+            &[flash_len, flash_len, ram_len],
+        )
+    };
+    let page_size = if is_u5_flash { 8192 } else { 2048 };
     let gate = std::sync::Arc::new(std::sync::Mutex::new(FlashGate::new(
         Region::new(STM32_MAIN_FLASH, flash_len),
-        2048,
+        page_size,
     )));
     let mut mem = SystemMemory::new(backing);
     mem.set_flash_gate(gate.clone());
     mem.enable_pmsav8();
-    // No RCC behavior: U5/H5/WBA/L5 clock trees are their own generations,
-    // so the shared handle stays divider-neutral (timers at core rate).
     let clock = ClockState::shared();
     mem.set_clock(clock.clone());
     let live = |name: &str| !skip.contains(&name) && D::peripheral(name).is_some();
+    if is_u5_flash && live("FLASH") {
+        mem.attach(Box::new(FlashL4::for_u5::<D>(gate)));
+    }
+    if is_u5_rcc && live("RCC") {
+        mem.attach(Box::new(Rcc::for_device::<D>().with_clock(clock.clone())));
+    }
+    if live("PWR")
+        && D::peripheral("PWR").is_some_and(|d| {
+            d.registers
+                .iter()
+                .any(|r| r.name == "PWR_VOSR" || r.name == "VOSR")
+        })
+    {
+        mem.attach(Box::new(Pwr::new_for::<D>().with_vdd(mem.vdd_handle())));
+    }
+    if live("EXTI") {
+        mem.attach(Box::new(Exti::for_device::<D>()));
+    }
+    if live("DBGMCU") {
+        let idcode = D::peripheral("DBGMCU")
+            .and_then(|d| d.registers.iter().find(|r| r.name == "IDCODE"))
+            .map_or(0, |r| r.reset);
+        mem.attach(Box::new(Dbgmcu::new_for::<D>(idcode)));
+    }
+    if live("TAMP") {
+        mem.attach(Box::new(Tamp::new_for::<D>()));
+    }
+    if live("SYSCFG") {
+        mem.attach(Box::new(Syscfg::for_device::<D>()));
+    }
     for (base, name) in [
         (0x4202_0000u32, "gpioa"),
         (0x4202_0400, "gpiob"),

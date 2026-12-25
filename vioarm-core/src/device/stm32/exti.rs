@@ -64,8 +64,10 @@ struct ExtiBehavior {
     analog_valid: bool,
     /// STM32H7 3-bank EXTI (`CPUIMR1` present at `0x80`).
     is_h7: bool,
-    /// STM32G0 EXTI (`RPR1@0x0C` & `FPR1@0x10` separate rising/falling pending).
+    /// STM32G0/U5 EXTI (`RPR1@0x0C` & `FPR1@0x10` separate rising/falling pending).
     is_g0: bool,
+    /// STM32U5/L5 EXTI with 16 individual `EXTI0`..`EXTI15` IRQs.
+    has_16_irqs: bool,
     has_bank2: bool,
 }
 
@@ -176,7 +178,12 @@ impl Behavior for ExtiBehavior {
         if self.is_h7 {
             u32::from(view.get(H7_CPUPR1) & view.get(H7_CPUIMR1) & 1 != 0)
         } else if self.is_g0 {
-            u32::from((view.get(G0_RPR1) | view.get(G0_FPR1)) & view.get(G0_IMR1) & 0x3 != 0)
+            let active = (view.get(G0_RPR1) | view.get(G0_FPR1)) & view.get(G0_IMR1);
+            if self.has_16_irqs {
+                active & 0xFFFF
+            } else {
+                u32::from(active & 0x3 != 0)
+            }
         } else {
             let active = view.get(PR) & view.get(IMR);
             let mut mask = active & 0x1F; // lines 0..=4 -> EXTI0..EXTI4
@@ -264,6 +271,7 @@ impl Exti {
             .registers
             .iter()
             .any(|r| r.name == "RPR1" || r.name == "EXTI_RPR1");
+        behavior.has_16_irqs = def.irqs.iter().any(|i| i.name == "EXTI15");
         behavior.has_bank2 =
             !behavior.is_h7 && !behavior.is_g0 && def.registers.iter().any(|r| r.name == "PR2");
         Self {
@@ -322,10 +330,23 @@ impl InterruptSource for Exti {
     }
 
     fn lines(&self) -> u32 {
-        0x7F
+        if self.inner.behavior().has_16_irqs {
+            0xFFFF
+        } else {
+            0x7F
+        }
     }
 
     fn exception_for_line(&self, line: u32) -> Option<u8> {
+        if self.inner.behavior().has_16_irqs {
+            const NAMES: [&str; 16] = [
+                "EXTI0", "EXTI1", "EXTI2", "EXTI3", "EXTI4", "EXTI5", "EXTI6", "EXTI7", "EXTI8",
+                "EXTI9", "EXTI10", "EXTI11", "EXTI12", "EXTI13", "EXTI14", "EXTI15",
+            ];
+            return NAMES
+                .get(line as usize)
+                .and_then(|n| self.inner.irq_exception(n));
+        }
         let name = match line {
             0 => "EXTI0",
             1 => "EXTI1",

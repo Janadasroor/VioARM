@@ -1101,6 +1101,8 @@ struct FlashL4Behavior {
     opt_unlocked: bool,
     /// STM32G0 layout (`BKER@13`, `PNB` 10-bit mask, single-bank mass erase).
     is_g0: bool,
+    /// STM32U5 layout (`OPTKEYR@0x10`, `NSSR@0x20`, `NSCR@0x28`, RM0456 §7).
+    is_u5: bool,
 }
 
 impl FlashL4Behavior {
@@ -1113,6 +1115,7 @@ impl FlashL4Behavior {
             opt_key_step: 0,
             opt_unlocked: false,
             is_g0: false,
+            is_u5: false,
         }
     }
 
@@ -1125,6 +1128,44 @@ impl FlashL4Behavior {
             opt_key_step: 0,
             opt_unlocked: false,
             is_g0: true,
+            is_u5: false,
+        }
+    }
+
+    const fn new_u5(gate: Arc<Mutex<FlashGate>>) -> Self {
+        Self {
+            gate,
+            key_word: 0,
+            key_step: 0,
+            opt_key_word: 0,
+            opt_key_step: 0,
+            opt_unlocked: false,
+            is_g0: false,
+            is_u5: true,
+        }
+    }
+
+    const fn optkeyr_off(&self) -> u32 {
+        if self.is_u5 {
+            0x10
+        } else {
+            G0_OPTKEYR
+        }
+    }
+
+    const fn sr_off(&self) -> u32 {
+        if self.is_u5 {
+            0x20
+        } else {
+            L4_SR
+        }
+    }
+
+    const fn cr_off(&self) -> u32 {
+        if self.is_u5 {
+            0x28
+        } else {
+            L4_CR
         }
     }
 
@@ -1153,6 +1194,9 @@ impl Behavior for FlashL4Behavior {
         val: u8,
         shift: u32,
     ) -> u32 {
+        let optkeyr_off = self.optkeyr_off();
+        let sr_off = self.sr_off();
+        let cr_off = self.cr_off();
         match offset {
             L4_KEYR => {
                 // Reassemble the full 32-bit key word from the byte lanes.
@@ -1163,7 +1207,7 @@ impl Behavior for FlashL4Behavior {
                 }
                 view.merged(L4_KEYR, val, shift)
             }
-            G0_OPTKEYR => {
+            o if o == optkeyr_off => {
                 self.opt_key_word =
                     (self.opt_key_word & !(0xFF << shift)) | (u32::from(val) << shift);
                 if shift == 24 {
@@ -1176,9 +1220,9 @@ impl Behavior for FlashL4Behavior {
                         _ => self.opt_key_step = 0,
                     }
                 }
-                view.merged(G0_OPTKEYR, val, shift)
+                view.merged(optkeyr_off, val, shift)
             }
-            L4_SR => {
+            o if o == sr_off => {
                 // Write-1-to-clear on the synthesized status flags.
                 let mut gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
                 let mask = u32::from(val) << shift;
@@ -1188,23 +1232,23 @@ impl Behavior for FlashL4Behavior {
                 if mask & L4_WRPERR != 0 {
                     gate.wrprterr = false;
                 }
-                let stored = view.get(L4_SR) & !mask;
+                let stored = view.get(sr_off) & !mask;
                 drop(gate);
                 stored
             }
-            L4_CR => {
+            o if o == cr_off => {
                 // `START` (byte 2) always lands after `PNB` (bytes 0-1) in
                 // a word store, so per-lane evaluation is exact here.
                 // `LOCK` (byte 3) is gate-owned: the stored reset word
                 // carries it, so only an explicit lane-3 `LOCK=1` write
                 // relocks — otherwise stale storage would re-lock on
                 // every control write (reads synthesize `LOCK` anyway).
-                let word =
-                    view.merged(L4_CR, val, shift) & !L4_LOCK | (u32::from(val) << shift) & L4_LOCK;
+                let word = view.merged(cr_off, val, shift) & !L4_LOCK
+                    | (u32::from(val) << shift) & L4_LOCK;
                 let mut gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
                 if !gate.unlocked {
                     // Locked controllers ignore `CR` writes entirely.
-                    let stored = view.get(L4_CR);
+                    let stored = view.get(cr_off);
                     drop(gate);
                     return stored;
                 }
@@ -1261,29 +1305,25 @@ impl Behavior for FlashL4Behavior {
     }
 
     fn on_read(&mut self, _view: &mut Registers<&mut [u32]>, offset: u32, value: u32) -> u32 {
+        let sr_off = self.sr_off();
+        let cr_off = self.cr_off();
         let gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
-        let synth = match offset {
-            L4_SR => {
-                value
-                    | if gate.eop { L4_EOP } else { 0 }
-                    | if gate.wrprterr { L4_WRPERR } else { 0 }
-            }
-            L4_CR => {
-                // `LOCK` reflects the gate and `START` never reads back set.
-                let mut cr =
-                    (value & !(L4_START | L4_LOCK)) | if gate.unlocked { 0 } else { L4_LOCK };
-                cr = (cr & !(G0_OPTSTRT | G0_OPTLOCK))
-                    | if self.opt_unlocked { 0 } else { G0_OPTLOCK };
-                cr
-            }
-            _ => value,
+        let synth = if offset == sr_off {
+            value | if gate.eop { L4_EOP } else { 0 } | if gate.wrprterr { L4_WRPERR } else { 0 }
+        } else if offset == cr_off {
+            // `LOCK` reflects the gate and `START` never reads back set.
+            let mut cr = (value & !(L4_START | L4_LOCK)) | if gate.unlocked { 0 } else { L4_LOCK };
+            cr = (cr & !(G0_OPTSTRT | G0_OPTLOCK)) | if self.opt_unlocked { 0 } else { G0_OPTLOCK };
+            cr
+        } else {
+            value
         };
         drop(gate);
         synth
     }
 
     fn pending(&self, view: &Registers<&[u32]>) -> u32 {
-        let cr = view.get(L4_CR);
+        let cr = view.get(self.cr_off());
         let gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
         let error = gate.wrprterr && cr & L4_ERRIE != 0;
         let done = gate.eop && cr & L4_EOPIE != 0;
@@ -1328,6 +1368,16 @@ impl FlashL4 {
         let def = D::peripheral("FLASH").expect("generated tables contain FLASH");
         Self {
             inner: RegisterFile::new(def, FlashL4Behavior::new_g0(gate)),
+        }
+    }
+
+    /// A new STM32U5 `FLASH` controller (`NSKEYR@0x08`, `OPTKEYR@0x10`,
+    /// `NSSR@0x20`, `NSCR@0x28`, RM0456 §7).
+    #[must_use]
+    pub fn for_u5<D: Device>(gate: Arc<Mutex<FlashGate>>) -> Self {
+        let def = D::peripheral("FLASH").expect("generated tables contain FLASH");
+        Self {
+            inner: RegisterFile::new(def, FlashL4Behavior::new_u5(gate)),
         }
     }
 }

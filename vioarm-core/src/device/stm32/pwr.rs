@@ -29,6 +29,8 @@ struct PwrBehavior {
     is_sr2: bool,
     /// STM32G0 `SR2.FLASH_RDY` (bit 7): synthesized ready in `SR2`.
     has_flash_rdy: bool,
+    /// STM32U5 PWR (`PWR_VOSR@0x0C`, `PWR_SVMCR@0x10`, `PWR_SR@0x38`, `PWR_SVMSR@0x3C`).
+    is_u5: bool,
 }
 
 impl PwrBehavior {
@@ -37,7 +39,15 @@ impl PwrBehavior {
         let Some(vdd) = self.vdd.as_ref() else {
             return false;
         };
-        let (pvde, pls, ladder) = if self.is_sr2 {
+        let (pvde, pls, ladder) = if self.is_u5 {
+            // RM0456 §10.8.5: U5 PVD lives in PWR_SVMCR@0x10 (PVDE@4, PVDLS[7:5]).
+            let svmcr = view.try_get(0x10).unwrap_or(0);
+            (
+                svmcr & (1 << 4) != 0,
+                ((svmcr >> 5) & 7) as usize,
+                &PVD_L4_LADDER_MV,
+            )
+        } else if self.is_sr2 {
             // RM0351 §5.4.2: L4/G4 PVD lives in CR2@0x04 (PVDE@0, PLS[3:1]).
             let cr2 = view.try_get(0x04).unwrap_or(0);
             (cr2 & 1 != 0, ((cr2 >> 1) & 7) as usize, &PVD_L4_LADDER_MV)
@@ -64,6 +74,22 @@ impl Behavior for PwrBehavior {
         val: u8,
         shift: u32,
     ) -> u32 {
+        if self.is_u5 {
+            let word = view.merged(offset, val, shift);
+            // RM0456 §10.8.15: PWR_SR@0x38 CSSF@0 W1 clears STOPF@1 and SBF@2.
+            if offset == 0x38 && (u32::from(val) << shift) & 1 != 0 {
+                return word & !0x7;
+            }
+            // RM0456 §10.8.19: PWR_WUSCR@0x48 W1C clears PWR_WUSR@0x44.
+            if offset == 0x48 {
+                let clr = u32::from(val) << shift;
+                if let Some(wusr) = view.try_get(0x44) {
+                    view.try_set(0x44, wusr & !clr);
+                }
+                return 0;
+            }
+            return word;
+        }
         if self.is_h7 {
             let word = view.merged(offset, val, shift);
             // H7 CPUCR@0x10 CSSF (bit 9): write-1 clears STOPF/SBF and self-clears.
@@ -121,6 +147,42 @@ impl Behavior for PwrBehavior {
     }
 
     fn on_read(&mut self, view: &mut Registers<&mut [u32]>, offset: u32, value: u32) -> u32 {
+        if self.is_u5 {
+            return match offset {
+                // RM0456 §10.8.4: VOSR@0x0C VOSRDY@15=1, BOOSTRDY@14 follows BOOSTEN@18.
+                0x0C => {
+                    let boost_rdy = if value & (1 << 18) != 0 { 1 << 14 } else { 0 };
+                    (value & !(1 << 14)) | (1 << 15) | boost_rdy
+                }
+                // RM0456 §10.8.16: SVMSR@0x3C mirrors CR3.REGSEL, VOSR.VOS, SVMCR monitors.
+                0x3C => {
+                    let cr3 = view.try_get(0x08).unwrap_or(0);
+                    let vosr = view.try_get(0x0C).unwrap_or(0);
+                    let svmcr = view.try_get(0x10).unwrap_or(0);
+                    let mut out = (value & !((1 << 1) | (1 << 4) | (0x3 << 16) | (0xF << 24)))
+                        | (cr3 & (1 << 1))
+                        | (1 << 15)
+                        | (vosr & (0x3 << 16));
+                    if self.pvd_tripped(view) {
+                        out |= 1 << 4;
+                    }
+                    if svmcr & ((1 << 24) | (1 << 28)) != 0 {
+                        out |= 1 << 24; // VDDUSBRDY
+                    }
+                    if svmcr & ((1 << 25) | (1 << 29)) != 0 {
+                        out |= 1 << 25; // VDDIO2RDY
+                    }
+                    if svmcr & ((1 << 26) | (1 << 30)) != 0 {
+                        out |= 1 << 26; // VDDA1RDY
+                    }
+                    if svmcr & ((1 << 27) | (1 << 30)) != 0 {
+                        out |= 1 << 27; // VDDA2RDY
+                    }
+                    out
+                }
+                _ => value,
+            };
+        }
         if self.is_h7 {
             return match offset {
                 // CSR1@0x04: ACTVOSRDY (bit 13) + ACTVOS[15:14] mirrored from D3CR.VOS[15:14].
@@ -218,12 +280,16 @@ impl Pwr {
     pub fn new_for<D: Device>() -> Self {
         let def = D::peripheral("PWR").expect("generated tables contain PWR");
         let mut behavior = PwrBehavior::default();
-        behavior.is_h7 = def.registers.iter().any(|r| r.name == "D3CR");
+        behavior.is_u5 = def
+            .registers
+            .iter()
+            .any(|r| r.name == "PWR_VOSR" || r.name == "VOSR");
+        behavior.is_h7 = !behavior.is_u5 && def.registers.iter().any(|r| r.name == "D3CR");
         let sr2 = def
             .registers
             .iter()
             .find(|r| r.name == "SR2" || r.name == "PWR_SR2");
-        behavior.is_sr2 = !behavior.is_h7 && sr2.is_some();
+        behavior.is_sr2 = !behavior.is_u5 && !behavior.is_h7 && sr2.is_some();
         behavior.has_flash_rdy = sr2.is_some_and(|r| {
             r.fields.iter().any(|f| f.name == "FLASH_RDY")
                 || def
