@@ -328,9 +328,11 @@ struct DmaBehavior {
     /// bus errors cannot reach the device (the mailbox is one-way), so this
     /// is the only `TEIF` source, and it is documented as such.
     error: u8,
-    /// Optional shared DMAMUX1 routing table (RM0440 §12.3): when present,
-    /// channel `ch` consumes the request ID programmed in `CxCR.DMAREQ_ID`.
+    /// Optional shared DMAMUX1 routing table (RM0440 §12.3 / RM0444 §11): when
+    /// present, channel `ch` consumes `DMAREQ_ID` from `dmamux_offset + ch`.
     dmamux: Option<Arc<Mutex<DmamuxRoutes>>>,
+    /// Base index into `DmamuxRoutes::ccr_id` (default `controller * 8`; `7` for G0B1/C1 DMA2).
+    dmamux_offset: usize,
 }
 
 impl DmaBehavior {
@@ -352,6 +354,7 @@ impl DmaBehavior {
             }; 8],
             error: 0,
             dmamux: None,
+            dmamux_offset: (controller as usize) * 8,
         }
     }
 
@@ -515,7 +518,7 @@ impl Behavior for DmaBehavior {
             } else {
                 // Peripheral request: one unit per request-line assertion.
                 let (src, dst) = if let Some(routes) = self.dmamux.as_ref() {
-                    let mux_ch = usize::from(self.controller) * 8 + usize::from(ch);
+                    let mux_ch = self.dmamux_offset + usize::from(ch);
                     let req_id = routes
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
@@ -654,7 +657,7 @@ impl DmaF1 {
         let channels = u8::try_from(
             def.registers
                 .iter()
-                .filter(|r| r.name.starts_with("CCR"))
+                .filter(|r| r.name.starts_with("CCR") || r.name.starts_with("DMA_CCR"))
                 .count(),
         )
         .expect("channel count fits u8");
@@ -672,6 +675,16 @@ impl DmaF1 {
     #[must_use]
     pub fn with_dmamux(mut self, routes: Arc<Mutex<DmamuxRoutes>>) -> Self {
         self.inner.behavior_mut().dmamux = Some(routes);
+        self
+    }
+
+    /// Attach a shared `DMAMUX` routing table with an explicit base channel
+    /// offset (e.g., `7` for STM32G0B1/G0C1 `DMA2` where `DMA1` has 7 channels).
+    #[must_use]
+    pub fn with_dmamux_offset(mut self, routes: Arc<Mutex<DmamuxRoutes>>, offset: usize) -> Self {
+        let b = self.inner.behavior_mut();
+        b.dmamux = Some(routes);
+        b.dmamux_offset = offset;
         self
     }
 

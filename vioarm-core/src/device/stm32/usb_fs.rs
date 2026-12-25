@@ -21,13 +21,22 @@ impl Behavior for UsbFsBehavior {
         val: u8,
         shift: u32,
     ) -> u32 {
+        let prev = view.get(offset);
         let word = view.merged(offset, val, shift);
         if offset == ISTR {
-            let cur = view.get(ISTR);
             let lane_mask = !(0xFFu32 << shift) | (u32::from(val) << shift);
-            let cleared = cur & lane_mask;
+            let cleared = prev & lane_mask;
             view.set(ISTR, cleared);
             return cleared;
+        }
+        if offset == CNTR && shift == 0 {
+            if word & 1 != 0 {
+                // FRES=1 holds USB in reset and clears ISTR flags.
+                view.set(ISTR, 0);
+            } else if prev & 1 != 0 {
+                // FRES 1->0 release latches ISTR.RESET (bit 10).
+                view.set(ISTR, view.get(ISTR) | (1 << 10));
+            }
         }
         word
     }
@@ -44,12 +53,8 @@ impl Behavior for UsbFsBehavior {
     fn pending(&self, view: &Registers<&[u32]>) -> u32 {
         let istr = view.get(ISTR);
         let cntr = view.get(CNTR);
-        // CTRM@15 in CNTR enables CTR interrupt
-        if istr & (1 << 15) != 0 && cntr & (1 << 15) != 0 {
-            1
-        } else {
-            0
-        }
+        // Upper byte of ISTR/CNTR holds matching interrupt flags & enables (ESOF..CTR).
+        u32::from((istr & cntr & 0xFF00) != 0)
     }
     fn reset(&mut self) {}
 }

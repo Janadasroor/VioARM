@@ -111,6 +111,8 @@ struct AdcConfig {
     is_v3: bool,
     /// STM32H7 16-bit native ADC (`PCSEL` present, `ISR.LDORDY@12`).
     is_16bit: bool,
+    /// STM32G0 `ISR.CCRDY@13` (channel config ready) + `ISR.EOCAL@11`.
+    has_ccrdy: bool,
     cr_off: u32,
     sr_off: u32,
     sqr1_off: u32,
@@ -282,15 +284,16 @@ impl AdcBehavior {
     /// Land one regular result in `DR` (shared by the tick paths).
     fn land_regular(&mut self, view: &mut Registers<&mut [u32]>, channel: u8) {
         let value = self.sample(channel);
-        let aligned = if !self.config.is_v3 && view.get(self.config.cr_off) & ALIGN != 0 {
-            value << 4
+        let left_align = if self.config.has_chselr {
+            view.try_get(0x0C).unwrap_or(0) & (1 << 5) != 0
         } else {
-            value
+            !self.config.is_v3 && view.get(self.config.cr_off) & ALIGN != 0
         };
+        let aligned = if left_align { value << 4 } else { value };
         let sr = view.get(self.config.sr_off);
         let eoc = self.config.eoc_bit;
-        if self.config.is_v3 {
-            // ADC v3 (G4/H7): bit 4 is OVR (never write F1 STRT here); bit 3 is EOS.
+        if self.config.is_v3 || self.config.has_chselr {
+            // ADC v3 (G4/H7) & F0/G0: bit 4 is OVR (never F1 STRT); bit 3 is EOS.
             let ovr = if self.config.has_ovr && sr & eoc != 0 {
                 1 << 4
             } else {
@@ -389,10 +392,21 @@ impl Behavior for AdcBehavior {
         val: u8,
         shift: u32,
     ) -> u32 {
-        if self.config.is_v3 && offset == self.config.sr_off {
-            // ADC v3 ISR@0x00 is W1C on status flags (bits 0..10).
-            let clr = (u32::from(val) << shift) & 0x07FF;
+        if (self.config.is_v3 || self.config.has_chselr) && offset == self.config.sr_off {
+            // ADC v3 & F0/G0 ISR@0x00 is W1C on status flags (bits 0..10, or 0..13 on G0).
+            let mask = if self.config.has_ccrdy {
+                0x3FFF
+            } else {
+                0x07FF
+            };
+            let clr = (u32::from(val) << shift) & mask;
             return view.get(offset) & !clr;
+        }
+        if self.config.has_ccrdy && (offset == self.config.chselr_off || offset == 0x0C) {
+            // RM0444 §15.12.1: writing CHSELR or CFGR1 sets ISR.CCRDY@13.
+            let isr = view.get(self.config.sr_off);
+            view.set(self.config.sr_off, isr | (1 << 13));
+            return view.merged(offset, val, shift);
         }
         if offset == self.config.cr_off {
             let before = view.get(self.config.cr_off);
@@ -411,7 +425,11 @@ impl Behavior for AdcBehavior {
             };
             let jswstart = word & jswstart_bit != 0;
             let mut stored = word & !self.config.swstart;
-            if is_v3 {
+            if is_v3 || self.config.has_chselr {
+                if before & (1 << 31) == 0 && word & (1 << 31) != 0 && self.config.has_ccrdy {
+                    // RM0444 §15.3.3: ADCAL completes and sets ISR.EOCAL@11.
+                    view.set(self.config.sr_off, view.get(self.config.sr_off) | (1 << 11));
+                }
                 stored &= !(1 << 31);
                 if self.config.is_16bit && (stored & (1 << 28) != 0) && (stored & (1 << 29) == 0) {
                     // H7 ADVREGEN=1 && DEEPPWD=0 -> ISR.LDORDY (bit 12) ready.
@@ -579,8 +597,15 @@ impl Behavior for AdcBehavior {
                     remaining: u64::from(CONVERSION_CYCLES),
                 });
             } else {
-                // End of sequence: set EOS (bit 3) for F0 ISR.
+                // End of sequence: set EOS (bit 3); re-arm if CFGR1.CONT@13 is set.
                 view.set(self.config.sr_off, view.get(self.config.sr_off) | (1 << 3));
+                if view.try_get(0x0C).unwrap_or(0) & (1 << 13) != 0 {
+                    self.sq_index = 0;
+                    self.converting = Some(Conversion {
+                        channel: self.channel_at(view, 0),
+                        remaining: u64::from(CONVERSION_CYCLES),
+                    });
+                }
             }
             return;
         }
@@ -624,9 +649,14 @@ impl Behavior for AdcBehavior {
 
     fn pending(&self, view: &Registers<&[u32]>) -> u32 {
         let sr = view.get(self.config.sr_off);
-        if self.config.is_v3 {
+        if self.config.is_v3 || self.config.has_chselr {
             let ier = view.get(self.config.sr_off + 4);
-            return u32::from((sr & ier & 0x07FF) != 0);
+            let mask = if self.config.has_ccrdy {
+                0x3FFF
+            } else {
+                0x07FF
+            };
+            return u32::from((sr & ier & mask) != 0);
         }
         let cr1 = view.get(CR1);
         // H7 uses IER at sr_off+4 with EOCIE at bit 2, while F1/F4 use CR1 at 0x04 with EOCIE at bit 5
@@ -1125,6 +1155,7 @@ fn config_from(def: &'static PeripheralDef) -> AdcConfig {
         .expect("ADC table contains DR");
     let is_v3 = has_adrdy && !has_chselr;
     let is_16bit = is_v3 && def.registers.iter().any(|r| r.name == "PCSEL");
+    let has_ccrdy = sr.fields.iter().any(|f| f.name == "CCRDY");
     AdcConfig {
         swstart,
         has_ovr,
@@ -1133,6 +1164,7 @@ fn config_from(def: &'static PeripheralDef) -> AdcConfig {
         has_chselr,
         is_v3,
         is_16bit,
+        has_ccrdy,
         cr_off: cr.offset,
         sr_off: sr.offset,
         sqr1_off,

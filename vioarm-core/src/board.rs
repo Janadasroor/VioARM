@@ -1130,6 +1130,8 @@ fn g0_full_board<L: crate::device::svd::Device>(
     mem.set_flash_gate(gate.clone());
     let clock = ClockState::shared();
     mem.set_clock(clock.clone());
+    let dma_requests = std::sync::Arc::new(std::sync::Mutex::new(DmaRequests::new()));
+    let dmamux_routes = std::sync::Arc::new(std::sync::Mutex::new(DmamuxRoutes::new()));
     let live_b = |name: &str| !skip.contains(&name) && B::peripheral(name).is_some();
     let live_l = |name: &str| !skip.contains(&name) && L::peripheral(name).is_some();
     // Mount G0 FLASH (`KEYR@0x08`, `SR@0x10`, `CR@0x14`), RCC, PWR, and EXTI
@@ -1167,25 +1169,41 @@ fn g0_full_board<L: crate::device::svd::Device>(
             mem.attach(Box::new(GpioF4::at_in::<B>(base, name)));
         }
     }
-    for (ctor, peripheral) in [
-        (Usart::for_device::<B> as fn() -> Usart, "USART1"),
-        (Usart::usart2_for::<B>, "USART2"),
-        (Usart::usart3_for::<B>, "USART3"),
-        (Usart::uart4_for::<B>, "UART4"),
+    // DMAMUX Table 56 routing for G0 USARTs (TX, RX).
+    for (ctor, peripheral, tx_id, rx_id) in [
+        (
+            Usart::for_device::<B> as fn() -> Usart,
+            "USART1",
+            51u8,
+            50u8,
+        ),
+        (Usart::usart2_for::<B>, "USART2", 53, 52),
+        (Usart::usart3_for::<B>, "USART3", 55, 54),
+        (Usart::uart4_for::<B>, "UART4", 57, 56),
     ] {
         if live_b(peripheral) {
-            mem.attach(Box::new(ctor()));
+            mem.attach(Box::new(ctor().with_dma_routed(
+                dma_requests.clone(),
+                DmaRequests::DMAMUX_BUS,
+                tx_id,
+                rx_id,
+            )));
         }
     }
-    for (ctor, peripheral) in [
-        (Timer::tim1_for::<B> as fn() -> Timer, "TIM1"),
-        (Timer::tim2_for::<B>, "TIM2"),
-        (Timer::tim3_for::<B>, "TIM3"),
-        (Timer::tim6_for::<B>, "TIM6"),
-        (Timer::tim7_for::<B>, "TIM7"),
+    // DMAMUX Table 56 routing for G0 TIM_UP.
+    for (ctor, peripheral, up_id) in [
+        (Timer::tim1_for::<B> as fn() -> Timer, "TIM1", 24u8),
+        (Timer::tim2_for::<B>, "TIM2", 29),
+        (Timer::tim3_for::<B>, "TIM3", 35),
+        (Timer::tim6_for::<B>, "TIM6", 38),
+        (Timer::tim7_for::<B>, "TIM7", 39),
     ] {
         if live_b(peripheral) {
-            mem.attach(Box::new(ctor()));
+            mem.attach(Box::new(ctor().with_dma_update(
+                dma_requests.clone(),
+                DmaRequests::DMAMUX_BUS,
+                up_id,
+            )));
         }
     }
     for name in ["TIM14", "TIM15", "TIM16", "TIM17"] {
@@ -1205,13 +1223,23 @@ fn g0_full_board<L: crate::device::svd::Device>(
         mem.attach(Box::new(Exti::for_device::<B>()));
     }
     if live_b("ADC") {
-        mem.attach(Box::new(Adc::new_for::<B>()));
+        mem.attach(Box::new(
+            Adc::new_for::<B>()
+                .with_dma(dma_requests.clone(), DmaRequests::DMAMUX_BUS, 5)
+                .with_analog_bus(mem.analog_handle()),
+        ));
     }
     if live_b("SPI1") {
-        mem.attach(Box::new(Spi::spi1_for::<B>()));
+        mem.attach(Box::new(Spi::spi1_for::<B>().with_dma(
+            Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 17)),
+            Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 16)),
+        )));
     }
     if live_b("SPI2") {
-        mem.attach(Box::new(Spi::spi2_for::<B>()));
+        mem.attach(Box::new(Spi::spi2_for::<B>().with_dma(
+            Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 19)),
+            Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 18)),
+        )));
     }
     // Cut-down FDCAN on verified CAN RAM (G0/G4 0x4000B400/0x4000A400 from
     // CMSIS; G0C1/G0B1 carry FDCAN1/2): stubs where no base is known.
@@ -1246,15 +1274,40 @@ fn g0_full_board<L: crate::device::svd::Device>(
         mem.attach(Box::new(Cec::new_for::<B>()));
     }
     if live_l("USB") {
+        // RM0444: STM32G0B1/G0C1 USB DRD FS has a 2 KB 32-bit-aligned PMA at 0x4000_9800.
+        mem.attach(Box::new(FdcanRam::at(0x4000_9800, 0x800)));
         mem.attach(Box::new(UsbFs::new_for::<L>()));
     }
-    // DMA from the die's own tables (5 channels on G031-group, 7 on G081;
-    // G050/G061/G0B1/G0C1 have no `DMA` window — DMA1/DMA2 stay latches).
-    if live_l("DMA") {
-        let req = std::sync::Arc::new(std::sync::Mutex::new(DmaRequests::new()));
+    // DMAMUX + DMA / DMA1 (offset 0) / DMA2 (offset 7 on G0B1/G0C1, RM0444 §10–11).
+    if live_l("DMAMUX") {
+        mem.attach(Box::new(
+            Dmamux::new_for::<L>().with_routes(dmamux_routes.clone()),
+        ));
+    } else if live_b("DMAMUX") {
+        mem.attach(Box::new(
+            Dmamux::new_for::<B>().with_routes(dmamux_routes.clone()),
+        ));
+    }
+    if live_l("DMA") || live_l("DMA1") || live_l("DMA2") {
         let dma = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         mem.set_dma_mailbox(dma.clone());
-        mem.attach(Box::new(DmaF1::dma_for::<L>("DMA", dma, req)));
+        if live_l("DMA") {
+            mem.attach(Box::new(
+                DmaF1::dma_for::<L>("DMA", dma.clone(), dma_requests.clone())
+                    .with_dmamux_offset(dmamux_routes.clone(), 0),
+            ));
+        }
+        if live_l("DMA1") {
+            mem.attach(Box::new(
+                DmaF1::dma_for::<L>("DMA1", dma.clone(), dma_requests.clone())
+                    .with_dmamux_offset(dmamux_routes.clone(), 0),
+            ));
+        }
+        if live_l("DMA2") {
+            mem.attach(Box::new(
+                DmaF1::dma_for::<L>("DMA2", dma, dma_requests).with_dmamux_offset(dmamux_routes, 7),
+            ));
+        }
     }
     let wdg = std::sync::Arc::new(std::sync::Mutex::new(false));
     mem.set_watchdog_reset(wdg.clone());

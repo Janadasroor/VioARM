@@ -375,7 +375,9 @@ impl Behavior for DmamuxBehavior {
             }
         } else if offset == DMAMUX_CFR {
             // `CFR` write-1-to-clears `CSR`.
-            view.set(DMAMUX_CSR, view.get(DMAMUX_CSR) & !word);
+            if let Some(csr) = view.try_get(DMAMUX_CSR) {
+                view.try_set(DMAMUX_CSR, csr & !word);
+            }
         }
         word
     }
@@ -388,7 +390,7 @@ impl Behavior for DmamuxBehavior {
                     let overrun = std::mem::take(&mut routes.overrun);
                     if overrun != 0 {
                         let merged = value | u32::from(overrun);
-                        view.set(DMAMUX_CSR, merged);
+                        view.try_set(DMAMUX_CSR, merged);
                         return merged;
                     }
                 }
@@ -399,14 +401,16 @@ impl Behavior for DmamuxBehavior {
 
     fn pending(&self, view: &Registers<&[u32]>) -> u32 {
         // One shared overrun line: any `CSR.SOFx` with its `CCRx.SOIE`.
-        let mut csr = view.get(DMAMUX_CSR);
+        let mut csr = view.try_get(DMAMUX_CSR).unwrap_or(0);
         if let Some(routes) = self.routes.as_ref() {
             if let Ok(routes) = routes.lock() {
                 csr |= u32::from(routes.overrun);
             }
         }
         for ch in 0..16u32 {
-            if csr & (1 << ch) != 0 && view.get(ch * DMAMUX_CCR_STRIDE) & DMAMUX_SOIE != 0 {
+            if csr & (1 << ch) != 0
+                && view.try_get(ch * DMAMUX_CCR_STRIDE).unwrap_or(0) & DMAMUX_SOIE != 0
+            {
                 return 1;
             }
         }
