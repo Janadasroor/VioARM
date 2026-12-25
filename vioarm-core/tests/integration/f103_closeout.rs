@@ -127,15 +127,12 @@ const NVIC_ISPR1: u32 = 0xE000_E204;
 const TIM8_UP_BIT: u32 = 1 << (44 - 32);
 
 #[test]
-fn tim5_is_32bit_and_counts() {
+fn tim5_is_16bit_and_counts() {
+    // RM0008 §15.1: STM32F1 TIM2–TIM5 are 16-bit general-purpose timers.
     let mut m = Machine::armv7m(board::stm32f103());
     let mem = m.core.mem();
     ww(mem, TIM5 + ARR, 0xFFFF_FFFF);
-    assert_eq!(
-        rw(mem, TIM5 + ARR),
-        0xFFFF_FFFF,
-        "TIM5 holds a 32-bit period"
-    );
+    assert_eq!(rw(mem, TIM5 + ARR), 0xFFFF, "F1 TIM5 holds a 16-bit period");
     ww(mem, TIM5 + ARR, 10);
     ww(mem, TIM5 + CR1_T, CEN);
     pump(mem, 100_000);

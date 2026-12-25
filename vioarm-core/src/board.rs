@@ -207,21 +207,52 @@ pub fn stm32f103() -> BoardMemory {
     mem.attach(Box::new(Usart::usart3_for_device_with_dma::<Stm32f103>(
         dma_requests.clone(),
     )));
-    // UART4/5 have no DMA on this density (cf. SPI2/3 above); CPU paths only.
-    mem.attach(Box::new(Usart::uart4_for::<Stm32f103>()));
+    // RM0008 §13.3.7 Table 79: UART4_TX -> DMA2 ch5, UART4_RX -> DMA2 ch3; UART5 has no DMA.
+    mem.attach(Box::new(Usart::uart4_for_device_with_dma::<Stm32f103>(
+        dma_requests.clone(),
+    )));
     mem.attach(Box::new(Usart::uart5_for::<Stm32f103>()));
+    // RM0008 §15.1 & Tables 78/79: F1 TIM2 and TIM5 are 16-bit timers.
     mem.attach(Box::new(
-        Timer::tim2()
+        Timer::tim2_16_for::<Stm32f103>()
             .with_dma_update(dma_requests.clone(), 0, 2)
             .with_analog_bus(mem.analog_handle()),
-    )); // DMA1 ch2: TIM2_UP (RM0008 §13.3.7 Table 78)
-    mem.attach(Box::new(Timer::tim3().with_analog_bus(mem.analog_handle())));
-    mem.attach(Box::new(Timer::tim1().with_analog_bus(mem.analog_handle())));
-    mem.attach(Box::new(Timer::tim4().with_analog_bus(mem.analog_handle())));
-    mem.attach(Box::new(Timer::tim6().with_analog_bus(mem.analog_handle())));
-    mem.attach(Box::new(Timer::tim7().with_analog_bus(mem.analog_handle())));
-    mem.attach(Box::new(Timer::tim5().with_analog_bus(mem.analog_handle())));
-    mem.attach(Box::new(Timer::tim8().with_analog_bus(mem.analog_handle())));
+    )); // DMA1 ch2: TIM2_UP
+    mem.attach(Box::new(
+        Timer::tim3()
+            .with_dma_update(dma_requests.clone(), 0, 3)
+            .with_analog_bus(mem.analog_handle()),
+    )); // DMA1 ch3: TIM3_UP
+    mem.attach(Box::new(
+        Timer::tim1()
+            .with_dma_update(dma_requests.clone(), 0, 5)
+            .with_analog_bus(mem.analog_handle()),
+    )); // DMA1 ch5: TIM1_UP
+    mem.attach(Box::new(
+        Timer::tim4()
+            .with_dma_update(dma_requests.clone(), 0, 7)
+            .with_analog_bus(mem.analog_handle()),
+    )); // DMA1 ch7: TIM4_UP
+    mem.attach(Box::new(
+        Timer::tim6()
+            .with_dma_update(dma_requests.clone(), 1, 3)
+            .with_analog_bus(mem.analog_handle()),
+    )); // DMA2 ch3: TIM6_UP
+    mem.attach(Box::new(
+        Timer::tim7()
+            .with_dma_update(dma_requests.clone(), 1, 4)
+            .with_analog_bus(mem.analog_handle()),
+    )); // DMA2 ch4: TIM7_UP
+    mem.attach(Box::new(
+        Timer::tim5_16_for::<Stm32f103>()
+            .with_dma_update(dma_requests.clone(), 1, 2)
+            .with_analog_bus(mem.analog_handle()),
+    )); // DMA2 ch2: TIM5_UP
+    mem.attach(Box::new(
+        Timer::tim8()
+            .with_dma_update(dma_requests.clone(), 1, 1)
+            .with_analog_bus(mem.analog_handle()),
+    )); // DMA2 ch1: TIM8_UP
     mem.attach(Box::new(Timer::tim9().with_analog_bus(mem.analog_handle())));
     mem.attach(Box::new(
         Timer::tim10().with_analog_bus(mem.analog_handle()),
@@ -255,8 +286,14 @@ pub fn stm32f103() -> BoardMemory {
         Some((dma_requests.clone(), 0, 3)),
         Some((dma_requests.clone(), 0, 2)),
     ))); // DMA1 ch3/ch2: SPI1_TX/RX
-    mem.attach(Box::new(Spi::spi2()));
-    mem.attach(Box::new(Spi::spi3()));
+    mem.attach(Box::new(Spi::spi2().with_dma(
+        Some((dma_requests.clone(), 0, 5)),
+        Some((dma_requests.clone(), 0, 4)),
+    ))); // DMA1 ch5/ch4: SPI2_TX/RX
+    mem.attach(Box::new(Spi::spi3().with_dma(
+        Some((dma_requests.clone(), 1, 2)),
+        Some((dma_requests.clone(), 1, 1)),
+    ))); // DMA2 ch2/ch1: SPI3_TX/RX
     mem.attach(Box::new(I2c::new()));
     mem.attach(Box::new(I2c::i2c2_for::<Stm32f103>()));
     mem.attach(Box::new(Can::new_for::<Stm32f103>()));
@@ -359,7 +396,7 @@ pub fn stm32f107() -> BoardMemory {
     mem.attach(Box::new(StmGpio::at_in::<Stm32f107>(0x4001_1000, "gpioc")));
     mem.attach(Box::new(StmGpio::at_in::<Stm32f107>(0x4001_1400, "gpiod")));
     mem.attach(Box::new(StmGpio::at_in::<Stm32f107>(0x4001_1800, "gpioe")));
-    mem.attach(Box::new(Timer::tim2_for::<Stm32f107>().with_dma_update(
+    mem.attach(Box::new(Timer::tim2_16_for::<Stm32f107>().with_dma_update(
         dma_requests.clone(),
         0,
         2,
@@ -367,7 +404,7 @@ pub fn stm32f107() -> BoardMemory {
     mem.attach(Box::new(Timer::tim3_for::<Stm32f107>()));
     mem.attach(Box::new(Timer::tim1_for::<Stm32f107>()));
     mem.attach(Box::new(Timer::tim4_for::<Stm32f107>()));
-    mem.attach(Box::new(Timer::tim5_for::<Stm32f107>()));
+    mem.attach(Box::new(Timer::tim5_16_for::<Stm32f107>()));
     mem.attach(Box::new(Timer::tim6_for::<Stm32f107>()));
     mem.attach(Box::new(Timer::tim7_for::<Stm32f107>()));
     mem.attach(Box::new(Exti::for_device::<Stm32f107>()));
@@ -3732,25 +3769,34 @@ pub fn stm32f100() -> BoardMemory {
             mem.attach(Box::new(StmGpio::at_in::<Stm32f100>(base, name)));
         }
     }
+    let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
     if <Stm32f100 as crate::device::svd::Device>::peripheral("USART1").is_some() {
-        mem.attach(Box::new(Usart::for_device::<Stm32f100>()));
+        mem.attach(Box::new(Usart::for_device_with_dma::<Stm32f100>(
+            dma_requests.clone(),
+        )));
     }
     if <Stm32f100 as crate::device::svd::Device>::peripheral("USART2").is_some() {
-        mem.attach(Box::new(Usart::usart2_for::<Stm32f100>()));
+        mem.attach(Box::new(Usart::usart2_for_device_with_dma::<Stm32f100>(
+            dma_requests.clone(),
+        )));
     }
     if <Stm32f100 as crate::device::svd::Device>::peripheral("USART3").is_some() {
-        mem.attach(Box::new(Usart::usart3_for::<Stm32f100>()));
+        mem.attach(Box::new(Usart::usart3_for_device_with_dma::<Stm32f100>(
+            dma_requests.clone(),
+        )));
     }
     // UART4/5 have no DMA on the value line (cf. SPI2/3 on F1); CPU paths.
     if <Stm32f100 as crate::device::svd::Device>::peripheral("UART4").is_some() {
-        mem.attach(Box::new(Usart::uart4_for::<Stm32f100>()));
+        mem.attach(Box::new(Usart::uart4_for_device_with_dma::<Stm32f100>(
+            dma_requests.clone(),
+        )));
     }
     if <Stm32f100 as crate::device::svd::Device>::peripheral("UART5").is_some() {
         mem.attach(Box::new(Usart::uart5_for::<Stm32f100>()));
     }
     for ctor in [
         Timer::tim1_for::<Stm32f100>,
-        Timer::tim5_for::<Stm32f100>,
+        Timer::tim5_16_for::<Stm32f100>,
         Timer::tim6_for::<Stm32f100>,
         Timer::tim7_for::<Stm32f100>,
         Timer::tim12_for::<Stm32f100>,
@@ -3766,7 +3812,7 @@ pub fn stm32f100() -> BoardMemory {
         }
     }
     if <Stm32f100 as crate::device::svd::Device>::peripheral("TIM2").is_some() {
-        mem.attach(Box::new(Timer::tim2_for::<Stm32f100>()));
+        mem.attach(Box::new(Timer::tim2_16_for::<Stm32f100>()));
     }
     if <Stm32f100 as crate::device::svd::Device>::peripheral("TIM3").is_some() {
         mem.attach(Box::new(Timer::tim3_for::<Stm32f100>()));
@@ -3816,7 +3862,6 @@ pub fn stm32f100() -> BoardMemory {
     if <Stm32f100 as crate::device::svd::Device>::peripheral("FSMC").is_some() {
         mem.attach(Box::new(Fsmc::new_for::<Stm32f100>()));
     }
-    let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
     let dma = Arc::new(Mutex::new(Vec::new()));
     mem.set_dma_mailbox(dma.clone());
     if <Stm32f100 as crate::device::svd::Device>::peripheral("DMA1").is_some() {
@@ -3906,24 +3951,33 @@ pub fn stm32f101() -> BoardMemory {
             mem.attach(Box::new(StmGpio::at_in::<Stm32f101>(base, name)));
         }
     }
+    let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
     if <Stm32f101 as crate::device::svd::Device>::peripheral("USART1").is_some() {
-        mem.attach(Box::new(Usart::for_device::<Stm32f101>()));
+        mem.attach(Box::new(Usart::for_device_with_dma::<Stm32f101>(
+            dma_requests.clone(),
+        )));
     }
     if <Stm32f101 as crate::device::svd::Device>::peripheral("USART2").is_some() {
-        mem.attach(Box::new(Usart::usart2_for::<Stm32f101>()));
+        mem.attach(Box::new(Usart::usart2_for_device_with_dma::<Stm32f101>(
+            dma_requests.clone(),
+        )));
     }
     if <Stm32f101 as crate::device::svd::Device>::peripheral("USART3").is_some() {
-        mem.attach(Box::new(Usart::usart3_for::<Stm32f101>()));
+        mem.attach(Box::new(Usart::usart3_for_device_with_dma::<Stm32f101>(
+            dma_requests.clone(),
+        )));
     }
     // UART4/5 have no DMA on the value line (cf. SPI2/3 on F1); CPU paths.
     if <Stm32f101 as crate::device::svd::Device>::peripheral("UART4").is_some() {
-        mem.attach(Box::new(Usart::uart4_for::<Stm32f101>()));
+        mem.attach(Box::new(Usart::uart4_for_device_with_dma::<Stm32f101>(
+            dma_requests.clone(),
+        )));
     }
     if <Stm32f101 as crate::device::svd::Device>::peripheral("UART5").is_some() {
         mem.attach(Box::new(Usart::uart5_for::<Stm32f101>()));
     }
     if <Stm32f101 as crate::device::svd::Device>::peripheral("TIM2").is_some() {
-        mem.attach(Box::new(Timer::tim2_for::<Stm32f101>()));
+        mem.attach(Box::new(Timer::tim2_16_for::<Stm32f101>()));
     }
     if <Stm32f101 as crate::device::svd::Device>::peripheral("TIM3").is_some() {
         mem.attach(Box::new(Timer::tim3_for::<Stm32f101>()));
@@ -3932,7 +3986,7 @@ pub fn stm32f101() -> BoardMemory {
         mem.attach(Box::new(Timer::tim4_for::<Stm32f101>()));
     }
     for ctor in [
-        Timer::tim5_for::<Stm32f101>,
+        Timer::tim5_16_for::<Stm32f101>,
         Timer::tim6_for::<Stm32f101>,
         Timer::tim7_for::<Stm32f101>,
         Timer::tim9_for::<Stm32f101>,
@@ -3983,7 +4037,6 @@ pub fn stm32f101() -> BoardMemory {
     if <Stm32f101 as crate::device::svd::Device>::peripheral("FSMC").is_some() {
         mem.attach(Box::new(Fsmc::new_for::<Stm32f101>()));
     }
-    let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
     let dma = Arc::new(Mutex::new(Vec::new()));
     mem.set_dma_mailbox(dma.clone());
     if <Stm32f101 as crate::device::svd::Device>::peripheral("DMA1").is_some() {
@@ -4070,17 +4123,24 @@ pub fn stm32f102() -> BoardMemory {
             mem.attach(Box::new(StmGpio::at_in::<Stm32f102>(base, name)));
         }
     }
+    let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
     if <Stm32f102 as crate::device::svd::Device>::peripheral("USART1").is_some() {
-        mem.attach(Box::new(Usart::for_device::<Stm32f102>()));
+        mem.attach(Box::new(Usart::for_device_with_dma::<Stm32f102>(
+            dma_requests.clone(),
+        )));
     }
     if <Stm32f102 as crate::device::svd::Device>::peripheral("USART2").is_some() {
-        mem.attach(Box::new(Usart::usart2_for::<Stm32f102>()));
+        mem.attach(Box::new(Usart::usart2_for_device_with_dma::<Stm32f102>(
+            dma_requests.clone(),
+        )));
     }
     if <Stm32f102 as crate::device::svd::Device>::peripheral("USART3").is_some() {
-        mem.attach(Box::new(Usart::usart3_for::<Stm32f102>()));
+        mem.attach(Box::new(Usart::usart3_for_device_with_dma::<Stm32f102>(
+            dma_requests.clone(),
+        )));
     }
     if <Stm32f102 as crate::device::svd::Device>::peripheral("TIM2").is_some() {
-        mem.attach(Box::new(Timer::tim2_for::<Stm32f102>()));
+        mem.attach(Box::new(Timer::tim2_16_for::<Stm32f102>()));
     }
     if <Stm32f102 as crate::device::svd::Device>::peripheral("TIM3").is_some() {
         mem.attach(Box::new(Timer::tim3_for::<Stm32f102>()));
@@ -4111,7 +4171,6 @@ pub fn stm32f102() -> BoardMemory {
     if <Stm32f102 as crate::device::svd::Device>::peripheral("BKP").is_some() {
         mem.attach(Box::new(Bkp::new_for::<Stm32f102>()));
     }
-    let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
     let dma = Arc::new(Mutex::new(Vec::new()));
     mem.set_dma_mailbox(dma.clone());
     if <Stm32f102 as crate::device::svd::Device>::peripheral("DMA1").is_some() {
@@ -4199,24 +4258,33 @@ pub fn stm32f105() -> BoardMemory {
             mem.attach(Box::new(StmGpio::at_in::<Stm32f105>(base, name)));
         }
     }
+    let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
     if <Stm32f105 as crate::device::svd::Device>::peripheral("USART1").is_some() {
-        mem.attach(Box::new(Usart::for_device::<Stm32f105>()));
+        mem.attach(Box::new(Usart::for_device_with_dma::<Stm32f105>(
+            dma_requests.clone(),
+        )));
     }
     if <Stm32f105 as crate::device::svd::Device>::peripheral("USART2").is_some() {
-        mem.attach(Box::new(Usart::usart2_for::<Stm32f105>()));
+        mem.attach(Box::new(Usart::usart2_for_device_with_dma::<Stm32f105>(
+            dma_requests.clone(),
+        )));
     }
     if <Stm32f105 as crate::device::svd::Device>::peripheral("USART3").is_some() {
-        mem.attach(Box::new(Usart::usart3_for::<Stm32f105>()));
+        mem.attach(Box::new(Usart::usart3_for_device_with_dma::<Stm32f105>(
+            dma_requests.clone(),
+        )));
     }
     // UART4/5 CPU-only on this line (DMA routes stay unwired, as on F1).
     if <Stm32f105 as crate::device::svd::Device>::peripheral("UART4").is_some() {
-        mem.attach(Box::new(Usart::uart4_for::<Stm32f105>()));
+        mem.attach(Box::new(Usart::uart4_for_device_with_dma::<Stm32f105>(
+            dma_requests.clone(),
+        )));
     }
     if <Stm32f105 as crate::device::svd::Device>::peripheral("UART5").is_some() {
         mem.attach(Box::new(Usart::uart5_for::<Stm32f105>()));
     }
     if <Stm32f105 as crate::device::svd::Device>::peripheral("TIM2").is_some() {
-        mem.attach(Box::new(Timer::tim2_for::<Stm32f105>()));
+        mem.attach(Box::new(Timer::tim2_16_for::<Stm32f105>()));
     }
     if <Stm32f105 as crate::device::svd::Device>::peripheral("TIM3").is_some() {
         mem.attach(Box::new(Timer::tim3_for::<Stm32f105>()));
@@ -4224,7 +4292,7 @@ pub fn stm32f105() -> BoardMemory {
     for ctor in [
         Timer::tim1_for::<Stm32f105>,
         Timer::tim4_for::<Stm32f105>,
-        Timer::tim5_for::<Stm32f105>,
+        Timer::tim5_16_for::<Stm32f105>,
         Timer::tim6_for::<Stm32f105>,
         Timer::tim7_for::<Stm32f105>,
     ] {
@@ -4278,7 +4346,6 @@ pub fn stm32f105() -> BoardMemory {
     if <Stm32f105 as crate::device::svd::Device>::peripheral("BKP").is_some() {
         mem.attach(Box::new(Bkp::new_for::<Stm32f105>()));
     }
-    let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
     let dma = Arc::new(Mutex::new(Vec::new()));
     mem.set_dma_mailbox(dma.clone());
     if <Stm32f105 as crate::device::svd::Device>::peripheral("DMA1").is_some() {
@@ -11449,7 +11516,7 @@ pub fn stm32h743() -> BoardMemory {
             mem.attach(Box::new(Usart::for_device::<Stm32f100>()));
         }
         if <Stm32f100 as crate::device::svd::Device>::peripheral("TIM2").is_some() {
-            mem.attach(Box::new(Timer::tim2_for::<Stm32f100>()));
+            mem.attach(Box::new(Timer::tim2_16_for::<Stm32f100>()));
         }
         if <Stm32f100 as crate::device::svd::Device>::peripheral("EXTI").is_some() {
             mem.attach(Box::new(Exti::for_device::<Stm32f100>()));
@@ -11527,7 +11594,7 @@ pub fn stm32h743() -> BoardMemory {
             mem.attach(Box::new(Usart::for_device::<Stm32f101>()));
         }
         if <Stm32f101 as crate::device::svd::Device>::peripheral("TIM2").is_some() {
-            mem.attach(Box::new(Timer::tim2_for::<Stm32f101>()));
+            mem.attach(Box::new(Timer::tim2_16_for::<Stm32f101>()));
         }
         if <Stm32f101 as crate::device::svd::Device>::peripheral("EXTI").is_some() {
             mem.attach(Box::new(Exti::for_device::<Stm32f101>()));
@@ -11605,7 +11672,7 @@ pub fn stm32h743() -> BoardMemory {
             mem.attach(Box::new(Usart::for_device::<Stm32f102>()));
         }
         if <Stm32f102 as crate::device::svd::Device>::peripheral("TIM2").is_some() {
-            mem.attach(Box::new(Timer::tim2_for::<Stm32f102>()));
+            mem.attach(Box::new(Timer::tim2_16_for::<Stm32f102>()));
         }
         if <Stm32f102 as crate::device::svd::Device>::peripheral("EXTI").is_some() {
             mem.attach(Box::new(Exti::for_device::<Stm32f102>()));

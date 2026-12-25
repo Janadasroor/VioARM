@@ -80,8 +80,9 @@ const USART2_TX_CHANNEL: u8 = 7;
 const USART2_RX_CHANNEL: u8 = 6;
 const USART3_TX_CHANNEL: u8 = 2;
 const USART3_RX_CHANNEL: u8 = 3;
+const DMA2_CONTROLLER: u8 = 1;
 const UART4_TX_CHANNEL: u8 = 5;
-const UART4_RX_CHANNEL: u8 = 6;
+const UART4_RX_CHANNEL: u8 = 3;
 const UART5_TX_CHANNEL: u8 = 7;
 const UART5_RX_CHANNEL: u8 = 4;
 
@@ -204,7 +205,8 @@ impl Behavior for UsartBehavior {
             if let Some(sr) = view.try_get(self.sr_off) {
                 let mut sr = sr & !self.rxne_bit;
                 if self.sr_armed && self.icr_off.is_none() {
-                    sr &= !(self.ore_bit | self.fe_bit | self.pe_bit);
+                    // RM0008 §27.6.1: SR read + DR read clears ORE, NE(2), FE, PE, IDLE(4).
+                    sr &= !(self.ore_bit | self.fe_bit | self.pe_bit | (1 << 2) | (1 << 4));
                 }
                 view.try_set(self.sr_off, sr);
             }
@@ -256,7 +258,7 @@ impl Behavior for UsartBehavior {
                     if let Some(sr) = view.try_get(self.sr_off) {
                         view.try_set(
                             self.sr_off,
-                            sr & !(self.ore_bit | self.fe_bit | self.pe_bit),
+                            sr & !(self.ore_bit | self.fe_bit | self.pe_bit | (1 << 2) | (1 << 4)),
                         );
                     }
                     self.sr_armed = false;
@@ -290,32 +292,7 @@ impl Behavior for UsartBehavior {
             }
             return view.merged(offset, val, shift);
         }
-        // For old single-DR (rdr==tdr), also handle DR at same offset for TX
-        if self.rdr_off == self.tdr_off && offset == self.rdr_off {
-            if shift == 0 {
-                if view.try_get(self.cr1_off).unwrap_or(0) & self.te_bit != 0 {
-                    self.output.push(val);
-                }
-                if val == 0 {
-                    if let Some(sr) = view.try_get(self.sr_off) {
-                        view.try_set(self.sr_off, sr & !self.rxne_bit);
-                    }
-                    self.drop_rx_request();
-                }
-                // Like the `TDR` branch above, a write completes the F1
-                // sequence (never on new-gen tables with an `ICR`).
-                if self.sr_armed && self.icr_off.is_none() {
-                    if let Some(sr) = view.try_get(self.sr_off) {
-                        view.try_set(
-                            self.sr_off,
-                            sr & !(self.ore_bit | self.fe_bit | self.pe_bit),
-                        );
-                    }
-                    self.sr_armed = false;
-                }
-            }
-            return view.try_get(self.rdr_off).unwrap_or(0);
-        }
+
         view.merged(offset, val, shift)
     }
 
@@ -715,12 +692,12 @@ impl Usart {
     /// peripheral.
     #[must_use]
     pub fn uart4_for_device_with_dma<D: Device>(requests: Arc<Mutex<DmaRequests>>) -> Self {
-        Self::dma_for::<D>(
-            requests,
+        // RM0008 Table 79: UART4_TX = DMA2 Ch5, UART4_RX = DMA2 Ch3.
+        Self::for_device_with::<D>(
             "UART4",
             "uart4",
-            UART4_TX_CHANNEL,
-            UART4_RX_CHANNEL,
+            Some(requests),
+            Some((DMA2_CONTROLLER, UART4_TX_CHANNEL, UART4_RX_CHANNEL)),
         )
     }
 

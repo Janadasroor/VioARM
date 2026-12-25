@@ -40,6 +40,7 @@ const CCER: u32 = 0x20;
 const CNT: u32 = 0x24;
 const PSC: u32 = 0x28;
 const ARR: u32 = 0x2C;
+const RCR: u32 = 0x30;
 const CCR1: u32 = 0x34;
 const CCR2: u32 = 0x38;
 const CCR3: u32 = 0x3C;
@@ -113,6 +114,10 @@ struct TimerBehavior {
     /// Shared analog bus (WP-R4): when wired and driven with `SMCR.SMS=111`,
     /// `tick` counts bus-derived TI2 rising edges instead of the prescaler.
     analog_bus: Option<Arc<Mutex<AnalogBusState>>>,
+    /// Advanced-timer repetition down-counter (`RCR@0x30`, RM0008 §14.4.13).
+    rep_cnt: u8,
+    /// True when the timer exposes 4 separate IRQs (`BRK`, `UP`, `TRG_COM`, `CC`).
+    multi_irq: bool,
 }
 
 impl TimerBehavior {
@@ -128,6 +133,8 @@ impl TimerBehavior {
             bkin: false,
             encoder_inputs: 0,
             analog_bus: None,
+            rep_cnt: 0,
+            multi_irq: false,
         }
     }
 
@@ -139,16 +146,29 @@ impl TimerBehavior {
         let overflow = cnt >= arr;
         let next = if overflow { 0 } else { cnt + 1 };
         if overflow {
-            view.set(SR, view.get(SR) | UIF);
-            if view.get(CR1) & OPM != 0 {
-                view.set(CR1, view.get(CR1) & !CEN);
-            }
-            if view.get(DIER) & UDE != 0 {
-                if let Some((reqs, ctrl, ch)) = self.dma_update.as_ref() {
-                    let reqs = Arc::clone(reqs);
-                    reqs.lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .request(*ctrl, *ch, false);
+            let fire_update = if let Some(rcr) = view.try_get(RCR) {
+                if self.rep_cnt > 0 {
+                    self.rep_cnt -= 1;
+                    false
+                } else {
+                    self.rep_cnt = (rcr & 0xFF) as u8;
+                    true
+                }
+            } else {
+                true
+            };
+            if fire_update {
+                view.set(SR, view.get(SR) | UIF);
+                if view.get(CR1) & OPM != 0 {
+                    view.set(CR1, view.get(CR1) & !CEN);
+                }
+                if view.get(DIER) & UDE != 0 {
+                    if let Some((reqs, ctrl, ch)) = self.dma_update.as_ref() {
+                        let reqs = Arc::clone(reqs);
+                        reqs.lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .request(*ctrl, *ch, false);
+                    }
                 }
             }
         }
@@ -523,6 +543,13 @@ impl Behavior for TimerBehavior {
         val: u8,
         shift: u32,
     ) -> u32 {
+        if offset == RCR {
+            let merged = view.merged(offset, val, shift) & 0xFF;
+            if view.get(CR1) & CEN == 0 {
+                self.rep_cnt = (merged & 0xFF) as u8;
+            }
+            return merged;
+        }
         if offset == EGR {
             let bits = u32::from(val) << shift;
             if bits & UG != 0 {
@@ -531,6 +558,8 @@ impl Behavior for TimerBehavior {
                 // overflow would.
                 view.set(CNT, 0);
                 self.psc_phase = 0;
+                // RM0008 §14.3.2: UG reloads the repetition counter from RCR.
+                self.rep_cnt = (view.try_get(RCR).unwrap_or(0) & 0xFF) as u8;
                 // CR1.URS (bit 2) suppresses UIF on UG; CR1.UDIS (bit 1) disables updates.
                 let cr1 = view.get(CR1);
                 if cr1 & ((1 << 2) | (1 << 1)) == 0 {
@@ -644,12 +673,25 @@ impl Behavior for TimerBehavior {
         let sr = view.get(SR);
         let dier = view.get(DIER);
         let uie = sr & UIF != 0 && dier & UIE != 0;
-        let cc1 = sr & CC1IF != 0 && dier & CC1IE != 0;
-        let cc2 = sr & CC2IF != 0 && dier & CC2IE != 0;
-        let cc3 = sr & CC3IF != 0 && dier & CC3IE != 0;
-        let cc4 = sr & CC4IF != 0 && dier & CC4IE != 0;
+        let cc = (sr & CC1IF != 0 && dier & CC1IE != 0)
+            || (sr & CC2IF != 0 && dier & CC2IE != 0)
+            || (sr & CC3IF != 0 && dier & CC3IE != 0)
+            || (sr & CC4IF != 0 && dier & CC4IE != 0);
         let brk = sr & BIF != 0 && dier & BIE != 0;
-        u32::from(uie || brk || cc1 || cc2 || cc3 || cc4)
+        if self.multi_irq {
+            let mut mask = 0u32;
+            if brk {
+                mask |= 1 << 0; // BRK
+            }
+            if uie {
+                mask |= 1 << 1; // UP
+            }
+            if cc {
+                mask |= 1 << 3; // CC
+            }
+            return mask;
+        }
+        u32::from(uie || brk || cc)
     }
 
     fn drive_inputs(&mut self, view: &mut Registers<&mut [u32]>, value: u32) {
@@ -738,6 +780,18 @@ impl Timer {
     #[must_use]
     pub fn tim2_for<D: Device>() -> Self {
         Self::for_device::<D>("TIM2", "tim2", u32::MAX, 0)
+    }
+
+    /// A 16-bit `TIM2` (STM32F1 family, RM0008 §15.1).
+    #[must_use]
+    pub fn tim2_16_for<D: Device>() -> Self {
+        Self::for_device::<D>("TIM2", "tim2", 0xFFFF, 0)
+    }
+
+    /// A 16-bit `TIM5` (STM32F1 family, RM0008 §15.1).
+    #[must_use]
+    pub fn tim5_16_for<D: Device>() -> Self {
+        Self::for_device::<D>("TIM5", "tim5", 0xFFFF, 0)
     }
 
     /// A `TIM3` at `0x4000_0400`: 16-bit counter, IRQ 29.
@@ -1011,8 +1065,10 @@ impl Timer {
     ) -> Self {
         let def = D::peripheral(peripheral)
             .unwrap_or_else(|| panic!("generated tables contain {peripheral}"));
+        let mut beh = TimerBehavior::new(width_mask);
+        beh.multi_irq = def.irqs.len() == 4;
         Self {
-            inner: RegisterFile::new(def, TimerBehavior::new(width_mask)),
+            inner: RegisterFile::new(def, beh),
             name,
             irq_line,
         }
@@ -1138,6 +1194,24 @@ impl InterruptSource for Timer {
         // The advanced TIM1's first table line is the break interrupt; the
         // update event belongs to the line the constructor stored (1 = UP).
         self.inner.exception_for_line(self.irq_line)
+    }
+
+    fn lines(&self) -> u32 {
+        if self.inner.def().irqs.len() == 4 {
+            0b1111
+        } else {
+            1
+        }
+    }
+
+    fn exception_for_line(&self, line: u32) -> Option<u8> {
+        if self.inner.def().irqs.len() == 4 {
+            self.inner.exception_for_line(line)
+        } else if line == 0 {
+            self.exception_number()
+        } else {
+            None
+        }
     }
 
     fn pending(&self) -> u32 {
@@ -1314,7 +1388,9 @@ mod tests {
         write_word(&mut t, 0x4001_2C00 + 0x0C, UIE);
         write_word(&mut t, 0x4001_2C00, CEN);
         t.tick(2);
-        assert_eq!(t.pending(), 1);
+        // Line 1 is TIM1_UP (exception 16 + 25) in the 4-line advanced-timer mask.
+        assert_eq!(t.pending(), 1 << 1);
+        assert_eq!(t.exception_for_line(1), Some(16 + 25));
     }
 
     #[test]

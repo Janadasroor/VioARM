@@ -132,6 +132,7 @@ fn crc_step(crc: u16, byte: u8, poly: u16, dff16: bool) -> u16 {
 #[derive(Clone, Copy, Debug)]
 struct SpiTransfer {
     tx_byte: u8,
+    tx_word: u16,
     remaining: u64,
 }
 
@@ -139,8 +140,10 @@ struct SpiTransfer {
 /// byte out while sampling one from the slave.
 #[derive(Debug)]
 struct SpiBehavior {
-    /// The byte a connected slave will present on the next frame.
+    /// The byte/halfword a connected slave will present on the next frame.
     rx_byte: u8,
+    rx_word: u16,
+    rx_data_word: u16,
     /// Last received byte (the `DR` readback): `DR` doubles as the TX
     /// staging slot on writes, so the RX image lives here and is restored
     /// into `DR` on overrun, when silicon keeps the old byte visible.
@@ -178,7 +181,9 @@ impl Default for SpiBehavior {
     fn default() -> Self {
         Self {
             rx_byte: 0,
+            rx_word: 0,
             rx_data: 0,
+            rx_data_word: 0,
             transfer: None,
             mosi: Vec::new(),
             nss_asserted: false,
@@ -256,6 +261,7 @@ impl Behavior for SpiBehavior {
                             view.set(V3_SR, view.get(V3_SR) & !(V3_TXP | V3_TXC | V3_DXP));
                             self.transfer = Some(SpiTransfer {
                                 tx_byte: (word & 0xFF) as u8,
+                                tx_word: (word & 0xFFFF) as u16,
                                 remaining: cycles,
                             });
                         }
@@ -333,8 +339,14 @@ impl Behavior for SpiBehavior {
                 } else {
                     self.crc_send_pending = false;
                 }
+                let tx_word = if cr1 & DFF != 0 {
+                    (word & 0xFFFF) as u16
+                } else {
+                    u16::from(tx_byte)
+                };
                 self.transfer = Some(SpiTransfer {
                     tx_byte,
+                    tx_word,
                     remaining: Self::transfer_cycles(cr1),
                 });
             }
@@ -457,16 +469,36 @@ impl Behavior for SpiBehavior {
         }
         let overrun = view.get(SR) & RXNE != 0;
         if overrun {
-            // The old byte stays visible; the newcomer is lost.
+            // The old data stays visible; the newcomer is lost.
             view.set(SR, view.get(SR) | OVR);
-            view.set(DR, u32::from(self.rx_data));
+            view.set(
+                DR,
+                if dff16 && !self.v2 {
+                    u32::from(self.rx_data_word)
+                } else {
+                    u32::from(self.rx_data)
+                },
+            );
         } else {
             self.rx_data = self.rx_byte;
-            view.set(DR, u32::from(self.rx_byte));
+            self.rx_data_word = self.rx_word;
+            view.set(
+                DR,
+                if dff16 && !self.v2 {
+                    u32::from(self.rx_word)
+                } else {
+                    u32::from(self.rx_byte)
+                },
+            );
             view.set(SR, view.get(SR) | RXNE);
         }
         view.set(SR, (view.get(SR) & !BSY) | TXE);
-        self.mosi.push(transfer.tx_byte);
+        if dff16 && !self.v2 {
+            self.mosi.push((transfer.tx_word >> 8) as u8);
+            self.mosi.push((transfer.tx_word & 0xFF) as u8);
+        } else {
+            self.mosi.push(transfer.tx_byte);
+        }
         // DMA requests for TXE/RXNE
         let cr2 = view.get(CR2);
         if cr2 & TXDMAEN != 0 {
@@ -537,6 +569,7 @@ impl Behavior for SpiBehavior {
             // Master (or disabled): the low byte is the slave's response
             // on the next frame.
             self.rx_byte = (value & 0xFF) as u8;
+            self.rx_word = (value & 0xFFFF) as u16;
         }
     }
 
