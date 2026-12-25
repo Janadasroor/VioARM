@@ -22,6 +22,11 @@ struct PwrBehavior {
     /// STM32H7 PWR (`D3CR` present at `0x18`): `CSR1.ACTVOSRDY@13`,
     /// `D3CR.VOSRDY@13`, `CR2.BRRDY@16`, `CR3.USB33RDY@26`, `CPUCR.CSSF@9`.
     is_h7: bool,
+    /// New-gen `SR1@0x10`/`SR2@0x14`/`SCR@0x18` PWR (G0/G4/L4): `CR1@0x00`
+    /// and `CR2@0x04` do not carry F1/F4 `CWUF`/`CSR` semantics.
+    is_sr2: bool,
+    /// STM32G0 `SR2.FLASH_RDY` (bit 7): synthesized ready in `SR2`.
+    has_flash_rdy: bool,
 }
 
 impl PwrBehavior {
@@ -59,6 +64,16 @@ impl Behavior for PwrBehavior {
             }
             return word;
         }
+        if self.is_sr2 {
+            if offset == 0x18 {
+                let bits = u32::from(val) << shift;
+                if let Some(sr1) = view.try_get(0x10) {
+                    view.try_set(0x10, sr1 & !bits);
+                }
+                return 0;
+            }
+            return view.merged(offset, val, shift);
+        }
         // CWUF (CR bit 2) write-1 clears WUF (CSR bit 0) — handle generically
         // by inspecting the tables: CR at offset 0x00, CSR at 0x04 on F1.
         if offset == 0x00 {
@@ -71,13 +86,6 @@ impl Behavior for PwrBehavior {
                 }
             }
             return word;
-        }
-        if offset == 0x18 && view.try_get(0x10).is_some() && view.try_get(0x14).is_some() {
-            let bits = u32::from(val) << shift;
-            if let Some(sr1) = view.try_get(0x10) {
-                view.try_set(0x10, sr1 & !bits);
-            }
-            return 0;
         }
         view.merged(offset, val, shift)
     }
@@ -133,12 +141,18 @@ impl Behavior for PwrBehavior {
                 _ => value,
             };
         }
-        if offset == 0x14 && view.try_get(0x18).is_some() {
-            let mut out = value & !(1 << 10);
-            if self.pvd_tripped(view) {
-                out |= 1 << 11;
+        if self.is_sr2 {
+            if offset == 0x14 {
+                let mut out = value & !(1 << 10);
+                if self.has_flash_rdy {
+                    out |= 1 << 7;
+                }
+                if self.pvd_tripped(view) {
+                    out |= 1 << 11;
+                }
+                return out;
             }
-            return out;
+            return value;
         }
         if offset != 0x04 {
             return value;
@@ -187,6 +201,18 @@ impl Pwr {
         let def = D::peripheral("PWR").expect("generated tables contain PWR");
         let mut behavior = PwrBehavior::default();
         behavior.is_h7 = def.registers.iter().any(|r| r.name == "D3CR");
+        let sr2 = def
+            .registers
+            .iter()
+            .find(|r| r.name == "SR2" || r.name == "PWR_SR2");
+        behavior.is_sr2 = !behavior.is_h7 && sr2.is_some();
+        behavior.has_flash_rdy = sr2.is_some_and(|r| {
+            r.fields.iter().any(|f| f.name == "FLASH_RDY")
+                || def
+                    .registers
+                    .iter()
+                    .any(|x| x.name == "PUCRF" || x.name == "PWR_PUCRF")
+        });
         Self {
             inner: RegisterFile::new(def, behavior),
         }

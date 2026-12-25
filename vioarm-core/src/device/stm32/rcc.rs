@@ -23,6 +23,11 @@ const HSION: u32 = 1 << 0;
 /// HSIRDY bit in `CR` — F1 is bit 1, H7 is bit 2.
 const HSIRDY_F1: u32 = 1 << 1;
 const HSIRDY_H7: u32 = 1 << 2;
+/// STM32G0 `CR` bits: `HSION@8`, `HSIRDY@10`, `HSI48ON@22`, `HSI48RDY@23`.
+const HSION_G0: u32 = 1 << 8;
+const HSIRDY_G0: u32 = 1 << 10;
+const HSI48ON_G0: u32 = 1 << 22;
+const HSI48RDY_G0: u32 = 1 << 23;
 /// HSEON/HSERDY bits (H7 `CR` 16/17).
 const HSEON: u32 = 1 << 16;
 const HSERDY: u32 = 1 << 17;
@@ -76,6 +81,8 @@ const CSR_F1_OFFSET: u32 = 0x24;
 /// F4 `RCC_BDCR` and `RCC_CSR` offsets (RM0090 §7.3.19–20).
 const BDCR_F4_OFFSET: u32 = 0x70;
 const CSR_F4_OFFSET: u32 = 0x74;
+const BDCR_G0_OFFSET: u32 = 0x5C;
+const CSR_G0_OFFSET: u32 = 0x60;
 const BDCR_G4_OFFSET: u32 = 0x90;
 const CSR_G4_OFFSET: u32 = 0x94;
 const CRRCR_G4_OFFSET: u32 = 0x98;
@@ -424,6 +431,8 @@ struct RccBehavior {
     pll3_startup: u32,
     /// Cached H7 `PLLCFGR@0x2C` (`DIVP1EN..DIVR3EN`, bits 16..=24; reset `0x01FF_0000`).
     pllcfgr_h7: u32,
+    /// Cached G0 `CR.HSIDIV[13:11]` exponent (`HSISYS = HSI16 >> hsidiv_g0`).
+    hsidiv_g0: u32,
 }
 
 impl Default for RccBehavior {
@@ -446,6 +455,7 @@ impl Default for RccBehavior {
             pll2_startup: 0,
             pll3_startup: 0,
             pllcfgr_h7: PLLCFGR_H7_RESET,
+            hsidiv_g0: 0,
             pll_g0: (1, 1, 16, 1),
         }
     }
@@ -544,7 +554,7 @@ impl RccBehavior {
                     let vco = src / m.max(1) * n.max(1);
                     vco / r.max(1)
                 }
-                _ => HSI_F4_HZ,
+                _ => HSI_F4_HZ >> self.hsidiv_g0.min(7),
             },
         };
         self.push(|clock| {
@@ -816,6 +826,7 @@ impl Behavior for RccBehavior {
         self.pll2_startup = 0;
         self.pll3_startup = 0;
         self.pllcfgr_h7 = PLLCFGR_H7_RESET;
+        self.hsidiv_g0 = 0;
     }
     fn on_read(&mut self, _view: &mut Registers<&mut [u32]>, offset: u32, value: u32) -> u32 {
         if offset == CR_OFFSET {
@@ -842,6 +853,14 @@ impl Behavior for RccBehavior {
                 0
             };
             let csi = if value & CSION != 0 { CSIRDY } else { 0 };
+            if self.family == RccFamily::G0 {
+                let hsi48 = if value & HSI48ON_G0 != 0 {
+                    HSI48RDY_G0
+                } else {
+                    0
+                };
+                return value | HSION_G0 | HSIRDY_G0 | hse | pll | hsi48;
+            }
             let h7_extra = if self.family == RccFamily::H7 {
                 let hsi48 = if value & (1 << 12) != 0 { 1 << 13 } else { 0 };
                 // D1CKRDY (bit 14) and D2CKRDY (bit 15) are ready on active domains.
@@ -852,6 +871,7 @@ impl Behavior for RccBehavior {
             value | HSION | self.hsi_rdy | hse | pll | pll2 | pll3 | csi | h7_extra
         } else if (offset == CSR_F1_OFFSET && self.family == RccFamily::F1)
             || (offset == CSR_F4_OFFSET && self.family == RccFamily::F4)
+            || (offset == CSR_G0_OFFSET && self.family == RccFamily::G0)
             || (offset == CSR_G4_OFFSET && self.family == RccFamily::G4)
             || (offset == 0x74 && self.family == RccFamily::H7)
         {
@@ -862,6 +882,7 @@ impl Behavior for RccBehavior {
                 value & !LSIRDY
             }
         } else if (offset == BDCR_F4_OFFSET && self.family == RccFamily::F4)
+            || (offset == BDCR_G0_OFFSET && self.family == RccFamily::G0)
             || (offset == BDCR_G4_OFFSET && self.family == RccFamily::G4)
             || (offset == CRRCR_G4_OFFSET && self.family == RccFamily::G4)
             || (offset == 0x70 && self.family == RccFamily::H7)
@@ -916,6 +937,15 @@ impl Behavior for RccBehavior {
                     return word & !(CSR_RESET_FLAGS | CSR_RMVF);
                 }
             }
+            (RccFamily::G0, CSR_G0_OFFSET) => {
+                let old = view.get(CSR_G0_OFFSET);
+                if old & LSION == 0 && word & LSION != 0 {
+                    self.lsi_startup = LSI_STARTUP_TICKS;
+                }
+                if word & CSR_G4_RMVF != 0 {
+                    return word & !(CSR_RESET_FLAGS | CSR_G4_RMVF);
+                }
+            }
             (RccFamily::G4, CSR_G4_OFFSET) => {
                 let old = view.get(CSR_G4_OFFSET);
                 if old & LSION == 0 && word & LSION != 0 {
@@ -942,7 +972,7 @@ impl Behavior for RccBehavior {
                     (word & 0xFF) | (((word >> 8) & 0x7) << 10) | (((word >> 11) & 0x7) << 13);
                 self.note_cfgr_f4(f4_equiv);
             }
-            (RccFamily::G4, PLLSYSCFGR_G0_OFFSET) => {
+            (RccFamily::G4, PLLSYSCFGR_OFFSET) => {
                 let pllm = ((word >> 4) & 0xF) + 1;
                 let plln = (word >> 8) & 0x7F;
                 let pllr = (((word >> 25) & 0x3) + 1) * 2;
@@ -964,6 +994,10 @@ impl Behavior for RccBehavior {
                 }
                 if old & PLL3ON == 0 && word & PLL3ON != 0 {
                     self.pll3_startup = PLL_STARTUP_TICKS;
+                }
+                if self.family == RccFamily::G0 {
+                    self.hsidiv_g0 = (word >> 11) & 0x7;
+                    self.push_sysclk();
                 }
                 self.push_pll23(word);
             }
@@ -1035,6 +1069,8 @@ impl Rcc {
         let has = |name: &str| def.registers.iter().any(|r| r.name == name);
         let family = if h7 {
             RccFamily::H7
+        } else if has("IOPENR") {
+            RccFamily::G0
         } else if has("CRRCR") || has("CCIPR2") {
             RccFamily::G4
         } else if has("PLLSYSCFGR") {

@@ -1132,11 +1132,21 @@ fn g0_full_board<L: crate::device::svd::Device>(
     mem.set_clock(clock.clone());
     let live_b = |name: &str| !skip.contains(&name) && B::peripheral(name).is_some();
     let live_l = |name: &str| !skip.contains(&name) && L::peripheral(name).is_some();
-    // No FLASH controller behavior: the F1 behavior's fixed SR/CR offsets do
-    // not match the G0 layout, so the window stays a latch (the write gate
-    // above still guards the region) until a G0 flash model lands.
-    mem.attach(Box::new(Rcc::for_device::<B>().with_clock(clock.clone())));
-    if live_b("PWR") {
+    // Mount G0 FLASH (`KEYR@0x08`, `SR@0x10`, `CR@0x14`), RCC, PWR, and EXTI
+    // from `<L>` when present (falling back to `<B>` on truncated g050/g061 tables).
+    if live_l("FLASH") {
+        mem.attach(Box::new(FlashL4::for_g0::<L>(gate.clone())));
+    } else if live_b("FLASH") {
+        mem.attach(Box::new(FlashL4::for_g0::<B>(gate.clone())));
+    }
+    if live_l("RCC") {
+        mem.attach(Box::new(Rcc::for_device::<L>().with_clock(clock.clone())));
+    } else {
+        mem.attach(Box::new(Rcc::for_device::<B>().with_clock(clock.clone())));
+    }
+    if live_l("PWR") {
+        mem.attach(Box::new(Pwr::new_for::<L>()));
+    } else if live_b("PWR") {
         mem.attach(Box::new(Pwr::new_for::<B>()));
     }
     if live_b("CRC") {
@@ -1189,9 +1199,11 @@ fn g0_full_board<L: crate::device::svd::Device>(
             }
         }
     }
-    // No EXTI/SYSCFG/I2C behaviors: their fixed F0/F1 offsets do not match
-    // the G0 layouts (EXTICR1 at 0x60, new-gen I2C), so those windows stay
-    // latches until G0-native models land.
+    if live_l("EXTI") {
+        mem.attach(Box::new(Exti::for_device::<L>()));
+    } else if live_b("EXTI") {
+        mem.attach(Box::new(Exti::for_device::<B>()));
+    }
     if live_b("ADC") {
         mem.attach(Box::new(Adc::new_for::<B>()));
     }

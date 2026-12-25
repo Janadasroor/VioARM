@@ -37,6 +37,14 @@ const H7_CPUPR1: u32 = 0x88;
 const H7_CPUPR2: u32 = 0x98;
 const H7_CPUPR3: u32 = 0xA8;
 
+/// Register offsets within the STM32G0 EXTI controller (RM0444 §13).
+const G0_RTSR1: u32 = 0x00;
+const G0_FTSR1: u32 = 0x04;
+const G0_SWIER1: u32 = 0x08;
+const G0_RPR1: u32 = 0x0C;
+const G0_FPR1: u32 = 0x10;
+const G0_IMR1: u32 = 0x80;
+
 /// The edge-detection logic the SVD cannot express.
 #[derive(Clone, Debug, Default)]
 struct ExtiBehavior {
@@ -53,6 +61,8 @@ struct ExtiBehavior {
     analog_valid: bool,
     /// STM32H7 3-bank EXTI (`CPUIMR1` present at `0x80`).
     is_h7: bool,
+    /// STM32G0 EXTI (`RPR1@0x0C` & `FPR1@0x10` separate rising/falling pending).
+    is_g0: bool,
 }
 
 impl ExtiBehavior {
@@ -67,6 +77,15 @@ impl ExtiBehavior {
                     | (rising & view.get(H7_RTSR1))
                     | (falling & view.get(H7_FTSR1));
                 view.set(H7_CPUPR1, pr);
+            } else if self.is_g0 {
+                let r = rising & view.get(G0_RTSR1);
+                let f = falling & view.get(G0_FTSR1);
+                if r != 0 {
+                    view.set(G0_RPR1, view.get(G0_RPR1) | r);
+                }
+                if f != 0 {
+                    view.set(G0_FPR1, view.get(G0_FPR1) | f);
+                }
             } else {
                 let pr = view.get(PR) | (rising & view.get(RTSR)) | (falling & view.get(FTSR));
                 view.set(PR, pr);
@@ -104,6 +123,30 @@ impl Behavior for ExtiBehavior {
                 _ => return view.merged(offset, val, shift),
             }
         }
+        if self.is_g0 {
+            let bits = u32::from(val) << shift;
+            match offset {
+                G0_SWIER1 => {
+                    let rtsr = view.get(G0_RTSR1);
+                    let ftsr = view.get(G0_FTSR1);
+                    let r = bits & rtsr;
+                    let f = bits & ftsr;
+                    if r != 0 {
+                        view.set(G0_RPR1, view.get(G0_RPR1) | r);
+                    }
+                    if f != 0 {
+                        view.set(G0_FPR1, view.get(G0_FPR1) | f);
+                    }
+                    let neither = bits & !(rtsr | ftsr);
+                    if neither != 0 {
+                        view.set(G0_RPR1, view.get(G0_RPR1) | neither);
+                    }
+                    return 0;
+                }
+                G0_RPR1 | G0_FPR1 => return view.get(offset) & !bits,
+                _ => return view.merged(offset, val, shift),
+            }
+        }
         match offset {
             // SWIER: writing 1 to a line sets that line pending.
             SWIER => view.set(PR, view.get(PR) | (u32::from(val) << shift)),
@@ -118,6 +161,8 @@ impl Behavior for ExtiBehavior {
         // Only EXTI line 0 is wired; it asserts while masked and pending.
         if self.is_h7 {
             u32::from(view.get(H7_CPUPR1) & view.get(H7_CPUIMR1) & 1 != 0)
+        } else if self.is_g0 {
+            u32::from((view.get(G0_RPR1) | view.get(G0_FPR1)) & view.get(G0_IMR1) & 0x3 != 0)
         } else {
             u32::from(view.get(PR) & view.get(IMR) & 1 != 0)
         }
@@ -193,6 +238,10 @@ impl Exti {
         let def = D::peripheral("EXTI").expect("generated tables contain EXTI");
         let mut behavior = ExtiBehavior::default();
         behavior.is_h7 = def.registers.iter().any(|r| r.name == "CPUIMR1");
+        behavior.is_g0 = def
+            .registers
+            .iter()
+            .any(|r| r.name == "RPR1" || r.name == "EXTI_RPR1");
         Self {
             inner: RegisterFile::new(def, behavior),
         }

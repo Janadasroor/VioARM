@@ -1067,6 +1067,12 @@ const L4_WRPERR: u32 = 1 << 4;
 
 /// The L4 flash controller's register side effects (single `SR`/`CR` pair
 /// over two 256-page banks; pages are `gate.page_size`).
+const G0_OPTKEYR: u32 = 0x0C;
+const G0_OPTSTRT: u32 = 1 << 17;
+const G0_OPTLOCK: u32 = 1 << 30;
+const G0_OPTKEY1: u32 = 0x0819_2A3B;
+const G0_OPTKEY2: u32 = 0x4C5D_6E7F;
+
 #[derive(Debug)]
 struct FlashL4Behavior {
     gate: Arc<Mutex<FlashGate>>,
@@ -1074,6 +1080,12 @@ struct FlashL4Behavior {
     key_word: u32,
     /// Which key of the unlock sequence has been seen (`0`, `1`, or `2`).
     key_step: u8,
+    /// Option-byte unlock word/step/state (G0 `OPTKEYR@0x0C`, `OPTLOCK@30`).
+    opt_key_word: u32,
+    opt_key_step: u8,
+    opt_unlocked: bool,
+    /// STM32G0 layout (`BKER@13`, `PNB` 10-bit mask, single-bank mass erase).
+    is_g0: bool,
 }
 
 impl FlashL4Behavior {
@@ -1082,6 +1094,22 @@ impl FlashL4Behavior {
             gate,
             key_word: 0,
             key_step: 0,
+            opt_key_word: 0,
+            opt_key_step: 0,
+            opt_unlocked: false,
+            is_g0: false,
+        }
+    }
+
+    const fn new_g0(gate: Arc<Mutex<FlashGate>>) -> Self {
+        Self {
+            gate,
+            key_word: 0,
+            key_step: 0,
+            opt_key_word: 0,
+            opt_key_step: 0,
+            opt_unlocked: false,
+            is_g0: true,
         }
     }
 
@@ -1120,6 +1148,21 @@ impl Behavior for FlashL4Behavior {
                 }
                 view.merged(L4_KEYR, val, shift)
             }
+            G0_OPTKEYR if self.is_g0 => {
+                self.opt_key_word =
+                    (self.opt_key_word & !(0xFF << shift)) | (u32::from(val) << shift);
+                if shift == 24 {
+                    match (self.opt_key_step, self.opt_key_word) {
+                        (0, G0_OPTKEY1) => self.opt_key_step = 1,
+                        (1, G0_OPTKEY2) => {
+                            self.opt_unlocked = true;
+                            self.opt_key_step = 0;
+                        }
+                        _ => self.opt_key_step = 0,
+                    }
+                }
+                view.merged(G0_OPTKEYR, val, shift)
+            }
             L4_SR => {
                 // Write-1-to-clear on the synthesized status flags.
                 let mut gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
@@ -1154,27 +1197,37 @@ impl Behavior for FlashL4Behavior {
                     gate.unlocked = false;
                 }
                 gate.program = word & L4_PG != 0;
+                if self.is_g0 && (u32::from(val) << shift) & G0_OPTLOCK != 0 {
+                    self.opt_unlocked = false;
+                }
                 if word & L4_START != 0 {
-                    // 256 pages per bank; `BKER` picks bank 2 (`L476` 1 MiB).
-                    let bank = u8::from(word & (1 << 11) != 0);
-                    let bank_base = gate.region.base + u32::from(bank) * gate.region.len / 2;
+                    // `BKER` is bit 13 on G0 vs bit 11 on L4.
+                    let bker_bit = if self.is_g0 { 1 << 13 } else { 1 << 11 };
+                    let pnb_mask = if self.is_g0 { 0x3FF } else { 0xFF };
+                    let bank = u8::from(word & bker_bit != 0);
+                    let bank_len = if self.is_g0 && !gate.dual_bank {
+                        gate.region.len
+                    } else {
+                        gate.region.len / 2
+                    };
+                    let bank_base = gate.region.base + u32::from(bank) * bank_len;
                     if word & (L4_MER1 | L4_MER2) != 0 {
                         gate.eop = true;
                         gate.eop_bank = bank;
-                        gate.erase = Some(FlashErase::Range(bank_base, gate.region.len / 2));
+                        gate.erase = Some(FlashErase::Range(bank_base, bank_len));
                     } else if word & L4_PER != 0 {
-                        let pnb = (word >> 3) & 0xFF;
+                        let pnb = (word >> 3) & pnb_mask;
                         gate.eop = true;
                         gate.eop_bank = bank;
                         gate.erase = Some(FlashErase::Page(bank_base + pnb * gate.page_size));
                     }
                     // `START` self-clears on silicon.
-                    let stored = word & !L4_START;
+                    let stored = word & !(L4_START | G0_OPTSTRT);
                     drop(gate);
                     stored
                 } else {
                     drop(gate);
-                    word
+                    word & !G0_OPTSTRT
                 }
             }
             _ => view.merged(offset, val, shift),
@@ -1191,7 +1244,13 @@ impl Behavior for FlashL4Behavior {
             }
             L4_CR => {
                 // `LOCK` reflects the gate and `START` never reads back set.
-                (value & !(L4_START | L4_LOCK)) | if gate.unlocked { 0 } else { L4_LOCK }
+                let mut cr =
+                    (value & !(L4_START | L4_LOCK)) | if gate.unlocked { 0 } else { L4_LOCK };
+                if self.is_g0 {
+                    cr = (cr & !(G0_OPTSTRT | G0_OPTLOCK))
+                        | if self.opt_unlocked { 0 } else { G0_OPTLOCK };
+                }
+                cr
             }
             _ => value,
         };
@@ -1212,6 +1271,9 @@ impl Behavior for FlashL4Behavior {
         self.gate.lock().unwrap_or_else(|e| e.into_inner()).reset();
         self.key_word = 0;
         self.key_step = 0;
+        self.opt_key_word = 0;
+        self.opt_key_step = 0;
+        self.opt_unlocked = false;
     }
 }
 
@@ -1232,6 +1294,16 @@ impl FlashL4 {
         let def = D::peripheral("FLASH").expect("generated tables contain FLASH");
         Self {
             inner: RegisterFile::new(def, FlashL4Behavior::new(gate)),
+        }
+    }
+
+    /// A new STM32G0 `FLASH` controller (`KEYR@0x08`, `OPTKEYR@0x0C`,
+    /// `SR@0x10`, `CR@0x14` with `BKER@13` and `OPTLOCK@30`).
+    #[must_use]
+    pub fn for_g0<D: Device>(gate: Arc<Mutex<FlashGate>>) -> Self {
+        let def = D::peripheral("FLASH").expect("generated tables contain FLASH");
+        Self {
+            inner: RegisterFile::new(def, FlashL4Behavior::new_g0(gate)),
         }
     }
 }
