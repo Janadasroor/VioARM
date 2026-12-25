@@ -670,11 +670,8 @@ impl Behavior for I2cBehavior {
     }
 
     fn lines(&self) -> u32 {
-        if self.new_gen {
-            2
-        } else {
-            3
-        }
+        // Both legacy and new-gen I2C expose 2 NVIC lines: bit 0 = EV, bit 1 = ER.
+        0b11
     }
 
     fn reset(&mut self) {

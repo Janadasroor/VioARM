@@ -10333,22 +10333,37 @@ pub fn stm32l476() -> BoardMemory {
             mem.attach(Box::new(GpioF4::at_in::<Stm32l476>(base, name)));
         }
     }
-    for ctor in [
-        Usart::for_device::<Stm32l476> as fn() -> Usart,
-        Usart::usart2_for::<Stm32l476>,
-        Usart::usart3_for::<Stm32l476>,
-    ] {
-        let base = ctor().ranges()[0].base;
-        if <Stm32l476 as crate::device::svd::Device>::by_base(base).is_some() {
-            mem.attach(Box::new(ctor()));
-        }
-    }
-    for ctor in [Timer::tim2_for::<Stm32l476>, Timer::tim6_for::<Stm32l476>] {
-        let base = ctor().ranges()[0].base;
-        if <Stm32l476 as crate::device::svd::Device>::by_base(base).is_some() {
-            mem.attach(Box::new(ctor()));
-        }
-    }
+    // RM0351 §11.3.2 & Tables 41–42: shared DMA1/DMA2 CSELR request fabric.
+    let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
+    // USART1..3 wired via L4 CSELR IDs (RM0351 Table 41).
+    mem.attach(Box::new(Usart::for_device::<Stm32l476>().with_dma_routed(
+        dma_requests.clone(),
+        DmaRequests::DMAMUX_BUS,
+        DmaRequests::l4_cselr_id(0, 4, 2),
+        DmaRequests::l4_cselr_id(0, 5, 2),
+    )));
+    mem.attach(Box::new(Usart::usart2_for::<Stm32l476>().with_dma_routed(
+        dma_requests.clone(),
+        DmaRequests::DMAMUX_BUS,
+        DmaRequests::l4_cselr_id(0, 7, 2),
+        DmaRequests::l4_cselr_id(0, 6, 2),
+    )));
+    mem.attach(Box::new(Usart::usart3_for::<Stm32l476>().with_dma_routed(
+        dma_requests.clone(),
+        DmaRequests::DMAMUX_BUS,
+        DmaRequests::l4_cselr_id(0, 2, 2),
+        DmaRequests::l4_cselr_id(0, 3, 2),
+    )));
+    mem.attach(Box::new(Timer::tim2_for::<Stm32l476>().with_dma_update(
+        dma_requests.clone(),
+        DmaRequests::DMAMUX_BUS,
+        DmaRequests::l4_cselr_id(0, 2, 4),
+    )));
+    mem.attach(Box::new(Timer::tim6_for::<Stm32l476>().with_dma_update(
+        dma_requests.clone(),
+        DmaRequests::DMAMUX_BUS,
+        DmaRequests::l4_cselr_id(0, 3, 6),
+    )));
     for name in [
         "TIM1", "TIM3", "TIM4", "TIM5", "TIM7", "TIM8", "TIM15", "TIM16", "TIM17",
     ] {
@@ -10390,30 +10405,63 @@ pub fn stm32l476() -> BoardMemory {
             mem.attach(Box::new(GpioF4::at_in::<Stm32l476>(base, name)));
         }
     }
-    // Remaining serial ports (CPU paths; DMA unwired on this board).
-    for ctor in [
-        Usart::uart4_for::<Stm32l476> as fn() -> Usart,
-        Usart::uart5_for::<Stm32l476>,
-        Usart::lpuart1_for::<Stm32l476>,
-    ] {
-        let base = ctor().ranges()[0].base;
-        if <Stm32l476 as crate::device::svd::Device>::by_base(base).is_some() {
-            mem.attach(Box::new(ctor()));
-        }
-    }
-    for ctor in [
-        Spi::spi1_for::<Stm32l476> as fn() -> Spi,
-        Spi::spi2_for::<Stm32l476>,
-        Spi::spi3_for::<Stm32l476>,
-    ] {
-        let base = ctor().ranges()[0].base;
-        if <Stm32l476 as crate::device::svd::Device>::by_base(base).is_some() {
-            mem.attach(Box::new(ctor()));
-        }
-    }
-    // DMA1/2 (F1-style channels) on the shared request fabric.
+    // Remaining serial ports wired via L4 DMA2 CSELR IDs (RM0351 Table 42).
+    mem.attach(Box::new(Usart::uart4_for::<Stm32l476>().with_dma_routed(
+        dma_requests.clone(),
+        DmaRequests::DMAMUX_BUS,
+        DmaRequests::l4_cselr_id(1, 3, 2),
+        DmaRequests::l4_cselr_id(1, 5, 2),
+    )));
+    mem.attach(Box::new(Usart::uart5_for::<Stm32l476>().with_dma_routed(
+        dma_requests.clone(),
+        DmaRequests::DMAMUX_BUS,
+        DmaRequests::l4_cselr_id(1, 1, 2),
+        DmaRequests::l4_cselr_id(1, 2, 2),
+    )));
+    mem.attach(Box::new(Usart::lpuart1_for::<Stm32l476>().with_dma_routed(
+        dma_requests.clone(),
+        DmaRequests::DMAMUX_BUS,
+        DmaRequests::l4_cselr_id(1, 6, 4),
+        DmaRequests::l4_cselr_id(1, 7, 4),
+    )));
+    mem.attach(Box::new(Spi::spi1_for::<Stm32l476>().with_dma(
+        Some((
+            dma_requests.clone(),
+            DmaRequests::DMAMUX_BUS,
+            DmaRequests::l4_cselr_id(0, 3, 1),
+        )),
+        Some((
+            dma_requests.clone(),
+            DmaRequests::DMAMUX_BUS,
+            DmaRequests::l4_cselr_id(0, 2, 1),
+        )),
+    )));
+    mem.attach(Box::new(Spi::spi2_for::<Stm32l476>().with_dma(
+        Some((
+            dma_requests.clone(),
+            DmaRequests::DMAMUX_BUS,
+            DmaRequests::l4_cselr_id(0, 5, 1),
+        )),
+        Some((
+            dma_requests.clone(),
+            DmaRequests::DMAMUX_BUS,
+            DmaRequests::l4_cselr_id(0, 4, 1),
+        )),
+    )));
+    mem.attach(Box::new(Spi::spi3_for::<Stm32l476>().with_dma(
+        Some((
+            dma_requests.clone(),
+            DmaRequests::DMAMUX_BUS,
+            DmaRequests::l4_cselr_id(1, 2, 3),
+        )),
+        Some((
+            dma_requests.clone(),
+            DmaRequests::DMAMUX_BUS,
+            DmaRequests::l4_cselr_id(1, 1, 3),
+        )),
+    )));
+    // DMA1/2 with CSELR@0xA8 on the shared request fabric.
     {
-        let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
         let dma = Arc::new(Mutex::new(Vec::new()));
         mem.set_dma_mailbox(dma.clone());
         if <Stm32l476 as crate::device::svd::Device>::peripheral("DMA1").is_some() {
@@ -10427,7 +10475,7 @@ pub fn stm32l476() -> BoardMemory {
             mem.attach(Box::new(DmaF1::dma_for::<Stm32l476>(
                 "DMA2",
                 dma,
-                dma_requests,
+                dma_requests.clone(),
             )));
         }
     }
@@ -10447,15 +10495,36 @@ pub fn stm32l476() -> BoardMemory {
         mem.attach(Box::new(AdcCommon::adc_common_for::<Stm32l476>(
             adc_common.clone(),
         )));
-        for (ctor, peripheral) in [
-            (Adc::adc1_for::<Stm32l476> as fn() -> Adc, "ADC1"),
-            (Adc::adc2_for::<Stm32l476>, "ADC2"),
-            (Adc::adc3_for::<Stm32l476>, "ADC3"),
-        ] {
-            if <Stm32l476 as crate::device::svd::Device>::peripheral(peripheral).is_some() {
-                mem.attach(Box::new(ctor().with_common(adc_common.clone())));
-            }
-        }
+        // RM0351 Table 46: ADC1 & ADC2 share IRQ 18 (ADC1_2); Table 41: DMA1 Ch1/2/3 sel 0.
+        mem.attach(Box::new(
+            Adc::adc1_for::<Stm32l476>()
+                .with_common(adc_common.clone())
+                .with_irq(18)
+                .with_dma(
+                    dma_requests.clone(),
+                    DmaRequests::DMAMUX_BUS,
+                    DmaRequests::l4_cselr_id(0, 1, 0),
+                ),
+        ));
+        mem.attach(Box::new(
+            Adc::adc2_for::<Stm32l476>()
+                .with_common(adc_common.clone())
+                .with_irq(18)
+                .with_dma(
+                    dma_requests.clone(),
+                    DmaRequests::DMAMUX_BUS,
+                    DmaRequests::l4_cselr_id(0, 2, 0),
+                ),
+        ));
+        mem.attach(Box::new(
+            Adc::adc3_for::<Stm32l476>()
+                .with_common(adc_common.clone())
+                .with_dma(
+                    dma_requests,
+                    DmaRequests::DMAMUX_BUS,
+                    DmaRequests::l4_cselr_id(0, 3, 0),
+                ),
+        ));
     }
     if <Stm32l476 as crate::device::svd::Device>::peripheral("DAC").is_some() {
         mem.attach(Box::new(

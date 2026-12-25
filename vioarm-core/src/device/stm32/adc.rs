@@ -111,6 +111,7 @@ struct AdcConfig {
     is_v3: bool,
     /// STM32H7 16-bit native ADC (`PCSEL` present, `ISR.LDORDY@12`).
     is_16bit: bool,
+    has_deeppwd: bool,
     /// STM32G0 `ISR.CCRDY@13` (channel config ready) + `ISR.EOCAL@11`.
     has_ccrdy: bool,
     cr_off: u32,
@@ -142,6 +143,8 @@ struct AdcBehavior {
     config: AdcConfig,
     dma: Option<(Arc<Mutex<DmaRequests>>, u8, u8)>,
     common: Option<Arc<Mutex<AdcCommonState>>>,
+    /// RM0351 §18.6.3: L4/G4/H7 ADC_CR.DEEPPWD@29 resets to 1.
+    deeppwd: bool,
     adc_index: u8,
     /// Shared analog bus (WP-R4): when wired and driven, every channel
     /// samples it at conversion-complete instead of the `drive_inputs`
@@ -179,6 +182,7 @@ impl AdcBehavior {
             config,
             dma: None,
             common: None,
+            deeppwd: config.has_deeppwd,
             adc_index: 1,
             analog_bus: None,
         }
@@ -231,18 +235,28 @@ impl AdcBehavior {
 
     /// The length of the injected sequence (`JSQR.JL`, 0 → 1 conversion).
     fn injected_len(&self, view: &Registers<&mut [u32]>) -> u32 {
-        ((view.get(JSQR) >> 20) & 0x3) + 1
+        if self.config.is_v3 {
+            (view.try_get(0x4C).unwrap_or(0) & 0x3) + 1
+        } else {
+            ((view.get(JSQR) >> 20) & 0x3) + 1
+        }
     }
 
-    /// The channel at `index` in the injected sequence (`JSQR` JSQ1..JSQ4
-    /// starting at bit 15 downward).
+    /// The channel at `index` in the injected sequence.
     fn injected_channel_at(&self, view: &Registers<&mut [u32]>, index: u32) -> u8 {
-        // RM0090 §13.13.12 / RM0008 §11.12.12: JSQR is right-aligned ending at JSQ4.
-        let jsqr = view.get(JSQR);
-        let jl = (jsqr >> 20) & 0x3;
-        let start = 3 - jl;
-        let shift = (start + index) * 5;
-        ((jsqr >> shift) & 0x1F) as u8
+        if self.config.is_v3 {
+            // RM0351 §18.6.15: JSQ1@8..12, JSQ2@14..18, JSQ3@20..24, JSQ4@26..30.
+            let jsqr = view.try_get(0x4C).unwrap_or(0);
+            let shift = 8 + index * 6;
+            ((jsqr >> shift) & 0x1F) as u8
+        } else {
+            // RM0090 §13.13.12 / RM0008 §11.12.12: JSQR is right-aligned ending at JSQ4.
+            let jsqr = view.get(JSQR);
+            let jl = (jsqr >> 20) & 0x3;
+            let start = 3 - jl;
+            let shift = (start + index) * 5;
+            ((jsqr >> shift) & 0x1F) as u8
+        }
     }
 
     /// Begin a conversion of the first channel in the sequence.
@@ -367,6 +381,20 @@ impl AdcBehavior {
     /// clear) outside `[LTR, HTR]` latches `SR.AWD`.
     fn run_watchdog(&self, view: &mut Registers<&mut [u32]>, channel: u8, value: u32) {
         if self.config.is_v3 {
+            // RM0351 §18.6.4/§18.6.9: CFGR.AWD1EN@23, AWD1SGL@22, AWD1CH[30:26], TR1@0x20.
+            let cfgr = view.try_get(0x0C).unwrap_or(0);
+            if cfgr & (1 << 23) == 0 {
+                return;
+            }
+            if cfgr & (1 << 22) != 0 && ((cfgr >> 26) & 0x1F) as u8 != channel {
+                return;
+            }
+            let tr1 = view.try_get(0x20).unwrap_or(0x0FFF_0000);
+            let lt = tr1 & 0x0FFF;
+            let ht = (tr1 >> 16) & 0x0FFF;
+            if value > ht || value < lt {
+                view.set(self.config.sr_off, view.get(self.config.sr_off) | (1 << 7));
+            }
             return;
         }
         let cr1 = view.get(CR1);
@@ -431,6 +459,13 @@ impl Behavior for AdcBehavior {
                 stored &= !((1 << 2) | (1 << 3));
             }
             if is_v3 || self.config.has_chselr {
+                if self.config.has_deeppwd && shift == 24 {
+                    self.deeppwd = (val & (1 << 5)) != 0;
+                    if self.deeppwd {
+                        // RM0351 §18.6.3: DEEPPWD=1 keeps ADVREGEN/ADEN/ADCAL off.
+                        stored &= !((1 << 28) | (1 << 31) | 1);
+                    }
+                }
                 if before & (1 << 31) == 0 && word & (1 << 31) != 0 && self.config.has_ccrdy {
                     // RM0444 §15.3.3: ADCAL completes and sets ISR.EOCAL@11.
                     view.set(self.config.sr_off, view.get(self.config.sr_off) | (1 << 11));
@@ -439,6 +474,16 @@ impl Behavior for AdcBehavior {
                 if self.config.is_16bit && (stored & (1 << 28) != 0) && (stored & (1 << 29) == 0) {
                     // H7 ADVREGEN=1 && DEEPPWD=0 -> ISR.LDORDY (bit 12) ready.
                     view.set(self.config.sr_off, view.get(self.config.sr_off) | (1 << 12));
+                }
+                if word & (1 << 4) != 0 {
+                    // ADSTP@4: abort ongoing regular conversion and self-clear.
+                    self.converting = None;
+                    stored &= !((1 << 4) | (1 << 2));
+                }
+                if word & (1 << 5) != 0 {
+                    // JADSTP@5: abort ongoing injected conversion and self-clear.
+                    self.jconverting = None;
+                    stored &= !((1 << 5) | (1 << 3));
                 }
                 if word & (1 << 1) != 0 {
                     stored &= !0x3;
@@ -503,6 +548,13 @@ impl Behavior for AdcBehavior {
     }
 
     fn on_read(&mut self, view: &mut Registers<&mut [u32]>, offset: u32, value: u32) -> u32 {
+        if self.config.has_deeppwd && offset == self.config.cr_off {
+            return if self.deeppwd {
+                value | (1 << 29)
+            } else {
+                value & !(1 << 29)
+            };
+        }
         if self.config.is_16bit && offset == self.config.sr_off {
             let cr = view.get(self.config.cr_off);
             if (cr & (1 << 28) != 0) && (cr & (1 << 29) == 0) {
@@ -564,10 +616,16 @@ impl Behavior for AdcBehavior {
             } else {
                 value
             };
-            view.set(JDR1 + self.jindex * 4, aligned);
+            let jdr_base = if self.config.is_v3 { 0x80 } else { JDR1 };
+            let jeoc_flags = if self.config.is_v3 {
+                (1 << 5) | (1 << 6) // JEOC@5 | JEOS@6
+            } else {
+                JEOC | JSTRT
+            };
+            view.set(jdr_base + self.jindex * 4, aligned);
             view.set(
                 self.config.sr_off,
-                view.get(self.config.sr_off) | JEOC | JSTRT,
+                view.get(self.config.sr_off) | jeoc_flags,
             );
             let len = self.injected_len(view);
             let next = self.jindex + 1;
@@ -677,6 +735,7 @@ impl Behavior for AdcBehavior {
 
     fn reset(&mut self) {
         self.converting = None;
+        self.deeppwd = self.config.has_deeppwd;
         self.sq_index = 0;
         self.jconverting = None;
         self.jindex = 0;
@@ -718,6 +777,7 @@ impl Behavior for AdcBehavior {
 pub struct Adc {
     inner: RegisterFile<AdcBehavior>,
     name: &'static str,
+    irq_override: Option<u8>,
 }
 
 impl Adc {
@@ -815,6 +875,7 @@ impl Adc {
         Self {
             inner: RegisterFile::new(def, beh),
             name,
+            irq_override: None,
         }
     }
 
@@ -822,6 +883,14 @@ impl Adc {
     #[must_use]
     pub fn with_common(mut self, common: Arc<Mutex<AdcCommonState>>) -> Self {
         self.inner.behavior_mut().common = Some(common);
+        self
+    }
+
+    /// Override the NVIC IRQ number when a shared IRQ lives on `ADC_Common`
+    /// (e.g., STM32L476 `ADC1`/`ADC2` sharing `ADC1_2` IRQ 18).
+    #[must_use]
+    pub fn with_irq(mut self, irq: u8) -> Self {
+        self.irq_override = Some(irq);
         self
     }
 
@@ -861,6 +930,7 @@ struct AdcCommonConfig {
     /// F4: `CCR.MULT` at 0, H7: `CCR.DUAL` at 0 — same encoding.
     dual_shift: u32,
     dual_width: u32,
+    is_v3: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -909,13 +979,23 @@ impl Behavior for AdcCommonBehavior {
             // offsets for the doctest harness.
             if let Ok(c) = self.state.lock() {
                 let mut syn = value;
-                if c.eoc1 {
-                    syn |= 1 << 1;
-                    syn |= 1 << 4; // STRT1
-                }
-                if c.eoc2 {
-                    syn |= 1 << 9;
-                    syn |= 1 << 12;
+                if self.cfg.is_v3 {
+                    // RM0351 §18.7.1: EOC_MST@2, EOS_MST@3, EOC_SLV@18, EOS_SLV@19.
+                    if c.eoc1 {
+                        syn |= (1 << 2) | (1 << 3);
+                    }
+                    if c.eoc2 {
+                        syn |= (1 << 18) | (1 << 19);
+                    }
+                } else {
+                    if c.eoc1 {
+                        syn |= 1 << 1;
+                        syn |= 1 << 4; // STRT1
+                    }
+                    if c.eoc2 {
+                        syn |= 1 << 9;
+                        syn |= 1 << 12;
+                    }
                 }
                 view.set(self.cfg.csr_off, syn);
                 return syn;
@@ -1035,6 +1115,7 @@ impl AdcCommon {
             cdr_off: cdr.offset,
             dual_shift: u32::from(dual_field.offset),
             dual_width: u32::from(dual_field.width),
+            is_v3: ccr.offset == 0x08,
         };
         Self {
             inner: RegisterFile::new(def, AdcCommonBehavior { state, cfg }),
@@ -1160,6 +1241,7 @@ fn config_from(def: &'static PeripheralDef) -> AdcConfig {
         .expect("ADC table contains DR");
     let is_v3 = has_adrdy && !has_chselr;
     let is_16bit = is_v3 && def.registers.iter().any(|r| r.name == "PCSEL");
+    let has_deeppwd = is_v3 && !has_chselr;
     let has_ccrdy = sr.fields.iter().any(|f| f.name == "CCRDY");
     AdcConfig {
         swstart,
@@ -1169,6 +1251,7 @@ fn config_from(def: &'static PeripheralDef) -> AdcConfig {
         has_chselr,
         is_v3,
         is_16bit,
+        has_deeppwd,
         has_ccrdy,
         cr_off: cr.offset,
         sr_off: sr.offset,
@@ -1217,7 +1300,18 @@ impl Peripheral for Adc {
 
 impl InterruptSource for Adc {
     fn exception_number(&self) -> Option<u8> {
-        self.inner.exception_number()
+        self.irq_override
+            .map(|n| 16 + n)
+            .or_else(|| self.inner.exception_number())
+    }
+
+    fn exception_for_line(&self, line: u32) -> Option<u8> {
+        if line == 0 {
+            if let Some(n) = self.irq_override {
+                return Some(16 + n);
+            }
+        }
+        self.inner.exception_for_line(line)
     }
 
     fn pending(&self) -> u32 {

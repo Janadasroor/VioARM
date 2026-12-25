@@ -1922,24 +1922,44 @@ struct DfsdmBehavior {
     /// Pending interrupt mask, one bit per filter.
     pending: u32,
     analog_bus: Option<Arc<Mutex<crate::device::analog::AnalogBusState>>>,
-}
-
-/// Filter register bases: `CR1` at `0xA0 + 4f` (stride 4 per group).
-fn dfsdm_reg(group_base: u32, f: usize) -> u32 {
-    group_base + 4 * f as u32
+    /// STM32L4 DFSDM1 layout (RM0351 §30.5): channel stride `0x20`, filter blocks at `0x100 + 0x80*f`.
+    is_l4_layout: bool,
 }
 
 impl DfsdmBehavior {
+    fn reg(&self, group_base: u32, f: usize) -> u32 {
+        if self.is_l4_layout {
+            let sub = match group_base {
+                0xA0 => 0x00,  // CR1
+                0xB0 => 0x04,  // CR2
+                0xC0 => 0x08,  // ISR
+                0xD0 => 0x0C,  // ICR
+                0xF0 => 0x14,  // FCR
+                0x100 => 0x18, // JDATAR
+                0x110 => 0x1C, // RDATAR
+                0x120 => 0x20, // AWHTR
+                0x130 => 0x24, // AWLTR
+                0x140 => 0x28, // AWSR
+                0x150 => 0x2C, // AWCFR
+                _ => 0x00,
+            };
+            0x100 + 0x80 * f as u32 + sub
+        } else {
+            group_base + 4 * f as u32
+        }
+    }
+
     /// Conversion ticks from the oversampling ratio (one output sample
     /// per `FOSR + 1` ticks, documented tick-time model).
-    fn conv_ticks(view: &Registers<&mut [u32]>, f: usize) -> u64 {
-        u64::from((view.try_get(dfsdm_reg(0xF0, f)).unwrap_or(0) >> 16) & 0x3FF) + 1
+    fn conv_ticks(&self, view: &Registers<&mut [u32]>, f: usize) -> u64 {
+        u64::from((view.try_get(self.reg(0xF0, f)).unwrap_or(0) >> 16) & 0x3FF) + 1
     }
 
     /// The selected regular channel, if its clock is enabled.
-    fn rch(view: &Registers<&mut [u32]>, f: usize) -> Option<u32> {
-        let ch = (view.try_get(dfsdm_reg(0xA0, f)).unwrap_or(0) >> 24) & 0x7;
-        let cfg = view.try_get(8 * ch).unwrap_or(0);
+    fn rch(&self, view: &Registers<&mut [u32]>, f: usize) -> Option<u32> {
+        let ch = (view.try_get(self.reg(0xA0, f)).unwrap_or(0) >> 24) & 0x7;
+        let ch_off = if self.is_l4_layout { 0x20 * ch } else { 8 * ch };
+        let cfg = view.try_get(ch_off).unwrap_or(0);
         if cfg & (1 << 7) != 0 && cfg & (1 << 31) != 0 {
             Some(ch)
         } else {
@@ -1962,12 +1982,12 @@ impl DfsdmBehavior {
     fn complete(&mut self, view: &mut Registers<&mut [u32]>, f: usize, injected: bool) {
         let data = self.sample();
         let (datar, eoc, ovr) = if injected {
-            (dfsdm_reg(0x100, f), 1, 1 << 2)
+            (self.reg(0x100, f), 1, 1 << 2)
         } else {
-            (dfsdm_reg(0x110, f), 1 << 1, 1 << 3)
+            (self.reg(0x110, f), 1 << 1, 1 << 3)
         };
-        let ch = Self::rch(view, f).unwrap_or(0);
-        let isr = dfsdm_reg(0xC0, f);
+        let ch = self.rch(view, f).unwrap_or(0);
+        let isr = self.reg(0xC0, f);
         let mut flags = view.try_get(isr).unwrap_or(0);
         if flags & eoc != 0 {
             flags |= ovr; // unread result overwritten (documented)
@@ -1977,12 +1997,12 @@ impl DfsdmBehavior {
         let word = ((data as u32) << 8) | ch;
         view.try_set(datar, word);
         // Analog watchdog on the signed result.
-        let awht = view.try_get(dfsdm_reg(0x120, f)).unwrap_or(0) as i32 >> 8;
-        let awlt = view.try_get(dfsdm_reg(0x130, f)).unwrap_or(0) as i32 >> 8;
+        let awht = view.try_get(self.reg(0x120, f)).unwrap_or(0) as i32 >> 8;
+        let awlt = view.try_get(self.reg(0x130, f)).unwrap_or(0) as i32 >> 8;
         if data < awlt || data > awht {
             let isr2 = view.try_get(isr).unwrap_or(0) | (1 << 4);
             view.try_set(isr, isr2);
-            let awsr = dfsdm_reg(0x140, f);
+            let awsr = self.reg(0x140, f);
             view.try_set(awsr, view.try_get(awsr).unwrap_or(0) | (1 << ch));
         }
         self.sync_filter(view, f);
@@ -1990,8 +2010,8 @@ impl DfsdmBehavior {
 
     /// Recompute filter `f`'s pending bit from enabled flags.
     fn sync_filter(&mut self, view: &mut Registers<&mut [u32]>, f: usize) {
-        let isr = view.try_get(dfsdm_reg(0xC0, f)).unwrap_or(0);
-        let cr2 = view.try_get(dfsdm_reg(0xB0, f)).unwrap_or(0);
+        let isr = view.try_get(self.reg(0xC0, f)).unwrap_or(0);
+        let cr2 = view.try_get(self.reg(0xB0, f)).unwrap_or(0);
         let enabled = ((isr & 1) != 0 && cr2 & 1 != 0) // JEOCF & JEOCIE
             || ((isr & (1 << 1)) != 0 && cr2 & (1 << 1) != 0) // REOCF & REOCIE
             || ((isr & (1 << 4)) != 0 && cr2 & (1 << 4) != 0) // AWDF & AWDIE
@@ -2016,18 +2036,18 @@ impl Behavior for DfsdmBehavior {
         let word = view.merged(offset, val, shift);
         // Filter control registers land every 4 bytes from their group.
         for f in 0..4usize {
-            if offset == dfsdm_reg(0xA0, f) {
+            if offset == self.reg(0xA0, f) {
                 // `CR1`: starts arm conversions, `RCONT` latches. Start
                 // bits are pulses (cleared on store, like silicon).
                 let mut stored = word;
                 if word & (1 << 17) != 0 {
-                    self.filters[f].ticks = Self::conv_ticks(view, f);
+                    self.filters[f].ticks = self.conv_ticks(view, f);
                     self.filters[f].recont = word & (1 << 18) != 0;
                     self.filters[f].inj = false;
                     stored &= !(1 << 17);
                 }
                 if word & (1 << 1) != 0 {
-                    self.filters[f].ticks = Self::conv_ticks(view, f);
+                    self.filters[f].ticks = self.conv_ticks(view, f);
                     self.filters[f].inj = true;
                     stored &= !(1 << 1);
                 }
@@ -2037,9 +2057,9 @@ impl Behavior for DfsdmBehavior {
                 }
                 return stored;
             }
-            if offset == dfsdm_reg(0xD0, f) {
+            if offset == self.reg(0xD0, f) {
                 // `ICR`: clear overrun flags.
-                if let Some(isr) = view.try_get(dfsdm_reg(0xC0, f)) {
+                if let Some(isr) = view.try_get(self.reg(0xC0, f)) {
                     let mut clear = 0;
                     if word & (1 << 2) != 0 {
                         clear |= 1 << 2;
@@ -2047,16 +2067,16 @@ impl Behavior for DfsdmBehavior {
                     if word & (1 << 3) != 0 {
                         clear |= 1 << 3;
                     }
-                    view.try_set(dfsdm_reg(0xC0, f), isr & !clear);
+                    view.try_set(self.reg(0xC0, f), isr & !clear);
                 }
                 self.sync_filter(view, f);
                 return view.get(offset);
             }
-            if offset == dfsdm_reg(0x150, f) {
+            if offset == self.reg(0x150, f) {
                 // `AWCFR`: any write clears the watchdog flag.
-                if let Some(isr) = view.try_get(dfsdm_reg(0xC0, f)) {
-                    view.try_set(dfsdm_reg(0xC0, f), isr & !(1 << 4));
-                    view.try_set(dfsdm_reg(0x140, f), 0);
+                if let Some(isr) = view.try_get(self.reg(0xC0, f)) {
+                    view.try_set(self.reg(0xC0, f), isr & !(1 << 4));
+                    view.try_set(self.reg(0x140, f), 0);
                 }
                 self.sync_filter(view, f);
             }
@@ -2067,15 +2087,15 @@ impl Behavior for DfsdmBehavior {
         // Reading a data register consumes its end-of-conversion flag
         // (documented contract; overruns then mean exactly "unread").
         for f in 0..4usize {
-            if offset == dfsdm_reg(0x110, f) {
-                if let Some(isr) = view.try_get(dfsdm_reg(0xC0, f)) {
-                    view.try_set(dfsdm_reg(0xC0, f), isr & !(1 << 1));
+            if offset == self.reg(0x110, f) {
+                if let Some(isr) = view.try_get(self.reg(0xC0, f)) {
+                    view.try_set(self.reg(0xC0, f), isr & !(1 << 1));
                 }
                 self.sync_filter(view, f);
             }
-            if offset == dfsdm_reg(0x100, f) {
-                if let Some(isr) = view.try_get(dfsdm_reg(0xC0, f)) {
-                    view.try_set(dfsdm_reg(0xC0, f), isr & !1);
+            if offset == self.reg(0x100, f) {
+                if let Some(isr) = view.try_get(self.reg(0xC0, f)) {
+                    view.try_set(self.reg(0xC0, f), isr & !1);
                 }
                 self.sync_filter(view, f);
             }
@@ -2094,7 +2114,7 @@ impl Behavior for DfsdmBehavior {
                 self.filters[f].inj = false;
                 self.complete(view, f, inj);
                 if self.filters[f].recont {
-                    self.filters[f].ticks = Self::conv_ticks(view, f);
+                    self.filters[f].ticks = self.conv_ticks(view, f);
                 }
             }
         }
@@ -2142,8 +2162,18 @@ impl Dfsdm {
     #[must_use]
     pub fn new_for_name<D: Device>(name: &str) -> Self {
         let def = D::peripheral(name).expect("generated tables contain DFSDM");
+        let is_l4_layout = def
+            .registers
+            .iter()
+            .any(|r| r.name == "FLT0CR1" || r.name == "DFSDM_FLT0CR1");
         Self {
-            inner: RegisterFile::new(def, DfsdmBehavior::default()),
+            inner: RegisterFile::new(
+                def,
+                DfsdmBehavior {
+                    is_l4_layout,
+                    ..DfsdmBehavior::default()
+                },
+            ),
         }
     }
 }

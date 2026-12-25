@@ -69,6 +69,13 @@ pub struct DmaRequests {
 impl DmaRequests {
     /// Virtual controller ID selecting the 128-slot DMAMUX1 request bus.
     pub const DMAMUX_BUS: u8 = 0xFF;
+
+    /// Encode an STM32L4 `CSELR@0xA8` `(controller, channel 1..=7, sel 0..=7)`
+    /// triple into a unique 1..=112 ID on `DMAMUX_BUS` (RM0351 Tables 41–42).
+    #[must_use]
+    pub const fn l4_cselr_id(controller: u8, channel: u8, sel: u8) -> u8 {
+        1 + (controller & 1) * 56 + (channel.saturating_sub(1) & 7) * 8 + (sel & 7)
+    }
     /// Virtual controller ID selecting the 64-slot DMAMUX2 (BDMA) request bus.
     pub const DMAMUX2_BUS: u8 = 0xFE;
 
@@ -333,6 +340,8 @@ struct DmaBehavior {
     dmamux: Option<Arc<Mutex<DmamuxRoutes>>>,
     /// Base index into `DmamuxRoutes::ccr_id` (default `controller * 8`; `7` for G0B1/C1 DMA2).
     dmamux_offset: usize,
+    /// STM32L4 `CSELR@0xA8` 4-bit per-channel request selector (RM0351 §11.3.2).
+    has_cselr: bool,
 }
 
 impl DmaBehavior {
@@ -355,6 +364,7 @@ impl DmaBehavior {
             error: 0,
             dmamux: None,
             dmamux_offset: (controller as usize) * 8,
+            has_cselr: false,
         }
     }
 
@@ -541,6 +551,22 @@ impl Behavior for DmaBehavior {
                     } else {
                         continue;
                     }
+                } else if self.has_cselr {
+                    // RM0351 §11.3.2: 4-bit CxS[3:0] selector in CSELR@0xA8.
+                    let cselr = view.try_get(0xA8).unwrap_or(0);
+                    let sel = ((cselr >> (4 * u32::from(ch))) & 0xF) as u8;
+                    let req_id = DmaRequests::l4_cselr_id(self.controller, ch + 1, sel);
+                    let mask = 1u128 << u32::from(req_id);
+                    let mut req = self.requests.lock().unwrap_or_else(|e| e.into_inner());
+                    if req.dmamux_to_periph & mask != 0 {
+                        req.dmamux_to_periph &= !mask;
+                        (cmar, cpar)
+                    } else if req.dmamux_from_periph & mask != 0 {
+                        req.dmamux_from_periph &= !mask;
+                        (cpar, cmar)
+                    } else {
+                        continue;
+                    }
                 } else {
                     // Static F1 request lines keyed by the hardware channel number.
                     let bit = DmaRequests::bit(self.controller, ch + 1);
@@ -666,11 +692,10 @@ impl DmaF1 {
         if controller == 1 && def.irqs.len() == 4 {
             channels = channels.min(5);
         }
+        let mut beh = DmaBehavior::new(mailbox, requests, controller, channels);
+        beh.has_cselr = def.registers.iter().any(|r| r.name == "CSELR");
         Self {
-            inner: RegisterFile::new(
-                def,
-                DmaBehavior::new(mailbox, requests, controller, channels),
-            ),
+            inner: RegisterFile::new(def, beh),
         }
     }
 
