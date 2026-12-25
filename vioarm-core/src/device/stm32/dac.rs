@@ -65,6 +65,10 @@ struct DacBehavior {
     /// Shared analog bus (WP-R4): converted outputs publish their
     /// millivolts, feeding ADC/COMP chains on the same board.
     analog_bus: Option<Arc<Mutex<AnalogBusState>>>,
+    ten1_bit: u32,
+    tsel1_shift: u32,
+    ten2_bit: u32,
+    tsel2_shift: u32,
 }
 
 /// Noise LFSR seed (silicon reset value).
@@ -81,11 +85,33 @@ impl Default for DacBehavior {
             tri2_up: true,
             lfsr2: LFSR_SEED,
             analog_bus: None,
+            ten1_bit: CR_TEN1,
+            tsel1_shift: CR_TSEL1_SHIFT,
+            ten2_bit: CR_TEN2,
+            tsel2_shift: CR_TSEL2_SHIFT,
         }
     }
 }
 
 impl DacBehavior {
+    fn from_def(def: &'static crate::device::svd::PeripheralDef) -> Self {
+        let mut b = Self::default();
+        if let Some(cr) = def.registers.iter().find(|r| r.name == "CR") {
+            if let Some(f) = cr.fields.iter().find(|f| f.name == "TEN1") {
+                b.ten1_bit = 1u32 << f.offset;
+            }
+            if let Some(f) = cr.fields.iter().find(|f| f.name == "TSEL1") {
+                b.tsel1_shift = u32::from(f.offset);
+            }
+            if let Some(f) = cr.fields.iter().find(|f| f.name == "TEN2") {
+                b.ten2_bit = 1u32 << f.offset;
+            }
+            if let Some(f) = cr.fields.iter().find(|f| f.name == "TSEL2") {
+                b.tsel2_shift = u32::from(f.offset);
+            }
+        }
+        b
+    }
     /// One 12-bit LFSR step (taps 12/6/4/1, maximal — a documented
     /// approximation: the RM names the LFSR but not its polynomial).
     fn lfsr_step(lfsr: u16) -> u16 {
@@ -105,7 +131,7 @@ impl DacBehavior {
             return;
         }
         // In DMAEN triggered mode the DMA write still latches.
-        if cr & CR_TEN1 != 0 && cr & CR_DMAEN1 == 0 {
+        if cr & self.ten1_bit != 0 && cr & CR_DMAEN1 == 0 {
             return;
         }
         view.set(DOR1, val12 & 0xFFF);
@@ -119,7 +145,7 @@ impl DacBehavior {
         if cr & CR_EN2 == 0 {
             return;
         }
-        if cr & CR_TEN2 != 0 && cr & CR_DMAEN2 == 0 {
+        if cr & self.ten2_bit != 0 && cr & CR_DMAEN2 == 0 {
             return;
         }
         view.try_set(DOR2, val12 & 0xFFF);
@@ -233,8 +259,8 @@ impl Behavior for DacBehavior {
                 if word & (1 << 0) != 0 {
                     let cr = view.get(CR);
                     if cr & CR_EN1 != 0
-                        && cr & CR_TEN1 != 0
-                        && matches!((cr >> CR_TSEL1_SHIFT) & 0x7, 0 | 7)
+                        && cr & self.ten1_bit != 0
+                        && matches!((cr >> self.tsel1_shift) & 0x7, 0 | 7)
                     {
                         if cr & CR_DMAEN1 != 0 {
                             self.assert_dma(3);
@@ -250,8 +276,8 @@ impl Behavior for DacBehavior {
                 if word & (1 << 1) != 0 {
                     let cr = view.get(CR);
                     if cr & CR_EN2 != 0
-                        && cr & CR_TEN2 != 0
-                        && matches!((cr >> CR_TSEL2_SHIFT) & 0x7, 0 | 7)
+                        && cr & self.ten2_bit != 0
+                        && matches!((cr >> self.tsel2_shift) & 0x7, 0 | 7)
                     {
                         if cr & CR_DMAEN2 != 0 {
                             self.assert_dma(4);
@@ -335,7 +361,7 @@ impl Dac {
     pub fn new_for<D: Device>() -> Self {
         let def = D::peripheral("DAC").expect("generated tables contain DAC");
         Self {
-            inner: RegisterFile::new(def, DacBehavior::default()),
+            inner: RegisterFile::new(def, DacBehavior::from_def(def)),
         }
     }
 
@@ -350,7 +376,7 @@ impl Dac {
         let def = D::peripheral(peripheral)
             .unwrap_or_else(|| panic!("generated tables contain {peripheral}"));
         Self {
-            inner: RegisterFile::new(def, DacBehavior::default()),
+            inner: RegisterFile::new(def, DacBehavior::from_def(def)),
         }
     }
 
@@ -358,14 +384,10 @@ impl Dac {
     #[must_use]
     pub fn new_with_dma<D: Device>(requests: Arc<Mutex<DmaRequests>>) -> Self {
         let def = D::peripheral("DAC").expect("generated tables contain DAC");
+        let mut beh = DacBehavior::from_def(def);
+        beh.requests = Some(requests);
         Self {
-            inner: RegisterFile::new(
-                def,
-                DacBehavior {
-                    requests: Some(requests),
-                    ..DacBehavior::default()
-                },
-            ),
+            inner: RegisterFile::new(def, beh),
         }
     }
 

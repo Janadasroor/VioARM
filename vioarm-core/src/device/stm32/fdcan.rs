@@ -284,6 +284,10 @@ fn test_ir_ie_write<B: Behavior>(
     if off == IE || off == IE + 1 || off == IE + 2 || off == IE + 3 {
         return Some(inner.write_raw(addr, val));
     }
+    if off == 0x58 || off == 0x59 || off == 0x5A || off == 0x5B {
+        // ILS@0x58 is marked ReadOnly in H743 Keil SVD; allow writes to route IT0/IT1.
+        return Some(inner.write_raw(addr, val));
+    }
     None
 }
 
@@ -877,7 +881,19 @@ impl Behavior for FdcanBehavior {
     }
 
     fn pending(&self, view: &Registers<&[u32]>) -> u32 {
-        u32::from(view.get(IR) & view.get(IE) != 0)
+        let active = view.get(IR) & view.get(IE);
+        let ils = view.try_get(0x58).unwrap_or(0);
+        let ile = view.try_get(0x5C).unwrap_or(0);
+        if ile == 0 && ils == 0 {
+            return u32::from(active != 0);
+        }
+        let l0 = (active & !ils != 0) && (ile & 1 != 0);
+        let l1 = (active & ils != 0) && (ile & 2 != 0);
+        u32::from(l0) | (u32::from(l1) << 1)
+    }
+
+    fn lines(&self) -> u32 {
+        2
     }
 
     fn reset(&mut self) {
@@ -1593,7 +1609,19 @@ impl Behavior for FdcanCutBehavior {
     }
 
     fn pending(&self, view: &Registers<&[u32]>) -> u32 {
-        u32::from(view.get(IR) & view.get(IE) != 0)
+        let active = view.get(IR) & view.get(IE);
+        let ils = view.try_get(0x58).unwrap_or(0);
+        let ile = view.try_get(0x5C).unwrap_or(0);
+        if ile == 0 && ils == 0 {
+            return u32::from(active != 0);
+        }
+        let l0 = (active & !ils != 0) && (ile & 1 != 0);
+        let l1 = (active & ils != 0) && (ile & 2 != 0);
+        u32::from(l0) | (u32::from(l1) << 1)
+    }
+
+    fn lines(&self) -> u32 {
+        2
     }
 
     fn reset(&mut self) {

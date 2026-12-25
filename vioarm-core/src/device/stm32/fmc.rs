@@ -1303,10 +1303,9 @@ impl Behavior for MdmaBehavior {
                     cr &= !1;
                     view.try_set(cr_off, cr);
                 }
-                // check TCIE? MDMA C0CR TEIE/CTCIE etc — use bit1 as TCIE proxy
+                // Gate MDMA IRQ on actual CxCR IE bits (TEIE@1, CTCIE@2, BRTIE@3, BTIE@4, TCIE@5).
                 let cr = view.try_get(cr_off).unwrap_or(0);
-                if cr & (1 << 1) != 0 || cr & 1 == 0 {
-                    // pending if interrupt enabled (simplify: always pending when TC enabled)
+                if cr & 0x3E != 0 {
                     self.pending |= 1 << ch;
                 }
             }
@@ -2395,7 +2394,8 @@ mod tests {
     fn mdma_channel0_en_completes() {
         let mut m = Mdma::new_for::<Stm32h743>();
         let base = m.ranges()[0].base;
-        write_word(&mut m, base + 0x4c, 1);
+        // EN (bit 0) | TCIE (bit 5)
+        write_word(&mut m, base + 0x4c, 1 | (1 << 5));
         m.tick(1);
         let isr = read_word(&mut m, base + 0x40);
         assert_eq!(isr & (1 << 4), 1 << 4);

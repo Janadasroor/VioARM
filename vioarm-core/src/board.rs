@@ -10980,15 +10980,18 @@ pub fn stm32h743() -> BoardMemory {
     // FDCAN1 behavior on verified CAN RAM (CMSIS SRAMCAN_BASE 0x4000AC00);
     // FDCAN2 stays a stub (its RAM base is not verifiable from artifacts).
     if <Stm32h743 as crate::device::svd::Device>::peripheral("FDCAN1").is_some() {
+        // RM0433 §56: 10 KiB (0x2800) shared Message RAM at 0x4000_AC00 for FDCAN1 & FDCAN2.
         let fdcan = std::sync::Arc::new(std::sync::Mutex::new(FdcanMailbox::default()));
         mem.set_fdcan_mailbox(fdcan.clone());
-        mem.attach(Box::new(FdcanRam::at(0x4000_AC00, 0x400)));
+        mem.attach(Box::new(FdcanRam::at(0x4000_AC00, 0x2800)));
         mem.attach(Box::new(
-            Fdcan::fdcan1_for::<Stm32h743>(fdcan).with_msg_ram(0x4000_AC00),
+            Fdcan::fdcan1_for::<Stm32h743>(fdcan.clone()).with_msg_ram(0x4000_AC00),
         ));
-    }
-    if <Stm32h743 as crate::device::svd::Device>::peripheral("FDCAN2").is_some() {
-        mem.attach(Box::new(FdcanStub::fdcan2_stub_for::<Stm32h743>()));
+        if <Stm32h743 as crate::device::svd::Device>::peripheral("FDCAN2").is_some() {
+            mem.attach(Box::new(
+                Fdcan::fdcan2_for::<Stm32h743>(fdcan).with_msg_ram(0x4000_AC00),
+            ));
+        }
     }
     // FMC / QUADSPI control windows (do not fault on config writes)
     // USB - H743 has OTG1_HS at 0x40040000 and OTG2_HS at 0x40080000 (FS via HS)

@@ -41,11 +41,9 @@ impl Behavior for MdiosBehavior {
         }
         word
     }
-    fn tick(&mut self, view: &mut Registers<&mut [u32]>, _d: u64) {
-        if self.pending {
-            view.set(0x14, view.get(0x14) | SR_RXNE);
-            self.pending = false;
-        }
+    fn tick(&mut self, _view: &mut Registers<&mut [u32]>, _d: u64) {
+        // SR@0x14 bit 0 is PERF (preamble error), not RXNE; never raise on CR.EN.
+        self.pending = false;
     }
     fn pending(&self, view: &Registers<&[u32]>) -> u32 {
         let sr = view.get(0x14);
@@ -124,14 +122,12 @@ mod tests {
     }
     #[test]
     fn mdios_enable_latches_rxne() {
-        // Debug
-
         let mut m = Mdios::new_for::<Stm32h743>();
         assert_eq!(r(&mut m, 0x14) & SR_RXNE, 0);
         w(&mut m, 0x00, CR_EN);
         m.tick(1);
-        assert_ne!(r(&mut m, 0x14) & SR_RXNE, 0);
-        w(&mut m, 0x18, 1);
+        // Enabling MDIOS must not spuriously raise SR.PERF (bit 0).
         assert_eq!(r(&mut m, 0x14) & SR_RXNE, 0);
+        assert_eq!(m.pending(), 0);
     }
 }

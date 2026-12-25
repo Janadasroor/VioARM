@@ -670,14 +670,14 @@ impl RccBehavior {
         self.push_pll23(view.get(CR_OFFSET));
     }
 
-    /// H7 `PLL2DIVR` at `0x38` / `PLL3DIVR` at `0x40`: DIVNx/DIVPx/DIVQx/
-    /// DIVRx (factors direct, min 1; `FRACNx` truncated, see `push_pll23`).
+    /// H7 `PLL2DIVR` at `0x38` / `PLL3DIVR` at `0x40`: RM0433 encodes
+    /// DIVNx/DIVPx/DIVQx/DIVRx as (factor - 1).
     fn note_pll23divr(&mut self, pll2: bool, word: u32, view: &mut Registers<&mut [u32]>) {
         let div = (
-            word & 0x1FF,
-            (word >> 9) & 0x7F,
-            (word >> 16) & 0x7F,
-            (word >> 24) & 0x7F,
+            (word & 0x1FF) + 1,
+            ((word >> 9) & 0x7F) + 1,
+            ((word >> 16) & 0x7F) + 1,
+            ((word >> 24) & 0x7F) + 1,
         );
         if pll2 {
             let (divm, _, _, _, _) = self.pll2_h7;
@@ -689,10 +689,10 @@ impl RccBehavior {
         self.push_pll23(view.get(CR_OFFSET));
     }
 
-    /// H7 `PLL1DIVR` at `0x30`: DIVN1/DIVP1.
+    /// H7 `PLL1DIVR` at `0x30`: RM0433 encodes DIVN1/DIVP1 as (factor - 1).
     fn note_pll1divr(&mut self, word: u32) {
         let (pllsrc, divm, _, _) = self.pll_h7;
-        self.pll_h7 = (pllsrc, divm, word & 0x1FF, (word >> 9) & 0x7F);
+        self.pll_h7 = (pllsrc, divm, (word & 0x1FF) + 1, ((word >> 9) & 0x7F) + 1);
         self.push_sysclk();
     }
 
@@ -1330,9 +1330,9 @@ mod tests {
         const H7: u32 = 0x5802_4400;
         let clock = ClockState::shared();
         let mut r = Rcc::for_device::<Stm32h743>().with_clock(clock.clone());
-        // HSE 25 MHz / DIVM1=25 = 1 MHz ref, x DIVN1=240, / DIVP1=1.
+        // HSE 25 MHz / DIVM1=25 = 1 MHz ref, x DIVN1=240 (reg 239), / DIVP1=1 (reg 0).
         write_word(&mut r, H7 + super::PLLCKSELR_OFFSET, 2 | (25 << 4));
-        write_word(&mut r, H7 + super::PLL1DIVR_OFFSET, 240);
+        write_word(&mut r, H7 + super::PLL1DIVR_OFFSET, 239);
         write_word(&mut r, H7 + super::CFGR_H7_OFFSET, 3);
         assert_eq!(clock.lock().unwrap().sysclk_hz, 240_000_000);
     }
@@ -1398,9 +1398,9 @@ mod tests {
         let base = Rcc::for_device::<Stm32h743>().ranges()[0].base;
         let clock = ClockState::shared();
         let mut r = Rcc::for_device::<Stm32h743>().with_clock(clock.clone());
-        // HSE 25 MHz default; DIVM2=5, DIVN2=96, DIVP2=2, DIVQ2=4, DIVR2=8.
+        // HSE 25 MHz default; DIVM2=5, DIVN2=96 (95), DIVP2=2 (1), DIVQ2=4 (3), DIVR2=8 (7).
         write_word(&mut r, base + 0x28, 2 | (5 << 12));
-        write_word(&mut r, base + 0x38, 96 | (2 << 9) | (4 << 16) | (8 << 24));
+        write_word(&mut r, base + 0x38, 95 | (1 << 9) | (3 << 16) | (7 << 24));
         {
             let c = clock.lock().unwrap();
             assert_eq!((c.pll2_p_hz, c.pll2_q_hz, c.pll2_r_hz), (0, 0, 0));

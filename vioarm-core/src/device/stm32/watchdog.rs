@@ -146,14 +146,17 @@ struct WwdgBehavior {
     counter: u8,
     /// Prescaler phase within the current `2^WDGTB` division.
     psc_phase: u64,
+    /// Bit offset of `CFR.WDGTB` (`7` on F1/F4, `11` on H7/G4).
+    wdgtb_shift: u32,
 }
 
 impl WwdgBehavior {
-    const fn new(reset: Arc<Mutex<bool>>) -> Self {
+    const fn new(reset: Arc<Mutex<bool>>, wdgtb_shift: u32) -> Self {
         Self {
             reset,
             counter: 0x7F,
             psc_phase: 0,
+            wdgtb_shift,
         }
     }
 }
@@ -210,7 +213,7 @@ impl Behavior for WwdgBehavior {
         // thousands of steps between the 0x40 early wakeup and the 0x3F
         // underflow, so an armed EWI always gets its interrupt before a
         // reset can preempt it.
-        let div = 4096u64 * (1u64 << ((view.get(CFR) >> 7) & 0x3));
+        let div = 4096u64 * (1u64 << ((view.get(CFR) >> self.wdgtb_shift) & 0x3));
         self.psc_phase += delta;
         let mut steps = self.psc_phase / div;
         self.psc_phase %= div;
@@ -293,8 +296,15 @@ impl Wwdg {
     #[must_use]
     pub fn for_device<D: Device>(reset: Arc<Mutex<bool>>) -> Self {
         let def = D::peripheral("WWDG").expect("generated tables contain WWDG");
+        let wdgtb_shift = def
+            .registers
+            .iter()
+            .find(|r| r.name == "CFR")
+            .and_then(|r| r.fields.iter().find(|f| f.name == "WDGTB"))
+            .map(|f| u32::from(f.offset))
+            .unwrap_or(7);
         Self {
-            inner: RegisterFile::new(def, WwdgBehavior::new(reset)),
+            inner: RegisterFile::new(def, WwdgBehavior::new(reset, wdgtb_shift)),
         }
     }
 }

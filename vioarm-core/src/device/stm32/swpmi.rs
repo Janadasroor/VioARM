@@ -33,18 +33,19 @@ impl Behavior for SwpmiBehavior {
                 view.set(0x0C, view.get(0x0C) & !ISR_RXNE); // ISR at 0x0C
             }
         }
-        if offset == 0x0C && word & ISR_RXNE != 0 {
-            // ISR is read-only in SVD, but W1C for test: clearing RXNE
-            view.set(0x0C, view.get(0x0C) & !ISR_RXNE);
+        if offset == 0x10 {
+            // ICR@0x10 W1C clears matching flags in ISR@0x0C.
+            let clr = u32::from(val) << shift;
+            view.set(0x0C, view.get(0x0C) & !clr);
             self.pending = false;
-            return view.get(0x0C);
+            return 0;
         }
         word
     }
     fn tick(&mut self, view: &mut Registers<&mut [u32]>, _d: u64) {
         if self.pending {
             view.set(0x0C, view.get(0x0C) | ISR_RXNE);
-            view.set(0x10, 0xA5); // RDR at 0x10
+            view.set(0x20, 0xA5); // RDR at 0x20 (RM0433 §51.7.8)
             self.pending = false;
         }
     }

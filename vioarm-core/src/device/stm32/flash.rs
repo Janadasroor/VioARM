@@ -692,8 +692,15 @@ const H7_CR1: u32 = 0x0C;
 const H7_SR1: u32 = 0x10;
 const H7_CCR1: u32 = 0x14;
 const H7_CR2: u32 = 0x10C;
+const H7_OPTKEYR: u32 = 0x08;
+const H7_OPTCR: u32 = 0x18;
+const H7_OPTSR_CUR: u32 = 0x1C;
+const H7_OPTSR_PRG: u32 = 0x20;
+const H7_KEYR2: u32 = 0x104;
 const H7_SR2: u32 = 0x110;
 const H7_CCR2: u32 = 0x114;
+const H7_OPTKEY1: u32 = 0x0819_2A3B;
+const H7_OPTKEY2: u32 = 0x4C5D_6E7F;
 /// H7 `CR` bits: `LOCK` 0, `PG` 1, `SER` 2, `BER` 3, `START` 7, `SNB` 8:3,
 /// `EOPIE` 16, `WRPERRIE` 17.
 const H7_LOCK: u32 = 1 << 0;
@@ -713,8 +720,16 @@ struct FlashH7Behavior {
     gate: Arc<Mutex<FlashGate>>,
     /// The `KEYR1` word being assembled from byte-lane writes.
     key_word: u32,
-    /// Which key of the unlock sequence has been seen (`0`, `1`, or `2`).
+    /// Which key of the bank 1 unlock sequence has been seen.
     key_step: u8,
+    /// The `KEYR2` word being assembled from byte-lane writes.
+    key_word2: u32,
+    /// Which key of the bank 2 unlock sequence has been seen.
+    key_step2: u8,
+    /// Option-byte unlock word/step and unlock state.
+    opt_word: u32,
+    opt_step: u8,
+    opt_unlocked: bool,
 }
 
 impl FlashH7Behavior {
@@ -723,17 +738,32 @@ impl FlashH7Behavior {
             gate,
             key_word: 0,
             key_step: 0,
+            key_word2: 0,
+            key_step2: 0,
+            opt_word: 0,
+            opt_step: 0,
+            opt_unlocked: false,
         }
     }
 
-    fn unlock_write(&mut self, word: u32) {
-        match (self.key_step, word) {
-            (0, KEY1) => self.key_step = 1,
+    fn unlock_write(&mut self, bank: u8, word: u32) {
+        let step = if bank == 0 {
+            &mut self.key_step
+        } else {
+            &mut self.key_step2
+        };
+        match (*step, word) {
+            (0, KEY1) => *step = 1,
             (1, KEY2) => {
-                self.gate.lock().unwrap_or_else(|e| e.into_inner()).unlocked = true;
-                self.key_step = 0;
+                let mut g = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+                if bank == 0 {
+                    g.unlocked = true;
+                } else {
+                    g.unlocked2 = true;
+                }
+                *step = 0;
             }
-            _ => self.key_step = 0,
+            _ => *step = 0,
         }
     }
 
@@ -824,9 +854,49 @@ impl Behavior for FlashH7Behavior {
                 self.key_word = (self.key_word & !(0xFF << shift)) | (u32::from(val) << shift);
                 if shift == 24 {
                     let word = self.key_word;
-                    self.unlock_write(word);
+                    self.unlock_write(0, word);
                 }
                 view.merged(H7_KEYR1, val, shift)
+            }
+            H7_KEYR2 => {
+                self.key_word2 = (self.key_word2 & !(0xFF << shift)) | (u32::from(val) << shift);
+                if shift == 24 {
+                    let word = self.key_word2;
+                    self.unlock_write(1, word);
+                }
+                view.merged(H7_KEYR2, val, shift)
+            }
+            H7_OPTKEYR => {
+                self.opt_word = (self.opt_word & !(0xFF << shift)) | (u32::from(val) << shift);
+                if shift == 24 {
+                    match (self.opt_step, self.opt_word) {
+                        (0, H7_OPTKEY1) => self.opt_step = 1,
+                        (1, H7_OPTKEY2) => {
+                            self.opt_unlocked = true;
+                            self.opt_step = 0;
+                            view.set(H7_OPTCR, view.get(H7_OPTCR) & !1);
+                        }
+                        _ => self.opt_step = 0,
+                    }
+                }
+                view.merged(H7_OPTKEYR, val, shift)
+            }
+            H7_OPTCR => {
+                if !self.opt_unlocked {
+                    return view.get(H7_OPTCR);
+                }
+                let word = view.merged(H7_OPTCR, val, shift);
+                if shift == 24 {
+                    if word & 1 != 0 {
+                        self.opt_unlocked = false;
+                    }
+                    if word & (1 << 1) != 0 {
+                        let prg = view.get(H7_OPTSR_PRG);
+                        view.set(H7_OPTSR_CUR, prg);
+                        return word & !(1 << 1);
+                    }
+                }
+                word
             }
             H7_CR1 => {
                 // `SNB` (byte 1) arrives after `START` (byte 0) in a word

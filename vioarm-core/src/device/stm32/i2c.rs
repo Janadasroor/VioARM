@@ -502,6 +502,8 @@ impl Behavior for I2cBehavior {
                 if new & NG_TCCF != 0 {
                     isr &= !NG_TC;
                 }
+                // Clear error flags BERR(8), ARLO(9), OVR(10), PECERR(11), TIMEOUT(12), ALERT(13).
+                isr &= !(new & 0x3F00);
 
                 view.set(NG_ISR, isr);
                 new
@@ -651,7 +653,7 @@ impl Behavior for I2cBehavior {
                 || (cr1 & NG_NACKIE != 0 && isr & NG_NACKF != 0)
                 || (cr1 & NG_STOPIE != 0 && isr & NG_STOPF != 0)
                 || (cr1 & NG_TCIE != 0 && isr & NG_TC != 0);
-            let ng_err_flags = (1 << 8) | (1 << 9) | (1 << 11) | (1 << 12) | (1 << 14) | (1 << 15);
+            let ng_err_flags = (1 << 8) | (1 << 9) | (1 << 10) | (1 << 11) | (1 << 12) | (1 << 13);
             let er = cr1 & NG_ERRIE != 0 && isr & ng_err_flags != 0;
             return u32::from(ev) | (u32::from(er) << 1);
         }

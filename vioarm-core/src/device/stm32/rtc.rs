@@ -140,17 +140,16 @@ impl RtcBehavior {
         shift: u32,
     ) -> u32 {
         if offset == NG_WPR {
-            // Assemble the key from byte lanes (a word store arrives as four
-            // writes) and evaluate the two-key sequence per completed word.
-            self.wpr_word = (self.wpr_word & !(0xFF << shift)) | (u32::from(val) << shift);
-            if shift == 24 {
-                let w = self.wpr_word;
-                match (self.wpr_step, w) {
+            // Accept both 8-bit byte writes (shift == 0) and 32-bit word writes
+            // (0x0000_00CA / 0x0000_0053 where upper lanes are 0).
+            if shift == 0 {
+                match (self.wpr_step, val) {
                     (0, 0xCA) => self.wpr_step = 1,
                     (1, 0x53) => self.wpr_step = 2,
                     _ => self.wpr_step = 0,
                 }
-                self.wpr_word = 0;
+            } else if val != 0 {
+                self.wpr_step = 0;
             }
             return 0;
         }
@@ -174,14 +173,17 @@ impl RtcBehavior {
             return view.get(offset);
         }
         if offset == NG_ISR {
+            if !self.ng_unlocked() {
+                return view.get(NG_ISR);
+            }
             let cur = view.get(NG_ISR);
             let bits = view.merged(NG_ISR, val, shift);
-            // INIT is plain r/w; the status flags are write-0-to-clear.
-            let mut next = bits;
-            if bits & NG_ISR_RSF == 0 {
+            // INIT is r/w; RSF/ALRAF are rc_w0 (writing 0 clears, 1 keeps); RO bits preserve cur.
+            let mut next = (cur & !NG_ISR_INIT) | (bits & NG_ISR_INIT);
+            if shift == 0 && bits & NG_ISR_RSF == 0 {
                 next &= !NG_ISR_RSF;
             }
-            if self.sr_off.is_none() && bits & NG_ISR_ALRAF == 0 {
+            if self.sr_off.is_none() && shift == 8 && bits & NG_ISR_ALRAF == 0 {
                 next &= !NG_ISR_ALRAF;
             }
             // Entering init: INITF set immediately in this model; leaving
@@ -231,7 +233,8 @@ impl RtcBehavior {
     fn ng_set_seconds(view: &mut Registers<&mut [u32]>, s: u32) {
         let su = s % 10;
         let st = (s / 10) % 6;
-        view.set(NG_TR, NG_TR_RESET_BASE | (st << 4) | su);
+        let keep = view.get(NG_TR) & !0x7F;
+        view.set(NG_TR, keep | (st << 4) | su);
     }
 }
 
