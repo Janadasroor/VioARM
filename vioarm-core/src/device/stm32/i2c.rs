@@ -502,6 +502,7 @@ impl Behavior for I2cBehavior {
                 if new & NG_TCCF != 0 {
                     isr &= !NG_TC;
                 }
+
                 view.set(NG_ISR, isr);
                 new
             }
@@ -650,7 +651,8 @@ impl Behavior for I2cBehavior {
                 || (cr1 & NG_NACKIE != 0 && isr & NG_NACKF != 0)
                 || (cr1 & NG_STOPIE != 0 && isr & NG_STOPF != 0)
                 || (cr1 & NG_TCIE != 0 && isr & NG_TC != 0);
-            let er = cr1 & NG_ERRIE != 0;
+            let ng_err_flags = (1 << 8) | (1 << 9) | (1 << 11) | (1 << 12) | (1 << 14) | (1 << 15);
+            let er = cr1 & NG_ERRIE != 0 && isr & ng_err_flags != 0;
             return u32::from(ev) | (u32::from(er) << 1);
         }
         let cr2 = view.get(CR2);

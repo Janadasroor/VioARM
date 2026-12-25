@@ -204,9 +204,18 @@ impl AdcBehavior {
             return 0;
         }
         let sqr1 = self.config.sqr1_off;
+        if self.config.has_adrdy && !self.config.has_chselr {
+            let (reg, shift) = match index {
+                0..=3 => (sqr1, (index + 1) * 6),
+                4..=8 => (sqr1 + 4, (index - 4) * 6),
+                9..=13 => (sqr1 + 8, (index - 9) * 6),
+                _ => (sqr1 + 12, (index - 14) * 6),
+            };
+            return ((view.get(reg) >> shift) & 0x1F) as u8;
+        }
         let (reg, shift) = match index {
-            0..=5 => (sqr1 + 8, index * 5),        // SQR3 = SQR1+8
-            6..=11 => (sqr1 + 4, (index - 6) * 5), // SQR2 = SQR1+4
+            0..=5 => (sqr1 + 8, index * 5),
+            6..=11 => (sqr1 + 4, (index - 6) * 5),
             _ => (sqr1, (index - 12) * 5),
         };
         ((view.get(reg) >> shift) & 0x1F) as u8
@@ -364,14 +373,24 @@ impl Behavior for AdcBehavior {
             let was_powered = before & self.config.adon_bit != 0;
             let swstart = word & self.config.swstart != 0;
             // F1: JSWSTART is CR2 bit 21; F4: JSWSTART is CR2 bit 22 (RM0090 §13.13.3).
-            let jswstart_bit: u32 = if !self.config.adon_restarts && !self.config.has_adrdy {
+            let is_v3 = self.config.has_adrdy && !self.config.has_chselr;
+            let jswstart_bit: u32 = if is_v3 {
+                1 << 3
+            } else if !self.config.adon_restarts && !self.config.has_adrdy {
                 1 << 22
             } else {
                 1 << 21
             };
             let jswstart = word & jswstart_bit != 0;
-            // SWSTART/ADSTART is a self-clearing strobe: it reads back as zero.
-            let stored = word & !self.config.swstart;
+            let mut stored = word & !self.config.swstart;
+            if is_v3 {
+                stored &= !(1 << 31);
+                if word & (1 << 1) != 0 {
+                    stored &= !0x3;
+                    view.set(self.config.sr_off, view.get(self.config.sr_off) & !1);
+                    self.converting = None;
+                }
+            }
             // H7: ADEN rising sets ISR.ADRDY (bit 0 of ISR). On F1/F4 SR
             // bit 0 is AWD, so only tables that declare ADRDY get the latch.
             if powered && !was_powered && self.config.has_adrdy {

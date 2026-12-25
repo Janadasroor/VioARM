@@ -39813,6 +39813,10 @@ pub const PERIPHERALS: &[PeripheralDef] = &[
                 number: 96,
                 name: "DMA1_CH8",
             },
+            IrqDef {
+                number: 17,
+                name: "DMA1_CH7",
+            },
         ],
         registers: &[
             RegisterDef {
@@ -84354,7 +84358,20 @@ pub const PERIPHERALS: &[PeripheralDef] = &[
         name: "USB_FS_device",
         base: 0x4000_5c00,
         window: 0x0000_0400,
-        irqs: &[],
+        irqs: &[
+            IrqDef {
+                number: 19,
+                name: "USB_HP",
+            },
+            IrqDef {
+                number: 20,
+                name: "USB_LP",
+            },
+            IrqDef {
+                number: 42,
+                name: "USBWakeUP",
+            },
+        ],
         registers: &[
             RegisterDef {
                 name: "EP0R",

@@ -245,7 +245,7 @@ struct DmaBehavior {
     /// The number of DMA channels in the controller's register file.
     channels: u8,
     /// Period state per channel (≤7), latched on `EN` set.
-    period: [Period; 7],
+    period: [Period; 8],
     /// Host-injected bus faults per channel bit (`inject_error`); applied on
     /// the next tick as `TEIF`+`GIF` with the channel disabled. Drain-time
     /// bus errors cannot reach the device (the mailbox is one-way), so this
@@ -269,7 +269,7 @@ impl DmaBehavior {
                 ndt0: 0,
                 cpar0: 0,
                 cmar0: 0,
-            }; 7],
+            }; 8],
             error: 0,
         }
     }
@@ -508,7 +508,7 @@ impl Behavior for DmaBehavior {
     }
 
     fn reset(&mut self) {
-        self.period = [Period::default(); 7];
+        self.period = [Period::default(); 8];
         self.error = 0;
     }
 
@@ -567,7 +567,7 @@ impl DmaF1 {
     /// cannot reach the device (the mailbox is one-way), so host injection
     /// is the only `TEIF` source.
     pub fn inject_error(&mut self, ch: u8) {
-        if ch < 7 {
+        if ch < 8 {
             self.inner.behavior_mut().error |= 1 << ch;
         }
     }

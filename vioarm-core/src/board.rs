@@ -10302,13 +10302,16 @@ pub fn stm32g474xx() -> BoardMemory {
     use crate::device::svd::stm32g474xx::Stm32g474;
     const STM32_G474_CCM: u32 = 0x1000_0000;
     const STM32_G474_CCM_LEN: u32 = 0x0000_8000;
+    const STM32_G474_USB_PMA: u32 = 0x4000_6000;
+    const STM32_G474_USB_PMA_LEN: u32 = 0x0000_0400;
     let backing = FlatMemory::with_layout(
-        &[FLASH, STM32_MAIN_FLASH, STM32_G474_CCM, RAM],
+        &[FLASH, STM32_MAIN_FLASH, STM32_G474_CCM, RAM, STM32_G474_USB_PMA],
         &[
             STM32_G474_FLASH_LEN,
             STM32_G474_FLASH_LEN,
             STM32_G474_CCM_LEN,
             STM32_G474_RAM_LEN,
+            STM32_G474_USB_PMA_LEN,
         ],
     );
     let gate = Arc::new(Mutex::new(FlashGate::new(

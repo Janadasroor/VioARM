@@ -824,7 +824,7 @@ impl Behavior for FdcanBehavior {
                 let t0 = u32::from_le_bytes([r.bytes[0], r.bytes[1], r.bytes[2], r.bytes[3]]);
                 let t1 = u32::from_le_bytes([r.bytes[4], r.bytes[5], r.bytes[6], r.bytes[7]]);
                 let n = dlc_bytes((t1 >> 16) & 0xF).min(r.bytes.len().saturating_sub(8));
-                let extended = t0 & (1 << 31) != 0;
+                let extended = t0 & (1 << 30) != 0;
                 // Standard IDs live at T0[28:18]; extended use all 29 bits.
                 let id = if extended {
                     t0 & 0x1FFF_FFFF
@@ -836,7 +836,7 @@ impl Behavior for FdcanBehavior {
                     CanFrame {
                         id,
                         extended,
-                        remote: t0 & (1 << 30) != 0,
+                        remote: t0 & (1 << 29) != 0,
                         fd: t1 & (1 << 21) != 0,
                         brs: t1 & (1 << 20) != 0,
                         data: r.bytes[8..8 + n].to_vec(),
@@ -1481,6 +1481,12 @@ impl Behavior for FdcanCutBehavior {
     ) -> u32 {
         let word = view.merged(offset, val, shift);
         match offset {
+            IR => {
+                let bits = u32::from(val) << shift;
+                let cleared = view.get(IR) & !bits;
+                view.set(IR, cleared);
+                cleared
+            }
             CUT_TXBAR => {
                 self.tx_pending |= word & 0x7;
                 self.tx_put = self.tx_put.wrapping_add((word & 0x7).count_ones());

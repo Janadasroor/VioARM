@@ -1000,7 +1000,7 @@ impl Rcc {
         // handle is reused.
         let hsi_hz = match family {
             RccFamily::F1 => HSI_F1_HZ,
-            RccFamily::F4 | RccFamily::G0 => HSI_F4_HZ,
+            RccFamily::F4 | RccFamily::G0 | RccFamily::G4 => HSI_F4_HZ,
             RccFamily::H7 => HSI_H7_HZ,
         };
         let hse_hz = if h7 { HSE_H7_HZ } else { HSE_HZ };

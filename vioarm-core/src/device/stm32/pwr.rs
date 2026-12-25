@@ -61,6 +61,13 @@ impl Behavior for PwrBehavior {
             }
             return word;
         }
+        if offset == 0x18 && view.try_get(0x10).is_some() && view.try_get(0x14).is_some() {
+            let bits = u32::from(val) << shift;
+            if let Some(sr1) = view.try_get(0x10) {
+                view.try_set(0x10, sr1 & !bits);
+            }
+            return 0;
+        }
         view.merged(offset, val, shift)
     }
     fn drive_inputs(&mut self, view: &mut Registers<&mut [u32]>, value: u32) {
@@ -83,6 +90,13 @@ impl Behavior for PwrBehavior {
     }
 
     fn on_read(&mut self, view: &mut Registers<&mut [u32]>, offset: u32, value: u32) -> u32 {
+        if offset == 0x14 && view.try_get(0x18).is_some() {
+            let mut out = value & !(1 << 10);
+            if self.pvd_tripped(view) {
+                out |= 1 << 11;
+            }
+            return out;
+        }
         if offset != 0x04 {
             return value;
         }

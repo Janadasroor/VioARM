@@ -23,10 +23,9 @@ impl Behavior for UsbFsBehavior {
     ) -> u32 {
         let word = view.merged(offset, val, shift);
         if offset == ISTR {
-            // W1C for CTR (bit15) and others: write 0 clears, 1 keeps
             let cur = view.get(ISTR);
-            // For test, writing 0 clears, writing 1 leaves
-            let cleared = cur & !word;
+            let lane_mask = !(0xFFu32 << shift) | (u32::from(val) << shift);
+            let cleared = cur & lane_mask;
             view.set(ISTR, cleared);
             return cleared;
         }
