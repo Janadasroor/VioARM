@@ -34,7 +34,7 @@ fn gintmsk(b: u32) -> u32 {
     b + 0x18
 }
 fn grxstsr(b: u32) -> u32 {
-    b + 0x1c
+    b + 0x20
 }
 fn fifo(b: u32) -> u32 {
     b + 0x1000

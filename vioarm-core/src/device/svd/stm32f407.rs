@@ -36,8 +36,8 @@ pub const PERIPHERALS: &[PeripheralDef] = &[
         base: 0x5006_0800,
         window: 0x0000_0400,
         irqs: &[IrqDef {
-            number: 81,
-            name: "FPU",
+            number: 80,
+            name: "HASH_RNG",
         }],
         registers: &[
             RegisterDef {
@@ -22097,8 +22097,8 @@ pub const PERIPHERALS: &[PeripheralDef] = &[
         base: 0x4001_3400,
         window: 0x0000_0400,
         irqs: &[IrqDef {
-            number: 35,
-            name: "SPI1",
+            number: 84,
+            name: "SPI4",
         }],
         registers: &[
             RegisterDef {
@@ -22451,8 +22451,8 @@ pub const PERIPHERALS: &[PeripheralDef] = &[
         base: 0x4001_5000,
         window: 0x0000_0400,
         irqs: &[IrqDef {
-            number: 35,
-            name: "SPI1",
+            number: 85,
+            name: "SPI5",
         }],
         registers: &[
             RegisterDef {
@@ -22805,8 +22805,8 @@ pub const PERIPHERALS: &[PeripheralDef] = &[
         base: 0x4001_5400,
         window: 0x0000_0400,
         irqs: &[IrqDef {
-            number: 51,
-            name: "SPI3",
+            number: 86,
+            name: "SPI6",
         }],
         registers: &[
             RegisterDef {
@@ -30683,8 +30683,8 @@ pub const PERIPHERALS: &[PeripheralDef] = &[
         base: 0x4000_7800,
         window: 0x0000_0400,
         irqs: &[IrqDef {
-            number: 52,
-            name: "UART4",
+            number: 82,
+            name: "UART7",
         }],
         registers: &[
             RegisterDef {
@@ -30980,8 +30980,8 @@ pub const PERIPHERALS: &[PeripheralDef] = &[
         base: 0x4000_7c00,
         window: 0x0000_0400,
         irqs: &[IrqDef {
-            number: 53,
-            name: "UART5",
+            number: 83,
+            name: "UART8",
         }],
         registers: &[
             RegisterDef {
@@ -71550,7 +71550,10 @@ pub const PERIPHERALS: &[PeripheralDef] = &[
         name: "FLASH",
         base: 0x4002_3c00,
         window: 0x0000_0400,
-        irqs: &[],
+        irqs: &[IrqDef {
+            number: 4,
+            name: "FLASH",
+        }],
         registers: &[
             RegisterDef {
                 name: "ACR",
@@ -81844,7 +81847,10 @@ pub const PERIPHERALS: &[PeripheralDef] = &[
         name: "SAI1",
         base: 0x4001_5800,
         window: 0x0000_0400,
-        irqs: &[],
+        irqs: &[IrqDef {
+            number: 87,
+            name: "SAI1",
+        }],
         registers: &[
             RegisterDef {
                 name: "SAI_ACR1",

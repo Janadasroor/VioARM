@@ -93,7 +93,7 @@ fn setup_pkt(pkt: &[u8; 8]) -> Vec<u8> {
 /// ISR-side handling of a completed SETUP: pop the status word (GRXSTSR
 /// pops on its lane-0 read) and read the payload from the RX FIFO.
 fn take_setup(u: &mut Usb) -> ([u8; 8], u32) {
-    let st = rd(u, FS + 0x1c); // GRXSTSR: destructive pop
+    let st = rd(u, FS + 0x20); // GRXSTSP: destructive pop
     assert_eq!((st >> 17) & 0xF, 2, "PKTSTS == SETUP");
     let mut pkt = [0u8; 8];
     for b in &mut pkt {
@@ -104,7 +104,7 @@ fn take_setup(u: &mut Usb) -> ([u8; 8], u32) {
 
 /// Drain one IN-complete status word (what the RXFLVL ISR loop would do).
 fn pop_in_complete(u: &mut Usb) {
-    let st = rd(u, FS + 0x1c);
+    let st = rd(u, FS + 0x20);
     assert_eq!((st >> 17) & 0xF, 4, "PKTSTS IN_COMPLETE");
 }
 
@@ -226,7 +226,7 @@ fn cdc_acm_full_enumeration_and_bulk_echo() {
     inject(&mut u, &frame);
     assert_ne!(rd(&mut u, doepint(1)) & 1, 0, "EP1 OUT XFRC");
     // Status word popped via GRXSTSR: PKTSTS_OUT (1), BCNT 5.
-    let st = rd(&mut u, FS + 0x1c);
+    let st = rd(&mut u, FS + 0x20);
     assert_eq!((st >> 17) & 0xF, 1, "PKTSTS OUT");
     assert_eq!((st >> 4) & 0x7FF, 5);
     let mut got = Vec::new();
@@ -235,7 +235,7 @@ fn cdc_acm_full_enumeration_and_bulk_echo() {
     }
     assert_eq!(got, rx, "host bytes land in the RX FIFO");
     // OUT-complete status follows in the queue.
-    let st2 = rd(&mut u, FS + 0x1c);
+    let st2 = rd(&mut u, FS + 0x20);
     assert_eq!((st2 >> 17) & 0xF, 6, "PKTSTS OUT_COMPLETE");
 
     // The interrupt line reflects remaining unmasked events only.

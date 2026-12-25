@@ -513,41 +513,42 @@ pub fn stm32f407() -> BoardMemory {
     // USART1 RX/TX, S2/S3 USART6 RX/TX, S4/S5 SPI2 RX/TX (+SPI3 shared),
     // S6/S7 UART5 RX/TX.
     let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
+    // RM0090 Tables 42–43 exact (controller, stream, chsel) DMA routing.
     mem.attach(Box::new(Usart::for_device::<Stm32f407>().with_dma_routed(
         dma_requests.clone(),
         1,
-        1,
-        0,
+        DmaRequests::f4_slot(7, 4), // DMA2 S7 Ch4: USART1_TX
+        DmaRequests::f4_slot(2, 4), // DMA2 S2 Ch4: USART1_RX
     )));
     mem.attach(Box::new(Usart::usart2_for::<Stm32f407>().with_dma_routed(
         dma_requests.clone(),
         0,
-        3,
-        2,
+        DmaRequests::f4_slot(6, 4), // DMA1 S6 Ch4: USART2_TX
+        DmaRequests::f4_slot(5, 4), // DMA1 S5 Ch4: USART2_RX
     )));
     mem.attach(Box::new(Usart::usart3_for::<Stm32f407>().with_dma_routed(
         dma_requests.clone(),
         0,
-        3,
-        2,
+        DmaRequests::f4_slot(3, 4), // DMA1 S3 Ch4: USART3_TX
+        DmaRequests::f4_slot(1, 4), // DMA1 S1 Ch4: USART3_RX
     )));
     mem.attach(Box::new(Usart::uart4_for::<Stm32f407>().with_dma_routed(
         dma_requests.clone(),
         0,
-        5,
-        4,
+        DmaRequests::f4_slot(4, 4), // DMA1 S4 Ch4: UART4_TX
+        DmaRequests::f4_slot(2, 4), // DMA1 S2 Ch4: UART4_RX
     )));
     mem.attach(Box::new(Usart::uart5_for::<Stm32f407>().with_dma_routed(
         dma_requests.clone(),
-        1,
-        7,
-        6,
+        0,
+        DmaRequests::f4_slot(7, 4), // DMA1 S7 Ch4: UART5_TX
+        DmaRequests::f4_slot(0, 4), // DMA1 S0 Ch4: UART5_RX
     )));
     mem.attach(Box::new(Usart::usart6_for::<Stm32f407>().with_dma_routed(
         dma_requests.clone(),
         1,
-        3,
-        2,
+        DmaRequests::f4_slot(6, 5), // DMA2 S6 Ch5: USART6_TX
+        DmaRequests::f4_slot(1, 5), // DMA2 S1 Ch5: USART6_RX
     )));
     // UART7/8 CPU-only (their DMA streams stay unwired, documented).
     mem.attach(Box::new(Usart::uart7_for::<Stm32f407>()));
@@ -555,12 +556,12 @@ pub fn stm32f407() -> BoardMemory {
     mem.attach(Box::new(Timer::tim2_for::<Stm32f407>().with_dma_update(
         dma_requests.clone(),
         0,
-        6,
+        DmaRequests::f4_slot(1, 3), // DMA1 S1 Ch3: TIM2_UP
     )));
     mem.attach(Box::new(Timer::tim1_for::<Stm32f407>().with_dma_update(
         dma_requests.clone(),
-        0,
-        6,
+        1,
+        DmaRequests::f4_slot(5, 6), // DMA2 S5 Ch6: TIM1_UP
     )));
     mem.attach(Box::new(Timer::tim3_for::<Stm32f407>()));
     mem.attach(Box::new(Timer::tim4_for::<Stm32f407>()));
@@ -733,51 +734,52 @@ fn f4_full_board(flash_len: u32, ram_len: u32, ccm_len: u32) -> BoardMemory {
     // USART1 RX/TX, S2/S3 USART6 RX/TX, S4/S5 SPI2 RX/TX (+SPI3 shared),
     // S6/S7 UART5 RX/TX.
     let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
+    // RM0090 Tables 42–43 exact (controller, stream, chsel) DMA routing.
     mem.attach(Box::new(Usart::for_device::<Stm32f407>().with_dma_routed(
         dma_requests.clone(),
         1,
-        1,
-        0,
+        DmaRequests::f4_slot(7, 4), // DMA2 S7 Ch4: USART1_TX
+        DmaRequests::f4_slot(2, 4), // DMA2 S2 Ch4: USART1_RX
     )));
     mem.attach(Box::new(Usart::usart2_for::<Stm32f407>().with_dma_routed(
         dma_requests.clone(),
         0,
-        3,
-        2,
+        DmaRequests::f4_slot(6, 4), // DMA1 S6 Ch4: USART2_TX
+        DmaRequests::f4_slot(5, 4), // DMA1 S5 Ch4: USART2_RX
     )));
     mem.attach(Box::new(Usart::usart3_for::<Stm32f407>().with_dma_routed(
         dma_requests.clone(),
         0,
-        3,
-        2,
+        DmaRequests::f4_slot(3, 4), // DMA1 S3 Ch4: USART3_TX
+        DmaRequests::f4_slot(1, 4), // DMA1 S1 Ch4: USART3_RX
     )));
     mem.attach(Box::new(Usart::uart4_for::<Stm32f407>().with_dma_routed(
         dma_requests.clone(),
         0,
-        5,
-        4,
+        DmaRequests::f4_slot(4, 4), // DMA1 S4 Ch4: UART4_TX
+        DmaRequests::f4_slot(2, 4), // DMA1 S2 Ch4: UART4_RX
     )));
     mem.attach(Box::new(Usart::uart5_for::<Stm32f407>().with_dma_routed(
         dma_requests.clone(),
-        1,
-        7,
-        6,
+        0,
+        DmaRequests::f4_slot(7, 4), // DMA1 S7 Ch4: UART5_TX
+        DmaRequests::f4_slot(0, 4), // DMA1 S0 Ch4: UART5_RX
     )));
     mem.attach(Box::new(Usart::usart6_for::<Stm32f407>().with_dma_routed(
         dma_requests.clone(),
         1,
-        3,
-        2,
+        DmaRequests::f4_slot(6, 5), // DMA2 S6 Ch5: USART6_TX
+        DmaRequests::f4_slot(1, 5), // DMA2 S1 Ch5: USART6_RX
     )));
     mem.attach(Box::new(Timer::tim2_for::<Stm32f407>().with_dma_update(
         dma_requests.clone(),
         0,
-        6,
+        DmaRequests::f4_slot(1, 3), // DMA1 S1 Ch3: TIM2_UP
     )));
     mem.attach(Box::new(Timer::tim1_for::<Stm32f407>().with_dma_update(
         dma_requests.clone(),
-        0,
-        6,
+        1,
+        DmaRequests::f4_slot(5, 6), // DMA2 S5 Ch6: TIM1_UP
     )));
     mem.attach(Box::new(Timer::tim3_for::<Stm32f407>()));
     mem.attach(Box::new(Timer::tim4_for::<Stm32f407>()));

@@ -2591,7 +2591,7 @@ const STM32_F107_USB_FIRMWARE: &str = r#"
 #define GRSTCTL   (*(volatile unsigned *)0x50000010u)
 #define GINTSTS   (*(volatile unsigned *)0x50000014u)
 #define GINTMSK   (*(volatile unsigned *)0x50000018u)
-#define GRXSTSR   (*(volatile unsigned *)0x5000001Cu)
+#define GRXSTSR   (*(volatile unsigned *)0x50000020u)
 #define DIEPMSK   (*(volatile unsigned *)0x50000810u)
 #define DOEPMSK   (*(volatile unsigned *)0x50000814u)
 #define DAINTMSK  (*(volatile unsigned *)0x5000081Cu)

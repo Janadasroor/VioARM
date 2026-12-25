@@ -14,7 +14,7 @@ const FS: u32 = 0x5000_0000;
 const GAHBCFG: u32 = FS + 0x08;
 const GINTSTS: u32 = FS + 0x14;
 const GINTMSK: u32 = FS + 0x18;
-const GRXSTSR: u32 = FS + 0x1c;
+const GRXSTSR: u32 = FS + 0x20;
 const FIFO: u32 = FS + 0x1000;
 // HOST window
 const H: u32 = FS + 0x400;

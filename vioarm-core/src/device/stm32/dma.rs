@@ -51,15 +51,28 @@ pub struct DmaRequests {
     to_periph: u32,
     /// Peripheral→memory request lines (e.g. USART RX reading `DR`).
     from_periph: u32,
+    /// STM32F4 (stream*8 + chsel) memory→peripheral requests per controller.
+    f4_to_periph: [u64; 2],
+    /// STM32F4 (stream*8 + chsel) peripheral→memory requests per controller.
+    f4_from_periph: [u64; 2],
 }
 
 impl DmaRequests {
+    /// Encode an STM32F4 `(stream, chsel)` pair into the `channel` byte
+    /// passed to `with_dma_routed` / `with_dma_update` (bit 7 marks F4 mode).
+    #[must_use]
+    pub const fn f4_slot(stream: u8, chsel: u8) -> u8 {
+        0x80 | ((stream & 7) << 3) | (chsel & 7)
+    }
+
     /// A new mailbox with no requests asserted.
     #[must_use]
     pub const fn new() -> Self {
         Self {
             to_periph: 0,
             from_periph: 0,
+            f4_to_periph: [0; 2],
+            f4_from_periph: [0; 2],
         }
     }
 
@@ -72,6 +85,16 @@ impl DmaRequests {
     /// where channels are numbered 1..=7 on `DMA1`, 1..=5 on `DMA2`);
     /// `to_periph` selects the memory→peripheral direction.
     pub fn request(&mut self, controller: u8, channel: u8, to_periph: bool) {
+        if channel & 0x80 != 0 {
+            let slot = u32::from(channel & 0x3F);
+            let idx = usize::from(controller & 1);
+            if to_periph {
+                self.f4_to_periph[idx] |= 1u64 << slot;
+            } else {
+                self.f4_from_periph[idx] |= 1u64 << slot;
+            }
+            return;
+        }
         let bit = Self::bit(controller, channel);
         if to_periph {
             self.to_periph |= bit;
@@ -82,11 +105,46 @@ impl DmaRequests {
 
     /// Deassert the request for hardware `channel` on `controller`.
     pub fn release(&mut self, controller: u8, channel: u8, to_periph: bool) {
+        if channel & 0x80 != 0 {
+            let slot = u32::from(channel & 0x3F);
+            let idx = usize::from(controller & 1);
+            if to_periph {
+                self.f4_to_periph[idx] &= !(1u64 << slot);
+            } else {
+                self.f4_from_periph[idx] &= !(1u64 << slot);
+            }
+            return;
+        }
         let bit = Self::bit(controller, channel);
         if to_periph {
             self.to_periph &= !bit;
         } else {
             self.from_periph &= !bit;
+        }
+    }
+
+    /// Whether either direction is asserted for an STM32F4 `(controller, stream, chsel)`.
+    #[must_use]
+    pub fn asserted_f4(&self, controller: u8, stream: u8, chsel: u8) -> bool {
+        let idx = usize::from(controller & 1);
+        let mask = 1u64 << (u32::from(stream & 7) * 8 + u32::from(chsel & 7));
+        (self.f4_to_periph[idx] | self.f4_from_periph[idx]) & mask != 0
+    }
+
+    /// Check and consume an STM32F4 `(controller, stream, chsel)` request.
+    pub fn take_f4(&mut self, controller: u8, stream: u8, chsel: u8, to_periph: bool) -> bool {
+        let idx = usize::from(controller & 1);
+        let mask = 1u64 << (u32::from(stream & 7) * 8 + u32::from(chsel & 7));
+        let word = if to_periph {
+            &mut self.f4_to_periph[idx]
+        } else {
+            &mut self.f4_from_periph[idx]
+        };
+        if *word & mask != 0 {
+            *word &= !mask;
+            true
+        } else {
+            false
         }
     }
 

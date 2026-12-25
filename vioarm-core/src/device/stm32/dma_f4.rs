@@ -266,16 +266,21 @@ impl DmaF4Behavior {
         let Some((reqs, controller)) = &self.requests else {
             return true;
         };
-        reqs.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .asserted(*controller, self.listen_bit(cr_word, s))
+        let chsel = ((cr_word >> CHSEL_SHIFT) & 0x7) as u8;
+        let guard = reqs.lock().unwrap_or_else(|e| e.into_inner());
+        guard.asserted_f4(*controller, s, chsel)
+            || guard.asserted(*controller, self.listen_bit(cr_word, s))
     }
 
     /// Consume one request assertion on stream `s`'s listened bit.
     fn consume(&self, cr_word: u32, s: u8) {
         if let Some((reqs, controller)) = &self.requests {
+            let chsel = ((cr_word >> CHSEL_SHIFT) & 0x7) as u8;
             let sel = self.listen_bit(cr_word, s);
+            let slot = DmaRequests::f4_slot(s, chsel);
             let mut reqs = reqs.lock().unwrap_or_else(|e| e.into_inner());
+            reqs.release(*controller, slot, true);
+            reqs.release(*controller, slot, false);
             reqs.release(*controller, sel, true);
             reqs.release(*controller, sel, false);
         }
@@ -309,13 +314,13 @@ impl Behavior for DmaF4Behavior {
             // `LIFCR`/`HIFCR` are write-1-to-clear into `LISR`/`HISR`; both
             // status registers read back zero on silicon.
             LIFCR => {
-                let word = view.merged(LIFCR, val, shift);
-                view.set(LISR, view.get(LISR) & !word);
+                let bits = u32::from(val) << shift;
+                view.set(LISR, view.get(LISR) & !bits);
                 0
             }
             HIFCR => {
-                let word = view.merged(HIFCR, val, shift);
-                view.set(HISR, view.get(HISR) & !word);
+                let bits = u32::from(val) << shift;
+                view.set(HISR, view.get(HISR) & !bits);
                 0
             }
             // `SxNDTR` is writable only while the stream is disabled.

@@ -1784,8 +1784,13 @@ impl Usb {
             return Ok(((word >> (8 * l)) & 0xFF) as u8);
         }
         if let Some(l) = lane(off, GRXSTSR) {
-            // The status word pops on its first byte lane; later lanes keep
-            // returning the same word so a 32-bit read sees it whole.
+            // RM0090 §34.12.7: GRXSTSR (0x1C) is non-destructive peek.
+            let word = self.state.rx_status.first().copied().unwrap_or(0);
+            return Ok(((word >> (8 * l)) & 0xFF) as u8);
+        }
+        if let Some(l) = lane(off, GRXSTSP) {
+            // RM0090 §34.12.7: GRXSTSP (0x20) pops the RX status queue on lane 0;
+            // later lanes return the same popped word for 32-bit reads.
             let word = if l == 0 {
                 let word = self.state.pop_status();
                 self.state.rx_pop = word;
@@ -1793,12 +1798,6 @@ impl Usb {
             } else {
                 self.state.rx_pop
             };
-            return Ok(((word >> (8 * l)) & 0xFF) as u8);
-        }
-        if let Some(l) = lane(off, GRXSTSP) {
-            // The non-destructive status port (not in the SVD tables, but on
-            // silicon) peeks at the queue head.
-            let word = self.state.rx_status.first().copied().unwrap_or(0);
             return Ok(((word >> (8 * l)) & 0xFF) as u8);
         }
         read_latch(&self.g, off)
@@ -2215,14 +2214,14 @@ mod tests {
             &[CMD_SETUP, 8, 0x80, 0x06, 0x00, 0x01, 0x00, 0x00, 0x12, 0x00],
         );
         assert_eq!(
-            read_word(&mut u, FS + 0x1c) & 0xFFFF,
+            read_word(&mut u, FS + 0x20) & 0xFFFF,
             0x0080,
             "setup status queued"
         );
         assert_eq!(u.read(FS + 0x1000).unwrap(), 0x80, "setup byte readable");
         write_word(&mut u, FS + 0x10, 1); // CSRST
         assert_eq!(u.read(FS + 0x1000).unwrap(), 0, "FIFO flushed");
-        assert_eq!(read_word(&mut u, FS + 0x1c), 0, "status queue flushed");
+        assert_eq!(read_word(&mut u, FS + 0x20), 0, "status queue flushed");
         assert_eq!(u.pending(), 0);
     }
 
@@ -2241,7 +2240,7 @@ mod tests {
         assert_ne!(g & RXFLVL, 0, "RXFLVL");
         write_word(&mut u, FS + 0x800 + 0x108, 0xFFFF_FFFF);
         write_word(&mut u, FS + 0x800 + 0x308, 0xFFFF_FFFF);
-        let st = read_word(&mut u, FS + 0x1c);
+        let st = read_word(&mut u, FS + 0x20);
         assert_eq!((st >> 17) & 0xF, 2, "PKTSTS SETUP");
         assert_eq!((st >> 4) & 0x7FF, 8, "BCNT 8");
         let mut setup = [0u8; 8];
@@ -2296,7 +2295,7 @@ mod tests {
         assert_eq!(out[1], 18);
         assert_eq!(out[2], 0, "endpoint 0");
         assert_eq!(&out[3..], &desc);
-        let st = read_word(&mut u, FS + 0x1c);
+        let st = read_word(&mut u, FS + 0x20);
         assert_eq!((st >> 17) & 0xF, 4, "IN transfer complete status");
         assert_ne!(
             read_word(&mut u, FS + 0x800 + 0x118),
@@ -2316,10 +2315,10 @@ mod tests {
             "EPENA set while armed"
         );
         inject(&mut u, &[CMD_OUT, 8, 0, 1, 2, 3, 4, 5, 6, 7, 8]);
-        let st1 = read_word(&mut u, FS + 0x1c);
+        let st1 = read_word(&mut u, FS + 0x20);
         assert_eq!((st1 >> 17) & 0xF, 1, "OUT data");
         assert_eq!((st1 >> 4) & 0x7FF, 8, "BCNT 8");
-        let st2 = read_word(&mut u, FS + 0x1c);
+        let st2 = read_word(&mut u, FS + 0x20);
         assert_eq!((st2 >> 17) & 0xF, 6, "OUT transfer complete");
         assert_ne!(read_word(&mut u, FS + 0x800 + 0x308) & 1, 0, "XFRC");
         assert_eq!(
