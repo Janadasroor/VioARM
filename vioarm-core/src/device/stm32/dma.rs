@@ -654,7 +654,7 @@ impl DmaF1 {
         requests: Arc<Mutex<DmaRequests>>,
     ) -> Self {
         let def = D::peripheral(name).expect("generated tables contain the DMA controller");
-        let channels = u8::try_from(
+        let mut channels = u8::try_from(
             def.registers
                 .iter()
                 .filter(|r| r.name.starts_with("CCR") || r.name.starts_with("DMA_CCR"))
@@ -662,6 +662,10 @@ impl DmaF1 {
         )
         .expect("channel count fits u8");
         let controller = if name == "DMA2" { 1 } else { 0 };
+        // RM0008 Table 61/79: F1 DMA2 has 5 channels with CH4/CH5 sharing IRQ 59 (4 IRQ entries).
+        if controller == 1 && def.irqs.len() == 4 {
+            channels = channels.min(5);
+        }
         Self {
             inner: RegisterFile::new(
                 def,
@@ -728,6 +732,15 @@ impl Peripheral for DmaF1 {
 impl InterruptSource for DmaF1 {
     fn exception_number(&self) -> Option<u8> {
         self.inner.exception_number()
+    }
+
+    fn exception_for_line(&self, line: u32) -> Option<u8> {
+        let def = self.inner.def();
+        // RM0008 Table 63: DMA2_Channel4_5 shares IRQ 59 (4th IRQ entry, line 4 -> index 3).
+        if def.name == "DMA2" && def.irqs.len() == 4 && line == 4 {
+            return Some(16 + def.irqs[3].number);
+        }
+        self.inner.exception_for_line(line)
     }
 
     fn pending(&self) -> u32 {

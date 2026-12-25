@@ -23,6 +23,23 @@ impl Behavior for UsbFsBehavior {
     ) -> u32 {
         let prev = view.get(offset);
         let word = view.merged(offset, val, shift);
+        // RM0008 §23.5.2: EP0R..EP7R (0x00..=0x1C) have toggle-on-1 bits
+        // (STAT_TX[5:4], DTOG_TX[6], STAT_RX[13:12], DTOG_RX[14]) and rc_w0 bits
+        // (CTR_TX[7], CTR_RX[15]); SETUP[11] is read-only.
+        if offset <= 0x1C && offset % 4 == 0 {
+            const TOGGLE_MASK: u32 = (0x3 << 4) | (1 << 6) | (0x3 << 12) | (1 << 14);
+            const RCW0_MASK: u32 = (1 << 7) | (1 << 15);
+            const RO_MASK: u32 = 1 << 11;
+            const RW_MASK: u32 = !(TOGGLE_MASK | RCW0_MASK | RO_MASK);
+            let lane_bits = 0xFFu32 << shift;
+            let written = u32::from(val) << shift;
+            let keep_other = prev & !lane_bits;
+            let rw = written & RW_MASK & lane_bits;
+            let ro = prev & RO_MASK & lane_bits;
+            let rcw0 = (prev & written) & RCW0_MASK & lane_bits;
+            let tog = (prev ^ written) & TOGGLE_MASK & lane_bits;
+            return keep_other | rw | ro | rcw0 | tog;
+        }
         if offset == ISTR {
             let lane_mask = !(0xFFu32 << shift) | (u32::from(val) << shift);
             let cleared = prev & lane_mask;
@@ -63,6 +80,9 @@ impl Behavior for UsbFsBehavior {
 #[derive(Debug)]
 pub struct UsbFs {
     inner: RegisterFile<UsbFsBehavior>,
+    /// Override exception number for F103 SVD where `USB` only lists IRQ 42
+    /// (`USB_FS_WKUP`) instead of IRQ 20 (`USB_LP_CAN1_RX0`).
+    irq_override: Option<u8>,
 }
 impl UsbFs {
     /// A new `UsbFs` on another chip's device tables.
@@ -72,8 +92,14 @@ impl UsbFs {
             .or_else(|| D::peripheral("USB_FS"))
             .or_else(|| D::peripheral("USB_FS_device"))
             .expect("USB");
+        let irq_override = if def.irqs.len() == 1 && def.irqs[0].number == 42 {
+            Some(16 + 20)
+        } else {
+            None
+        };
         Self {
             inner: RegisterFile::new(def, UsbFsBehavior),
+            irq_override,
         }
     }
 }
@@ -99,7 +125,7 @@ impl Peripheral for UsbFs {
 }
 impl InterruptSource for UsbFs {
     fn exception_number(&self) -> Option<u8> {
-        self.inner.exception_number()
+        self.irq_override.or_else(|| self.inner.exception_number())
     }
     fn pending(&self) -> u32 {
         self.inner.pending()

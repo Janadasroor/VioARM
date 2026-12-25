@@ -232,10 +232,10 @@ impl DacBehavior {
 
     fn assert_dma(&self, ch: u8) {
         if let Some(req) = &self.requests {
-            // DAC1 -> DMA1 Ch3, DAC2 -> DMA1 Ch4, memory→periph.
+            // RM0008 Table 79: DAC_CH1 -> DMA2 Ch3, DAC_CH2 -> DMA2 Ch4 (controller 1).
             req.lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .request(0, ch, true);
+                .request(1, ch, true);
         }
     }
 }

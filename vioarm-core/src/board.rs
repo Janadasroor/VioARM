@@ -261,6 +261,8 @@ pub fn stm32f103() -> BoardMemory {
     mem.attach(Box::new(I2c::i2c2_for::<Stm32f103>()));
     mem.attach(Box::new(Can::new_for::<Stm32f103>()));
     mem.attach(Box::new(Fsmc::new_for::<Stm32f103>()));
+    // RM0008 §23.5.3: F103 USB FS 512 B PMA in 1 KB 16-bit-in-32-bit window at 0x4000_6000.
+    mem.attach(Box::new(FdcanRam::at(0x4000_6000, 0x400)));
     mem.attach(Box::new(UsbFs::new_for::<Stm32f103>()));
     let dma = Arc::new(Mutex::new(Vec::new()));
     mem.set_dma_mailbox(dma.clone());
@@ -357,11 +359,6 @@ pub fn stm32f107() -> BoardMemory {
     mem.attach(Box::new(StmGpio::at_in::<Stm32f107>(0x4001_1000, "gpioc")));
     mem.attach(Box::new(StmGpio::at_in::<Stm32f107>(0x4001_1400, "gpiod")));
     mem.attach(Box::new(StmGpio::at_in::<Stm32f107>(0x4001_1800, "gpioe")));
-    mem.attach(Box::new(Usart::for_device::<Stm32f107>()));
-    mem.attach(Box::new(Usart::usart2_for::<Stm32f107>()));
-    mem.attach(Box::new(Usart::usart3_for::<Stm32f107>()));
-    mem.attach(Box::new(Usart::uart4_for::<Stm32f107>()));
-    mem.attach(Box::new(Usart::uart5_for::<Stm32f107>()));
     mem.attach(Box::new(Timer::tim2_for::<Stm32f107>().with_dma_update(
         dma_requests.clone(),
         0,

@@ -425,6 +425,11 @@ impl Behavior for AdcBehavior {
             };
             let jswstart = word & jswstart_bit != 0;
             let mut stored = word & !self.config.swstart;
+            if self.config.adon_restarts {
+                // STM32F1 RM0008 §11.12.3: CR2.RSTCAL@3 and CR2.CAL@2 self-clear
+                // once calibration completes so HAL_ADCEx_Calibration_Start exits.
+                stored &= !((1 << 2) | (1 << 3));
+            }
             if is_v3 || self.config.has_chselr {
                 if before & (1 << 31) == 0 && word & (1 << 31) != 0 && self.config.has_ccrdy {
                     // RM0444 §15.3.3: ADCAL completes and sets ISR.EOCAL@11.

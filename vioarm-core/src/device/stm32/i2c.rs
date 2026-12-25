@@ -140,9 +140,8 @@ const NG_TCCF: u32 = 1 << 6;
 const NG_DYNAMIC: u32 =
     NG_TXIS | NG_RXNE | NG_ADDR | NG_NACKF | NG_STOPF | NG_TC | NG_BUSY | NG_DIR | 0x7F << 17;
 
-/// `SR1` flags software clears by writing zero; `TXE`/`RXNE` are hardware-only.
-const CLEARABLE: u32 =
-    SB | ADDR | BTF | STOPF | BERR | ARLO | AF | OVR | PECERR | TIMEOUT | SMBALERT;
+/// `SR1` error flags software clears by writing zero (RM0008 §26.6.6).
+const CLEARABLE: u32 = BERR | ARLO | AF | OVR | PECERR | TIMEOUT | SMBALERT;
 
 /// `SR2` bits.
 const MSL: u32 = 1 << 0;
@@ -414,11 +413,10 @@ impl Behavior for I2cBehavior {
                 if shift == 0 {
                     match self.phase {
                         Phase::Addr if self.addr_second => {
-                            // Second byte of a 10-bit address: completes the
-                            // address phase like a 7-bit byte does.
+                            // Second byte of a 10-bit address: clears ADD10@3 and completes address phase.
                             self.tx.push(val);
                             self.addr_second = false;
-                            view.set(SR1, view.get(SR1) & !SB);
+                            view.set(SR1, view.get(SR1) & !(SB | (1 << 3)));
                             self.remaining = self.byte_cycles();
                         }
                         Phase::Addr => {
@@ -596,6 +594,8 @@ impl Behavior for I2cBehavior {
                 // so the second byte takes the two-byte path, and nothing
                 // completes yet.
                 if self.addr_second {
+                    // RM0008 §26.6.6: 10-bit header sent -> latch SR1.ADD10 (bit 3).
+                    view.set(SR1, (view.get(SR1) & !SB) | (1 << 3));
                     self.remaining = 0;
                     return;
                 }
@@ -605,7 +605,8 @@ impl Behavior for I2cBehavior {
                     view.set(SR1, (view.get(SR1) & !(SB | ADDR)) | AF);
                     self.reset_transfer();
                 } else {
-                    view.set(SR1, (view.get(SR1) & !SB) | ADDR | TXE);
+                    let txe = if self.receiving { 0 } else { TXE };
+                    view.set(SR1, (view.get(SR1) & !(SB | (1 << 3))) | ADDR | txe);
                     let sr2 = view.get(SR2) | (BUSY | MSL);
                     view.set(
                         SR2,
@@ -991,9 +992,9 @@ mod tests {
         start(&mut i);
         send_addr(&mut i, 0xA0);
         assert_eq!(read_word(&mut i, BASE + SR1) & (ADDR | TXE), ADDR | TXE);
-        // A write-zero-to-clear over the whole register keeps TXE/RXNE.
+        // RM0008 §26.6.6: ADDR and TXE are hardware-cleared, not rc_w0 via SR1 write.
         write_word(&mut i, BASE + SR1, 0);
-        assert_eq!(read_word(&mut i, BASE + SR1) & (ADDR | TXE), TXE);
+        assert_eq!(read_word(&mut i, BASE + SR1) & (ADDR | TXE), ADDR | TXE);
     }
 
     #[test]

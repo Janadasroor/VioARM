@@ -549,6 +549,14 @@ impl Behavior for CanBehavior {
                 } else if w & INRQ == 0 && in_init {
                     Self::leave_init(view);
                 }
+                // RM0008 §24.9.1–2: MCR.SLEEP@1 mirrors into MSR.SLAK@1.
+                let mut msr = view.get(MSR);
+                if w & (1 << 1) != 0 {
+                    msr |= 1 << 1;
+                } else {
+                    msr &= !(1 << 1);
+                }
+                view.set(MSR, msr);
                 w
             }
             TSR => {
@@ -573,15 +581,20 @@ impl Behavior for CanBehavior {
                 word
             }
             RF0R => {
-                let w = view.merged(offset, val, shift);
-                if w & RFOM0 != 0 {
+                let lane = u32::from(val) << shift;
+                // FULL@3 and FOVR@4 are rc_w1 (RM0008 §24.9.4).
+                let cleared = view.get(RF0R) & !(lane & ((1 << 3) | (1 << 4)));
+                view.set(RF0R, cleared);
+                if lane & RFOM0 != 0 {
                     self.release_front(view, 0);
                 }
                 view.get(RF0R)
             }
             RF1R => {
-                let w = view.merged(offset, val, shift);
-                if w & RFOM1 != 0 {
+                let lane = u32::from(val) << shift;
+                let cleared = view.get(RF1R) & !(lane & ((1 << 3) | (1 << 4)));
+                view.set(RF1R, cleared);
+                if lane & RFOM1 != 0 {
                     self.release_front(view, 1);
                 }
                 view.get(RF1R)
