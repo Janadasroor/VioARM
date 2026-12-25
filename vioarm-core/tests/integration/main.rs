@@ -56,6 +56,7 @@ mod g4_audit_p1;
 mod g4_audit_p2;
 mod golden_traces;
 mod h743_closeout;
+mod h7_audit_p0a;
 mod hooks_coverage;
 mod host_channels;
 mod i2c_eeprom;

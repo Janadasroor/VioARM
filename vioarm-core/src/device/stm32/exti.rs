@@ -19,12 +19,23 @@ use crate::error::BusError;
 use crate::mem::bus::Region;
 use std::sync::{Arc, Mutex};
 
-/// Register offsets within the controller, per the SVD.
+/// Register offsets within the F1/F4 controller, per the SVD.
 const IMR: u32 = 0x00;
 const RTSR: u32 = 0x08;
 const FTSR: u32 = 0x0C;
 const SWIER: u32 = 0x10;
 const PR: u32 = 0x14;
+
+/// Register offsets within the STM32H7 3-bank EXTI controller (RM0433 §20).
+const H7_RTSR1: u32 = 0x00;
+const H7_FTSR1: u32 = 0x04;
+const H7_SWIER1: u32 = 0x08;
+const H7_SWIER2: u32 = 0x28;
+const H7_SWIER3: u32 = 0x48;
+const H7_CPUIMR1: u32 = 0x80;
+const H7_CPUPR1: u32 = 0x88;
+const H7_CPUPR2: u32 = 0x98;
+const H7_CPUPR3: u32 = 0xA8;
 
 /// The edge-detection logic the SVD cannot express.
 #[derive(Clone, Debug, Default)]
@@ -40,6 +51,8 @@ struct ExtiBehavior {
     analog_prev: bool,
     /// Whether `analog_prev` has been established against the bus yet.
     analog_valid: bool,
+    /// STM32H7 3-bank EXTI (`CPUIMR1` present at `0x80`).
+    is_h7: bool,
 }
 
 impl ExtiBehavior {
@@ -49,8 +62,15 @@ impl ExtiBehavior {
             let old = self.level;
             let rising = value & !old;
             let falling = old & !value;
-            let pr = view.get(PR) | (rising & view.get(RTSR)) | (falling & view.get(FTSR));
-            view.set(PR, pr);
+            if self.is_h7 {
+                let pr = view.get(H7_CPUPR1)
+                    | (rising & view.get(H7_RTSR1))
+                    | (falling & view.get(H7_FTSR1));
+                view.set(H7_CPUPR1, pr);
+            } else {
+                let pr = view.get(PR) | (rising & view.get(RTSR)) | (falling & view.get(FTSR));
+                view.set(PR, pr);
+            }
         }
         self.level = value;
         self.level_valid = true;
@@ -65,6 +85,25 @@ impl Behavior for ExtiBehavior {
         val: u8,
         shift: u32,
     ) -> u32 {
+        if self.is_h7 {
+            let bits = u32::from(val) << shift;
+            match offset {
+                H7_SWIER1 => {
+                    view.set(H7_CPUPR1, view.get(H7_CPUPR1) | bits);
+                    return 0;
+                }
+                H7_SWIER2 => {
+                    view.set(H7_CPUPR2, view.get(H7_CPUPR2) | bits);
+                    return 0;
+                }
+                H7_SWIER3 => {
+                    view.set(H7_CPUPR3, view.get(H7_CPUPR3) | bits);
+                    return 0;
+                }
+                H7_CPUPR1 | H7_CPUPR2 | H7_CPUPR3 => return view.get(offset) & !bits,
+                _ => return view.merged(offset, val, shift),
+            }
+        }
         match offset {
             // SWIER: writing 1 to a line sets that line pending.
             SWIER => view.set(PR, view.get(PR) | (u32::from(val) << shift)),
@@ -77,7 +116,11 @@ impl Behavior for ExtiBehavior {
 
     fn pending(&self, view: &Registers<&[u32]>) -> u32 {
         // Only EXTI line 0 is wired; it asserts while masked and pending.
-        u32::from(view.get(PR) & view.get(IMR) & 1 != 0)
+        if self.is_h7 {
+            u32::from(view.get(H7_CPUPR1) & view.get(H7_CPUIMR1) & 1 != 0)
+        } else {
+            u32::from(view.get(PR) & view.get(IMR) & 1 != 0)
+        }
     }
 
     fn tick(&mut self, view: &mut Registers<&mut [u32]>, _delta: u64) {
@@ -148,8 +191,10 @@ impl Exti {
     #[must_use]
     pub fn for_device<D: Device>() -> Self {
         let def = D::peripheral("EXTI").expect("generated tables contain EXTI");
+        let mut behavior = ExtiBehavior::default();
+        behavior.is_h7 = def.registers.iter().any(|r| r.name == "CPUIMR1");
         Self {
-            inner: RegisterFile::new(def, ExtiBehavior::default()),
+            inner: RegisterFile::new(def, behavior),
         }
     }
 

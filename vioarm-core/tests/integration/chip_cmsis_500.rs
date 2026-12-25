@@ -141,15 +141,15 @@ fn h7_ram_sum_is_exact() {
     assert_eq!(mem.read_word(0x2000_0000).unwrap(), 0xDEAD_BEEF);
     mem.write_word(0x2000_0000 + 0x1_FFFC, 0x1234).unwrap();
     assert_eq!(mem.read_word(0x2000_0000 + 0x1_FFFC).unwrap(), 0x1234);
-    // AXI at 0x24000000 should be 384K (0x60000)
+    // AXI at 0x24000000 should be 512K (0x80000, RM0433 Table 7)
     mem.write_word(0x2400_0000, 0xBEEF_DEAD).unwrap();
     assert_eq!(mem.read_word(0x2400_0000).unwrap(), 0xBEEF_DEAD);
-    mem.write_word(0x2400_0000 + 0x5_FFFC, 0x5678).unwrap();
-    assert_eq!(mem.read_word(0x2400_0000 + 0x5_FFFC).unwrap(), 0x5678);
+    mem.write_word(0x2400_0000 + 0x7_FFFC, 0x5678).unwrap();
+    assert_eq!(mem.read_word(0x2400_0000 + 0x7_FFFC).unwrap(), 0x5678);
     // One past AXI should be Reserved (no backing) — gap before SRAM1 at 0x30000000
     assert!(
         matches!(
-            mem.read(0x2400_0000 + 0x60000),
+            mem.read(0x2400_0000 + 0x80000),
             Err(vioarm_core::error::BusError::Reserved)
         ),
         "one past AXI must be Reserved"

@@ -10613,22 +10613,28 @@ pub fn stm32g474xx() -> BoardMemory {
 
 /// STM32H743 (H7, Cortex-M7) flash size in bytes (2 MiB).
 pub const STM32_H743_FLASH_LEN: u32 = 0x0020_0000;
-/// STM32H743 RAM size in bytes (384 KiB AXI + 128 KiB DTCM).
-pub const STM32_H743_RAM_LEN: u32 = 0x0008_0000;
+/// STM32H743 primary RAM size in bytes (512 KiB AXI + 128 KiB DTCM = 640 KiB; RM0433 Table 7).
+pub const STM32_H743_RAM_LEN: u32 = 0x000A_0000;
 /// An STM32H743 board: the H7 line with `Stm32h743` tables.
 #[must_use]
 pub fn stm32h743() -> BoardMemory {
     use crate::device::svd::stm32h743::Stm32h743;
-    // H7 memory: ITCM alias at 0x00000000, DTCM 128K at 0x20000000, AXI SRAM 384K at 0x24000000 (=0x80000 total with DTCM), SRAM1/2, ext SDRAM/QSPI
-    // Prompt requires DTCMRAM 0x20000+RAM_D1 0x60000=0x80000 exact for H743.
+    // RM0433 Table 7: DTCM 128K, AXI SRAM 512K, SRAM1 128K, SRAM2 128K, SRAM3 32K,
+    // SRAM4 64K, Backup SRAM 4K, plus external SDRAM/QSPI/OCTOSPI2 and OTP.
     const DTCM_BASE: u32 = 0x2000_0000;
     const DTCM_LEN: u32 = 0x0002_0000;
     const AXI_BASE: u32 = 0x2400_0000;
-    const AXI_LEN: u32 = 0x0006_0000;
+    const AXI_LEN: u32 = 0x0008_0000;
     const SRAM1_BASE: u32 = 0x3000_0000;
     const SRAM1_LEN: u32 = 0x0002_0000;
     const SRAM2_BASE: u32 = 0x3002_0000;
     const SRAM2_LEN: u32 = 0x0002_0000;
+    const SRAM3_BASE: u32 = 0x3004_0000;
+    const SRAM3_LEN: u32 = 0x0000_8000;
+    const SRAM4_BASE: u32 = 0x3800_0000;
+    const SRAM4_LEN: u32 = 0x0001_0000;
+    const BKPSRAM_BASE: u32 = 0x3880_0000;
+    const BKPSRAM_LEN: u32 = 0x0000_1000;
     const FMC_SDRAM_BASE: u32 = 0xC000_0000;
     const FMC_SDRAM_LEN: u32 = 0x0080_0000;
     const QSPI_BASE: u32 = 0x9000_0000;
@@ -10645,6 +10651,9 @@ pub fn stm32h743() -> BoardMemory {
             AXI_BASE,
             SRAM1_BASE,
             SRAM2_BASE,
+            SRAM3_BASE,
+            SRAM4_BASE,
+            BKPSRAM_BASE,
             FMC_SDRAM_BASE,
             QSPI_BASE,
             OCTOSPI2_BASE,
@@ -10657,6 +10666,9 @@ pub fn stm32h743() -> BoardMemory {
             AXI_LEN,
             SRAM1_LEN,
             SRAM2_LEN,
+            SRAM3_LEN,
+            SRAM4_LEN,
+            BKPSRAM_LEN,
             FMC_SDRAM_LEN,
             QSPI_LEN,
             OCTOSPI2_LEN,

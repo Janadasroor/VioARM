@@ -783,10 +783,18 @@ impl Behavior for RccBehavior {
                 0
             };
             let csi = if value & CSION != 0 { CSIRDY } else { 0 };
-            value | HSION | self.hsi_rdy | hse | pll | pll2 | pll3 | csi
+            let h7_extra = if self.family == RccFamily::H7 {
+                let hsi48 = if value & (1 << 12) != 0 { 1 << 13 } else { 0 };
+                // D1CKRDY (bit 14) and D2CKRDY (bit 15) are ready on active domains.
+                hsi48 | (1 << 14) | (1 << 15)
+            } else {
+                0
+            };
+            value | HSION | self.hsi_rdy | hse | pll | pll2 | pll3 | csi | h7_extra
         } else if (offset == CSR_F1_OFFSET && self.family == RccFamily::F1)
             || (offset == CSR_F4_OFFSET && self.family == RccFamily::F4)
             || (offset == CSR_G4_OFFSET && self.family == RccFamily::G4)
+            || (offset == 0x74 && self.family == RccFamily::H7)
         {
             // LSI ready follows LSION after the modeled startup delay.
             if value & LSION != 0 && self.lsi_startup == 0 {
@@ -797,6 +805,7 @@ impl Behavior for RccBehavior {
         } else if (offset == BDCR_F4_OFFSET && self.family == RccFamily::F4)
             || (offset == BDCR_G4_OFFSET && self.family == RccFamily::G4)
             || (offset == CRRCR_G4_OFFSET && self.family == RccFamily::G4)
+            || (offset == 0x70 && self.family == RccFamily::H7)
         {
             // LSE ready follows LSEON on F4 BDCR so HAL_RCC_OscConfig exits.
             if value & LSEON != 0 {
@@ -855,6 +864,18 @@ impl Behavior for RccBehavior {
                 }
                 if word & CSR_G4_RMVF != 0 {
                     return word & !(CSR_RESET_FLAGS | CSR_G4_RMVF);
+                }
+            }
+            (RccFamily::H7, 0x74) => {
+                let old = view.get(0x74);
+                if old & LSION == 0 && word & LSION != 0 {
+                    self.lsi_startup = LSI_STARTUP_TICKS;
+                }
+            }
+            (RccFamily::H7, 0xD0) => {
+                // H7 RSR@0xD0 RMVF (bit 16): clears reset cause flags (bits 17..31).
+                if word & (1 << 16) != 0 {
+                    return word & 0x0000_FFFF;
                 }
             }
             (RccFamily::G4, CFGR_F4_OFFSET) => {

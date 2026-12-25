@@ -19,6 +19,9 @@ const PVD_LADDER_MV: [u32; 8] = [2200, 2300, 2400, 2500, 2600, 2700, 2800, 2900]
 #[derive(Debug, Default)]
 struct PwrBehavior {
     vdd: Option<Arc<Mutex<VddState>>>,
+    /// STM32H7 PWR (`D3CR` present at `0x18`): `CSR1.ACTVOSRDY@13`,
+    /// `D3CR.VOSRDY@13`, `CR2.BRRDY@16`, `CR3.USB33RDY@26`, `CPUCR.CSSF@9`.
+    is_h7: bool,
 }
 
 impl PwrBehavior {
@@ -48,6 +51,14 @@ impl Behavior for PwrBehavior {
         val: u8,
         shift: u32,
     ) -> u32 {
+        if self.is_h7 {
+            let word = view.merged(offset, val, shift);
+            // H7 CPUCR@0x10 CSSF (bit 9): write-1 clears STOPF/SBF and self-clears.
+            if offset == 0x10 && word & (1 << 9) != 0 {
+                return word & !(1 << 9);
+            }
+            return word;
+        }
         // CWUF (CR bit 2) write-1 clears WUF (CSR bit 0) — handle generically
         // by inspecting the tables: CR at offset 0x00, CSR at 0x04 on F1.
         if offset == 0x00 {
@@ -90,6 +101,38 @@ impl Behavior for PwrBehavior {
     }
 
     fn on_read(&mut self, view: &mut Registers<&mut [u32]>, offset: u32, value: u32) -> u32 {
+        if self.is_h7 {
+            return match offset {
+                // CSR1@0x04: ACTVOSRDY (bit 13) + ACTVOS[15:14] mirrored from D3CR.VOS[15:14].
+                0x04 => {
+                    let vos = view.try_get(0x18).unwrap_or(0) & (0x3 << 14);
+                    let mut out = (value & !(0x3 << 14)) | vos | (1 << 13);
+                    if self.pvd_tripped(view) {
+                        out |= 1 << 4;
+                    }
+                    out
+                }
+                // CR2@0x08: BREN (bit 0) -> BRRDY (bit 16).
+                0x08 => {
+                    if value & 1 != 0 {
+                        value | (1 << 16)
+                    } else {
+                        value & !(1 << 16)
+                    }
+                }
+                // CR3@0x0C: USB33DEN (bit 24) -> USB33RDY (bit 26).
+                0x0C => {
+                    if value & (1 << 24) != 0 {
+                        value | (1 << 26)
+                    } else {
+                        value & !(1 << 26)
+                    }
+                }
+                // D3CR@0x18: VOSRDY (bit 13) ready for voltage scaling loops.
+                0x18 => value | (1 << 13),
+                _ => value,
+            };
+        }
         if offset == 0x14 && view.try_get(0x18).is_some() {
             let mut out = value & !(1 << 10);
             if self.pvd_tripped(view) {
@@ -142,8 +185,10 @@ impl Pwr {
     #[must_use]
     pub fn new_for<D: Device>() -> Self {
         let def = D::peripheral("PWR").expect("generated tables contain PWR");
+        let mut behavior = PwrBehavior::default();
+        behavior.is_h7 = def.registers.iter().any(|r| r.name == "D3CR");
         Self {
-            inner: RegisterFile::new(def, PwrBehavior::default()),
+            inner: RegisterFile::new(def, behavior),
         }
     }
 
