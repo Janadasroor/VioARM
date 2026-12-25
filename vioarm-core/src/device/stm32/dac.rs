@@ -54,6 +54,8 @@ const CR_MAMP2_SHIFT: u32 = 24;
 #[derive(Debug)]
 struct DacBehavior {
     requests: Option<Arc<Mutex<DmaRequests>>>,
+    ch1_dma: Vec<(u8, u8)>,
+    ch2_dma: Vec<(u8, u8)>,
     /// Waveform state per channel: triangle counter + direction, and the
     /// noise LFSR (reset seed `0xAAA`).
     tri1: u16,
@@ -80,6 +82,9 @@ impl Default for DacBehavior {
     fn default() -> Self {
         Self {
             requests: None,
+            // Default RM0008 Table 79: DAC_CH1 -> DMA2 Ch3, DAC_CH2 -> DMA2 Ch4.
+            ch1_dma: vec![(1, 3)],
+            ch2_dma: vec![(1, 4)],
             tri1: 0,
             tri1_up: true,
             lfsr1: LFSR_SEED,
@@ -230,12 +235,13 @@ impl DacBehavior {
         self.publish(out);
     }
 
-    fn assert_dma(&self, ch: u8) {
+    fn assert_dma(&self, is_ch2: bool) {
         if let Some(req) = &self.requests {
-            // RM0008 Table 79: DAC_CH1 -> DMA2 Ch3, DAC_CH2 -> DMA2 Ch4 (controller 1).
-            req.lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .request(1, ch, true);
+            let routes = if is_ch2 { &self.ch2_dma } else { &self.ch1_dma };
+            let mut guard = req.lock().unwrap_or_else(|e| e.into_inner());
+            for &(ctrl, ch) in routes {
+                guard.request(ctrl, ch, true);
+            }
         }
     }
 }
@@ -272,7 +278,7 @@ impl Behavior for DacBehavior {
                     let sw1 = tsel1 == 0 || (self.tsel1_mask == 0x7 && tsel1 == 7);
                     if cr & CR_EN1 != 0 && cr & self.ten1_bit != 0 && sw1 {
                         if cr & CR_DMAEN1 != 0 {
-                            self.assert_dma(3);
+                            self.assert_dma(false);
                         } else if (cr >> CR_WAVE1_SHIFT) & 0x3 != 0 {
                             self.step_wave1(view);
                         } else {
@@ -288,7 +294,7 @@ impl Behavior for DacBehavior {
                     let sw2 = tsel2 == 0 || (self.tsel2_mask == 0x7 && tsel2 == 7);
                     if cr & CR_EN2 != 0 && cr & self.ten2_bit != 0 && sw2 {
                         if cr & CR_DMAEN2 != 0 {
-                            self.assert_dma(4);
+                            self.assert_dma(true);
                         } else if (cr >> CR_WAVE2_SHIFT) & 0x3 != 0 {
                             self.step_wave2(view);
                         } else if let Some(v) = view.try_get(DHR12R2) {
@@ -397,6 +403,22 @@ impl Dac {
         Self {
             inner: RegisterFile::new(def, beh),
         }
+    }
+
+    /// Attach routed DMA request lines for channel 1 and channel 2
+    /// (e.g., STM32L4 RM0351 Tables 41–42 `CSELR` IDs on `DMAMUX_BUS`).
+    #[must_use]
+    pub fn with_dma_routes(
+        mut self,
+        requests: Arc<Mutex<DmaRequests>>,
+        ch1: &[(u8, u8)],
+        ch2: &[(u8, u8)],
+    ) -> Self {
+        let beh = self.inner.behavior_mut();
+        beh.requests = Some(requests);
+        beh.ch1_dma = ch1.to_vec();
+        beh.ch2_dma = ch2.to_vec();
+        self
     }
 
     /// Publish converted outputs to the shared analog bus (feeds ADC/COMP

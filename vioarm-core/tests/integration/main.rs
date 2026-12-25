@@ -72,6 +72,7 @@ mod i2c_eeprom;
 mod l476_closeout;
 mod l4_audit_p0a;
 mod l4_audit_p0b;
+mod l4_audit_p1_p2;
 mod m33_boards;
 mod m3_cycle;
 mod micropython_repl;

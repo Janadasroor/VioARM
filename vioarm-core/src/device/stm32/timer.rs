@@ -76,6 +76,12 @@ const CC1IF: u32 = 1 << 1;
 const CC2IF: u32 = 1 << 2;
 const CC3IF: u32 = 1 << 3;
 const CC4IF: u32 = 1 << 4;
+const COMG: u32 = 1 << 5;
+const TG: u32 = 1 << 6;
+const COMIE: u32 = 1 << 5;
+const TIE: u32 = 1 << 6;
+const COMIF: u32 = 1 << 5;
+const TIF: u32 = 1 << 6;
 const CC1E: u32 = 1 << 0;
 const CC2E: u32 = 1 << 4;
 const CC3E: u32 = 1 << 8;
@@ -579,6 +585,13 @@ impl Behavior for TimerBehavior {
                     }
                 }
             }
+            // RM0351 §26.4.6: COMG sets SR.COMIF (bit 5); TG sets SR.TIF (bit 6).
+            if bits & COMG != 0 {
+                view.set(SR, view.get(SR) | COMIF);
+            }
+            if bits & TG != 0 {
+                view.set(SR, view.get(SR) | TIF);
+            }
             // CCxG force generates compare event.
             for (ch, bit) in [(0, CC1G), (1, CC2G), (2, CC3G), (3, CC4G)] {
                 if bits & bit != 0 {
@@ -678,6 +691,7 @@ impl Behavior for TimerBehavior {
             || (sr & CC3IF != 0 && dier & CC3IE != 0)
             || (sr & CC4IF != 0 && dier & CC4IE != 0);
         let brk = sr & BIF != 0 && dier & BIE != 0;
+        let trg_com = (sr & COMIF != 0 && dier & COMIE != 0) || (sr & TIF != 0 && dier & TIE != 0);
         if self.multi_irq {
             let mut mask = 0u32;
             if brk {
@@ -686,12 +700,15 @@ impl Behavior for TimerBehavior {
             if uie {
                 mask |= 1 << 1; // UP
             }
+            if trg_com {
+                mask |= 1 << 2; // TRG_COM
+            }
             if cc {
                 mask |= 1 << 3; // CC
             }
             return mask;
         }
-        u32::from(uie || brk || cc)
+        u32::from(uie || brk || trg_com || cc)
     }
 
     fn drive_inputs(&mut self, view: &mut Registers<&mut [u32]>, value: u32) {
@@ -741,6 +758,9 @@ pub struct Timer {
     /// lists break first, so its update event routes to line 1 (`TIM1_UP`);
     /// the general/basic timers have a single line at index 0.
     irq_line: u32,
+    /// Optional NVIC IRQ override for timers whose shared IRQ lives on another
+    /// peripheral's SVD entry (e.g., STM32L4 TIM15/16/17 sharing TIM1 IRQs 24–26).
+    irq_override: Option<u8>,
 }
 
 impl Timer {
@@ -1071,6 +1091,7 @@ impl Timer {
             inner: RegisterFile::new(def, beh),
             name,
             irq_line,
+            irq_override: None,
         }
     }
     /// Generic `TIMx` by name (e.g. `TIM15`) — 16-bit except `TIM2`/`TIM5` 32-bit.
@@ -1134,6 +1155,13 @@ impl Timer {
         self
     }
 
+    /// Override the NVIC IRQ number (external IRQ `0..239`, mapped to exception `16 + irq`).
+    #[must_use]
+    pub fn with_irq(mut self, irq: u8) -> Self {
+        self.irq_override = Some(irq);
+        self
+    }
+
     /// Share the analog bus: `SMCR.SMS=111` counts its TI2 rising edges
     /// through the Schmitt path (WP-R4). Unset bus keeps the digital path.
     #[must_use]
@@ -1191,6 +1219,9 @@ impl Peripheral for Timer {
 
 impl InterruptSource for Timer {
     fn exception_number(&self) -> Option<u8> {
+        if let Some(irq) = self.irq_override {
+            return Some(16 + irq);
+        }
         // The advanced TIM1's first table line is the break interrupt; the
         // update event belongs to the line the constructor stored (1 = UP).
         self.inner.exception_for_line(self.irq_line)

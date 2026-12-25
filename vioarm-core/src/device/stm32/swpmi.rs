@@ -50,9 +50,10 @@ impl Behavior for SwpmiBehavior {
         }
     }
     fn pending(&self, view: &Registers<&[u32]>) -> u32 {
+        // RM0351 §41.5.5: IER@0x14 bits 0..=8 mask ISR@0x0C bits 0..=8 1-for-1.
         let sr = view.get(0x0C);
-        let cr = view.get(0x00);
-        u32::from(sr & ISR_RXNE != 0 && cr & CR_SWPACT != 0)
+        let ier = view.try_get(0x14).unwrap_or(0);
+        u32::from((sr & ier & 0x1FF) != 0)
     }
     fn reset(&mut self) {
         self.pending = false;

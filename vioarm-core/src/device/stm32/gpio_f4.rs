@@ -25,12 +25,17 @@ use std::sync::{Arc, Mutex};
 const MODER: u32 = 0x00;
 /// Output type register: bit set means open-drain.
 const OTYPER: u32 = 0x04;
+const OSPEEDR: u32 = 0x08;
 /// Pull-up/pull-down register: 0 none, 1 up, 2 down per pin pair.
 const PUPDR: u32 = 0x0C;
 const IDR: u32 = 0x10;
 const ODR: u32 = 0x14;
 const BSRR: u32 = 0x18;
+const LCKR: u32 = 0x1C;
+const AFRL: u32 = 0x20;
+const AFRH: u32 = 0x24;
 const BRR: u32 = 0x28;
+const LCKK: u32 = 1 << 16;
 
 /// The cross-register side effects the SVD cannot express.
 #[derive(Clone, Debug, Default)]
@@ -43,6 +48,12 @@ struct Gpio4Behavior {
     analog_bus: Option<Arc<Mutex<AnalogBusState>>>,
     /// Previous bus-derived level (Schmitt holds between thresholds).
     analog_prev: Cell<bool>,
+    /// RM0351 §8.5.8 / RM0090 §8.4.8 `LCKR` lock sequence FSM:
+    /// 0 = idle, 1 = wrote LCKK=1, 2 = wrote LCKK=0, 3 = wrote LCKK=1 (awaiting read),
+    /// 4 = locked until reset.
+    lckr_step: u8,
+    lckr_staged: u16,
+    locked_mask: u16,
 }
 
 impl Gpio4Behavior {
@@ -139,8 +150,71 @@ impl Behavior for Gpio4Behavior {
                 view.set(ODR, odr & !(u32::from(val) << shift));
             }
             return 0;
+        } else if offset == LCKR {
+            self.bsrr_set = 0;
+            if self.lckr_step == 4 {
+                return LCKK | u32::from(self.locked_mask);
+            }
+            let merged = view.merged(offset, val, shift) & 0x0001_FFFF;
+            if shift == 16 {
+                let lckk = (val & 1) != 0;
+                let pins = (merged & 0xFFFF) as u16;
+                match (self.lckr_step, lckk) {
+                    (0, true) => {
+                        self.lckr_step = 1;
+                        self.lckr_staged = pins;
+                    }
+                    (1, false) if pins == self.lckr_staged => {
+                        self.lckr_step = 2;
+                    }
+                    (2, true) if pins == self.lckr_staged => {
+                        self.lckr_step = 3;
+                    }
+                    (_, true) => {
+                        self.lckr_step = 1;
+                        self.lckr_staged = pins;
+                    }
+                    _ => {
+                        self.lckr_step = 0;
+                    }
+                }
+                return merged & !LCKK;
+            }
+            return merged & !LCKK;
         } else {
             self.bsrr_set = 0;
+            if self.lckr_step == 4 && self.locked_mask != 0 {
+                let merged = view.merged(offset, val, shift);
+                let old = view.get(offset);
+                match offset {
+                    MODER | OSPEEDR | PUPDR => {
+                        let mut out = merged;
+                        for pin in 0..16u32 {
+                            if (self.locked_mask >> pin) & 1 != 0 {
+                                let mask = 0x3u32 << (pin * 2);
+                                out = (out & !mask) | (old & mask);
+                            }
+                        }
+                        return out;
+                    }
+                    OTYPER => {
+                        let mask = u32::from(self.locked_mask);
+                        return (merged & !mask) | (old & mask);
+                    }
+                    AFRL | AFRH => {
+                        let base_pin = if offset == AFRL { 0u32 } else { 8u32 };
+                        let mut out = merged;
+                        for lane in 0..8u32 {
+                            if (self.locked_mask >> (base_pin + lane)) & 1 != 0 {
+                                let mask = 0xFu32 << (lane * 4);
+                                out = (out & !mask) | (old & mask);
+                            }
+                        }
+                        return out;
+                    }
+                    _ => {}
+                }
+            }
         }
         view.merged(offset, val, shift)
     }
@@ -148,6 +222,18 @@ impl Behavior for Gpio4Behavior {
     fn on_read(&mut self, view: &mut Registers<&mut [u32]>, offset: u32, value: u32) -> u32 {
         if offset == IDR {
             self.idr(view)
+        } else if offset == LCKR {
+            if self.lckr_step == 3 {
+                self.locked_mask = self.lckr_staged;
+                self.lckr_step = 4;
+                let locked = LCKK | u32::from(self.locked_mask);
+                view.set(LCKR, locked);
+                locked
+            } else if self.lckr_step == 4 {
+                LCKK | u32::from(self.locked_mask)
+            } else {
+                value & !LCKK
+            }
         } else {
             value
         }
@@ -155,7 +241,11 @@ impl Behavior for Gpio4Behavior {
 
     fn reset(&mut self) {
         self.input = 0;
+        self.bsrr_set = 0;
         self.analog_prev.set(false);
+        self.lckr_step = 0;
+        self.lckr_staged = 0;
+        self.locked_mask = 0;
         // The shared bus survives: it is host-owned.
     }
 

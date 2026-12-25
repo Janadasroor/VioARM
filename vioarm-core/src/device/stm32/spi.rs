@@ -201,16 +201,20 @@ impl Default for SpiBehavior {
 }
 
 impl SpiBehavior {
+    /// Whether the active frame size is wider than 8 bits (`CR2.DS > 7` on SPI v2,
+    /// `CR1.DFF` on legacy F1/F4).
+    const fn is_16bit(&self, cr1: u32, cr2: u32) -> bool {
+        if self.v2 {
+            ((cr2 >> 8) & 0xF) > 7
+        } else {
+            cr1 & DFF != 0
+        }
+    }
+
     /// The `DR` byte lane whose write completes the frame and starts the shift
     /// (lane 0 for 8-bit frames, lane 1 for 16-bit).
     const fn frame_lane(&self, cr1: u32, cr2: u32) -> u32 {
-        if self.v2 {
-            if ((cr2 >> 8) & 0xF) > 7 {
-                8
-            } else {
-                0
-            }
-        } else if cr1 & DFF != 0 {
+        if self.is_16bit(cr1, cr2) {
             8
         } else {
             0
@@ -305,7 +309,9 @@ impl Behavior for SpiBehavior {
             // writes bytes or halfwords; only the frame lane stages).
             // `TXE`/`RXNE` are untouched: transmission is paced by the
             // controller's clocks, reception flags below.
-            let lane = self.frame_lane(cr1, view.get(CR2));
+            let cr2 = view.get(CR2);
+            let is16 = self.is_16bit(cr1, cr2);
+            let lane = self.frame_lane(cr1, cr2);
             if !i2s && cr1 & (SPE | MSTR) == SPE && shift == lane {
                 self.mosi.push(val);
                 self.slave_staged = true;
@@ -322,7 +328,7 @@ impl Behavior for SpiBehavior {
                 // the request self-clears (RM0008 §26.3.8).
                 let (tx_byte, keep_crcnext) = if cr1 & CRCEN != 0 && cr1 & CRCNEXT != 0 {
                     (
-                        if cr1 & DFF != 0 {
+                        if is16 {
                             (self.tx_crc >> 8) as u8
                         } else {
                             (self.tx_crc & 0xFF) as u8
@@ -339,7 +345,7 @@ impl Behavior for SpiBehavior {
                 } else {
                     self.crc_send_pending = false;
                 }
-                let tx_word = if cr1 & DFF != 0 {
+                let tx_word = if is16 {
                     (word & 0xFFFF) as u16
                 } else {
                     u16::from(tx_byte)
@@ -461,11 +467,12 @@ impl Behavior for SpiBehavior {
         // `OVR` latches and the newcomer is lost.
         self.transfer = None;
         let cr1 = view.get(CR1);
-        let dff16 = cr1 & DFF != 0;
+        let cr2 = view.get(CR2);
+        let is16 = self.is_16bit(cr1, cr2);
         if cr1 & CRCEN != 0 {
             let poly = (view.get(CRCPOLY) & 0xFFFF) as u16;
-            self.tx_crc = crc_step(self.tx_crc, transfer.tx_byte, poly, dff16);
-            self.rx_crc = crc_step(self.rx_crc, self.rx_byte, poly, dff16);
+            self.tx_crc = crc_step(self.tx_crc, transfer.tx_byte, poly, is16);
+            self.rx_crc = crc_step(self.rx_crc, self.rx_byte, poly, is16);
         }
         let overrun = view.get(SR) & RXNE != 0;
         if overrun {
@@ -473,7 +480,7 @@ impl Behavior for SpiBehavior {
             view.set(SR, view.get(SR) | OVR);
             view.set(
                 DR,
-                if dff16 && !self.v2 {
+                if is16 {
                     u32::from(self.rx_data_word)
                 } else {
                     u32::from(self.rx_data)
@@ -484,7 +491,7 @@ impl Behavior for SpiBehavior {
             self.rx_data_word = self.rx_word;
             view.set(
                 DR,
-                if dff16 && !self.v2 {
+                if is16 {
                     u32::from(self.rx_word)
                 } else {
                     u32::from(self.rx_byte)
@@ -493,7 +500,7 @@ impl Behavior for SpiBehavior {
             view.set(SR, view.get(SR) | RXNE);
         }
         view.set(SR, (view.get(SR) & !BSY) | TXE);
-        if dff16 && !self.v2 {
+        if is16 {
             self.mosi.push((transfer.tx_word >> 8) as u8);
             self.mosi.push((transfer.tx_word & 0xFF) as u8);
         } else {

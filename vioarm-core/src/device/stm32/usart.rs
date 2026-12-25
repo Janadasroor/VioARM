@@ -134,6 +134,8 @@ struct UsartBehavior {
     clken_bit: Option<u32>,
     abren_bit: Option<u32>,
     abrf_bit: Option<u32>,
+    /// True after firmware clears `ISR.TC` via `ICR.TCCF` until the next TX or disable.
+    tc_cleared: bool,
 }
 
 impl Default for UsartBehavior {
@@ -169,6 +171,7 @@ impl Default for UsartBehavior {
             icr_fecf: FE_FALLBACK,
             icr_pecf: PE_FALLBACK,
             sr_armed: false,
+            tc_cleared: false,
         }
     }
 }
@@ -180,7 +183,9 @@ impl Behavior for UsartBehavior {
             let mut v = value & !(self.txe_bit | self.tc_bit);
             if let Some(cr1) = view.try_get(self.cr1_off) {
                 if cr1 & self.ue_bit != 0 {
-                    v |= self.tc_bit;
+                    if !self.tc_cleared {
+                        v |= self.tc_bit;
+                    }
                     if cr1 & self.te_bit != 0 {
                         v |= self.txe_bit;
                         if self.icr_off.is_some() {
@@ -243,6 +248,7 @@ impl Behavior for UsartBehavior {
             if shift == 0 {
                 if view.try_get(self.cr1_off).unwrap_or(0) & self.te_bit != 0 {
                     self.output.push(val);
+                    self.tc_cleared = false;
                 }
                 // A zero write to the data register acknowledges `RXNE`,
                 // matching the silicon rule that zero is not data.
@@ -287,6 +293,7 @@ impl Behavior for UsartBehavior {
                 }
                 if written & (1 << 6) != 0 {
                     sr &= !self.tc_bit;
+                    self.tc_cleared = true;
                 }
                 view.try_set(self.sr_off, sr);
             }
@@ -339,6 +346,7 @@ impl Behavior for UsartBehavior {
     fn reset(&mut self) {
         self.output.clear();
         self.sr_armed = false;
+        self.tc_cleared = false;
     }
 
     fn drive_inputs(&mut self, view: &mut Registers<&mut [u32]>, value: u32) {
@@ -895,6 +903,7 @@ impl Usart {
             icr_fecf,
             icr_pecf,
             sr_armed: false,
+            tc_cleared: false,
         };
         Self {
             inner: RegisterFile::new(def, behavior),

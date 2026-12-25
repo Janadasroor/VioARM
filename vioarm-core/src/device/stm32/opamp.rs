@@ -31,6 +31,7 @@ const PGA_GAIN_MAP: [u32; 8] = [2, 4, 8, 16, 32, 64, 64, 64];
 struct OpampCh {
     off: u32,
     en: u32,
+    has_opamode: bool,
     mode_shift: u32,
     gain_shift: u32,
     gain_width: u32,
@@ -50,8 +51,16 @@ impl OpampBehavior {
     /// Output for channel `c` from input millivolts (clamped to the rail).
     fn output_mv(&self, csr: u32, c: &OpampCh, mv: u32) -> u32 {
         let mode = (csr >> c.mode_shift) & 0x3;
-        let gain = if mode == 1 {
-            1 // follower (and standalone, ideally)
+        let gain = if c.has_opamode {
+            // RM0351 §21.5.1 (L4/L5/U5): OPAMODE 2 = PGA, 3 = follower (0 = standalone).
+            if mode == 2 {
+                let v = ((csr >> c.gain_shift) & ((1 << c.gain_width) - 1)) as usize;
+                PGA_GAIN_MAP[v.min(7)]
+            } else {
+                1
+            }
+        } else if mode == 1 {
+            1 // F3/G4/H7 VM_SEL=1 follower (and standalone, ideally)
         } else {
             let v = ((csr >> c.gain_shift) & ((1 << c.gain_width) - 1)) as usize;
             PGA_GAIN_MAP[v.min(7)]
@@ -151,13 +160,22 @@ impl Opamp {
                     .unwrap_or((0, 1))
             };
             let (en, _) = bit(&[&format!("OPAMP{n}_EN"), "OPAEN", "EN"]);
-            let (mode, _) = bit(&["VM_SEL"]);
+            let opamode = reg
+                .fields
+                .iter()
+                .find(|f| f.name == "OPAMODE" || f.name.ends_with("OPAMODE"))
+                .map(|f| u32::from(f.offset));
+            let (has_opamode, mode) = match opamode {
+                Some(off) => (true, off),
+                None => (false, bit(&["VM_SEL"]).0),
+            };
             let (gain, width) = bit(&["PGA_GAIN"]);
             let width = width.max(1);
             let cfg_mask = (1 << en) | (0x3 << mode) | (((1 << width) - 1) << gain);
             ch.push(OpampCh {
                 off: reg.offset,
                 en: 1 << en,
+                has_opamode,
                 mode_shift: mode,
                 gain_shift: gain,
                 gain_width: width,

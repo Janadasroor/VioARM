@@ -10370,9 +10370,15 @@ pub fn stm32l476() -> BoardMemory {
         if <Stm32l476 as crate::device::svd::Device>::peripheral(name).is_some() {
             if let Some(def) = crate::device::svd::stm32l476::peripheral(name) {
                 if !mem.window_claimed(def.base) {
-                    mem.attach(Box::new(
-                        crate::device::stm32::timer::Timer::new_for_name::<Stm32l476>(name),
-                    ));
+                    let mut t = crate::device::stm32::timer::Timer::new_for_name::<Stm32l476>(name);
+                    // RM0351 Table 46: TIM15/16/17 share TIM1 IRQs 24/25/26.
+                    match name {
+                        "TIM15" => t = t.with_irq(24),
+                        "TIM16" => t = t.with_irq(25),
+                        "TIM17" => t = t.with_irq(26),
+                        _ => {}
+                    }
+                    mem.attach(Box::new(t));
                     let _ = def.base;
                 }
             }
@@ -10520,24 +10526,41 @@ pub fn stm32l476() -> BoardMemory {
             Adc::adc3_for::<Stm32l476>()
                 .with_common(adc_common.clone())
                 .with_dma(
-                    dma_requests,
+                    dma_requests.clone(),
                     DmaRequests::DMAMUX_BUS,
                     DmaRequests::l4_cselr_id(0, 3, 0),
                 ),
         ));
     }
     if <Stm32l476 as crate::device::svd::Device>::peripheral("DAC").is_some() {
+        // RM0351 Tables 41–42: DAC1_CH1 -> DMA1 Ch3 sel 6 / DMA2 Ch4 sel 3;
+        // DAC1_CH2 -> DMA1 Ch4 sel 5 / DMA2 Ch5 sel 3.
         mem.attach(Box::new(
-            Dac::new_for::<Stm32l476>().with_analog_bus(mem.analog_handle()),
+            Dac::new_for::<Stm32l476>()
+                .with_analog_bus(mem.analog_handle())
+                .with_dma_routes(
+                    dma_requests,
+                    &[
+                        (DmaRequests::DMAMUX_BUS, DmaRequests::l4_cselr_id(0, 3, 6)),
+                        (DmaRequests::DMAMUX_BUS, DmaRequests::l4_cselr_id(1, 4, 3)),
+                    ],
+                    &[
+                        (DmaRequests::DMAMUX_BUS, DmaRequests::l4_cselr_id(0, 4, 5)),
+                        (DmaRequests::DMAMUX_BUS, DmaRequests::l4_cselr_id(1, 5, 3)),
+                    ],
+                ),
         ));
     }
     if <Stm32l476 as crate::device::svd::Device>::peripheral("COMP").is_some() {
-        mem.attach(Box::new(crate::device::stm32::comp::Comp::new_for::<
-            Stm32l476,
-        >()));
+        mem.attach(Box::new(
+            crate::device::stm32::comp::Comp::new_for::<Stm32l476>()
+                .with_analog_bus(mem.analog_handle()),
+        ));
     }
     if <Stm32l476 as crate::device::svd::Device>::peripheral("OPAMP").is_some() {
-        mem.attach(Box::new(Opamp::new_for::<Stm32l476>()));
+        mem.attach(Box::new(
+            Opamp::new_for::<Stm32l476>().with_bus(mem.analog_handle()),
+        ));
     }
     if <Stm32l476 as crate::device::svd::Device>::peripheral("TSC").is_some() {
         mem.attach(Box::new(
