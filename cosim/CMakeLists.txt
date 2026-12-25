@@ -66,10 +66,19 @@ target_include_directories(vioarm_cosim PRIVATE
 )
 # Link the cdylib by full path (never -l: the names must not collide).
 target_link_libraries(vioarm_cosim PRIVATE "${VIOARM_CDYLIB}")
+# Ensure Linux SONAME symlink (libvioarm_cosim.so.1) exists alongside the
+# cargo-built cdylib and embed BUILD_RPATH so ngspice dlopen needs no LD_LIBRARY_PATH.
+if(UNIX AND NOT APPLE)
+    set(VIOARM_CDYLIB_SONAME "${VIOARM_ROOT}/target/release/libvioarm_cosim.so.1")
+    if(NOT EXISTS "${VIOARM_CDYLIB_SONAME}")
+        file(CREATE_LINK "libvioarm_cosim.so" "${VIOARM_CDYLIB_SONAME}" SYMBOLIC)
+    endif()
+endif()
 set_target_properties(vioarm_cosim PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
     OUTPUT_NAME "vioarm_cosim_shim"
     PREFIX "lib"
+    BUILD_RPATH "${VIOARM_ROOT}/target/release;$ORIGIN"
 )
 target_compile_options(vioarm_cosim PRIVATE -Wall -Wextra)
 

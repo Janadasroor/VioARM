@@ -501,21 +501,25 @@ TESTS = {
 
 
 def build_shim():
-    if not os.path.exists(os.path.join(BUILD, "CMakeCache.txt")):
-        r = subprocess.run(["cmake", "-S", ".", "-B", "build"], cwd=ROOT,
-                           capture_output=True, text=True, timeout=300)
-        if r.returncode != 0:
-            print(r.stdout[-2000:])
-            print(r.stderr[-2000:])
-            raise SystemExit("cmake configure failed")
-    # Rust cdylib first, loudly: the CMake custom command for it proved
-    # unreliable (silently skipped rebuilds), so drive cargo here.
+    # Rust cdylib first, loudly: CMake requires target/release/libvioarm_cosim.so
+    # to exist at configure time, and a CMake custom command proved unreliable.
     r = subprocess.run(["cargo", "build", "--release", "-p", "vioarm-cosim"],
                        cwd=REPO, capture_output=True, text=True, timeout=900)
     if r.returncode != 0:
         print(r.stdout[-2000:])
         print(r.stderr[-2000:])
         raise SystemExit("cargo cdylib build failed")
+    if not os.path.exists(os.path.join(BUILD, "CMakeCache.txt")):
+        cmd = ["cmake", "-S", ".", "-B", "build"]
+        mx_root = os.environ.get("VIOMATRIXC_ROOT")
+        if mx_root:
+            cmd.append("-DVioMATRIXC_ROOT=%s" % mx_root)
+        r = subprocess.run(cmd, cwd=ROOT,
+                           capture_output=True, text=True, timeout=300)
+        if r.returncode != 0:
+            print(r.stdout[-2000:])
+            print(r.stderr[-2000:])
+            raise SystemExit("cmake configure failed")
     r = subprocess.run(["cmake", "--build", BUILD, "--target",
                         "vioarm_cosim", "vioarm_cm"],
                        cwd=ROOT, capture_output=True, text=True, timeout=900)

@@ -256,6 +256,10 @@ typedef struct VioArmBacktraceEntry {
  */
 typedef void (*VioArmEventCallback)(const struct VioArmEvent *event, void *ctx);
 
+#ifdef __cplusplus
+extern "C" {
+#endif // __cplusplus
+
 /**
  * Last error message for this thread (empty string if none). The pointer
  * stays valid until the next failing call on the same thread; copy it
@@ -699,5 +703,9 @@ int32_t vioarm_cosim_inject(struct VioArmHandle *handle,
 int32_t vioarm_cosim_set_event_callback(struct VioArmHandle *handle,
                                         VioArmEventCallback callback,
                                         void *ctx);
+
+#ifdef __cplusplus
+}  // extern "C"
+#endif  // __cplusplus
 
 #endif  /* VIOARM_COSIM_H */
