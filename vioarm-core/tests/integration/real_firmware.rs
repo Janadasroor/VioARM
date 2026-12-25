@@ -3999,16 +3999,22 @@ fn stm32h743_firmware_toggles_gpio() {
 
 const STM32H743_SPI_FW: &str = r#"
 #define RCC_APB2ENR 0x58024460u
-#define SPI1_CR1 0x40013000u
-#define SPI1_SR  0x40013008u
-#define SPI1_DR  0x4001300Cu
+#define SPI1_CR1  0x40013000u
+#define SPI1_CFG1 0x40013008u
+#define SPI1_CFG2 0x4001300Cu
+#define SPI1_SR   0x40013014u
+#define SPI1_TXDR 0x40013020u
+#define SPI1_RXDR 0x40013030u
 #define OUT 0x20000000u
 void reset(void) {
     *(volatile unsigned *)RCC_APB2ENR |= (1u<<12);
-    *(volatile unsigned *)SPI1_CR1 = (1u<<2) | (1u<<6);
-    *(volatile unsigned *)SPI1_DR = 0xAA;
-    while (!(*(volatile unsigned *)SPI1_SR & (1u<<0))) { }
-    *(volatile unsigned *)OUT = *(volatile unsigned *)SPI1_DR;
+    *(volatile unsigned *)SPI1_CFG1 = 7u; /* 8-bit DSIZE */
+    *(volatile unsigned *)SPI1_CFG2 = (1u<<22); /* MASTER */
+    *(volatile unsigned *)SPI1_CR1 = (1u<<0); /* SPE */
+    *(volatile unsigned *)SPI1_CR1 |= (1u<<9); /* CSTART */
+    *(volatile unsigned char *)SPI1_TXDR = 0xAA;
+    while (!(*(volatile unsigned *)SPI1_SR & (1u<<0))) { } /* RXP */
+    *(volatile unsigned *)OUT = *(volatile unsigned char *)SPI1_RXDR;
     __asm__ volatile("bkpt #0");
 }
 "#;

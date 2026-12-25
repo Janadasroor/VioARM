@@ -45,6 +45,26 @@ const TXCRCR: u32 = 0x18;
 /// `I2SCFGR` — audio mode repurposes the shift register.
 const I2SCFGR: u32 = 0x1C;
 
+/// SPI v3 (STM32H7, RM0433 §50) register offsets and status/control bits.
+const V3_CR1: u32 = 0x00;
+const V3_CFG1: u32 = 0x08;
+const V3_CFG2: u32 = 0x0C;
+const V3_IER: u32 = 0x10;
+const V3_SR: u32 = 0x14;
+const V3_IFCR: u32 = 0x18;
+const V3_TXDR: u32 = 0x20;
+const V3_RXDR: u32 = 0x30;
+const V3_SPE: u32 = 1 << 0;
+const V3_CSTART: u32 = 1 << 9;
+const V3_MASTER: u32 = 1 << 22;
+const V3_RXP: u32 = 1 << 0;
+const V3_TXP: u32 = 1 << 1;
+const V3_DXP: u32 = 1 << 2;
+const V3_EOT: u32 = 1 << 3;
+const V3_TXTF: u32 = 1 << 4;
+const V3_OVR: u32 = 1 << 6;
+const V3_TXC: u32 = 1 << 12;
+
 /// `CR1` bits.
 const SPE: u32 = 1 << 6;
 const MSTR: u32 = 1 << 2;
@@ -149,6 +169,9 @@ struct SpiBehavior {
     /// SPI v2 (F0/F3/L4/G4): `CR2.DS[11:8]` selects frame width instead of
     /// `CR1.DFF`, and `SR` exposes `FRLVL[10:9]`/`FTLVL[12:11]`.
     v2: bool,
+    /// SPI v3 (STM32H7): `CR1.SPE@0`/`CSTART@9`, `CFG1@0x08`, `CFG2@0x0C`,
+    /// `IER@0x10`, `SR@0x14`, `IFCR@0x18`, `TXDR@0x20`, `RXDR@0x30`.
+    v3: bool,
 }
 
 impl Default for SpiBehavior {
@@ -167,6 +190,7 @@ impl Default for SpiBehavior {
             slave_staged: false,
             sr_armed: false,
             v2: false,
+            v3: false,
         }
     }
 }
@@ -203,6 +227,47 @@ impl Behavior for SpiBehavior {
         val: u8,
         shift: u32,
     ) -> u32 {
+        if self.v3 {
+            if offset == V3_IFCR {
+                let clr = (u32::from(val) << shift) & 0x0FF8;
+                view.set(V3_SR, view.get(V3_SR) & !clr);
+                return 0;
+            }
+            if offset == V3_CR1 {
+                let before = view.get(V3_CR1);
+                let word = view.merged(V3_CR1, val, shift);
+                if before & V3_SPE != 0 && word & V3_SPE == 0 {
+                    self.transfer = None;
+                    view.set(V3_SR, V3_TXP | V3_TXC);
+                }
+                return word;
+            }
+            if offset == V3_TXDR {
+                let word = view.merged(V3_TXDR, val, shift);
+                let cr1 = view.get(V3_CR1);
+                let cfg1 = view.get(V3_CFG1);
+                let cfg2 = view.get(V3_CFG2);
+                let lane = if (cfg1 & 0x1F) > 7 { 8 } else { 0 };
+                if cr1 & V3_SPE != 0 && shift == lane {
+                    if cfg2 & V3_MASTER != 0 {
+                        if self.transfer.is_none() {
+                            let mbr = (cfg1 >> 28) & 0x7;
+                            let cycles = 8 * (2u64 << mbr);
+                            view.set(V3_SR, view.get(V3_SR) & !(V3_TXP | V3_TXC | V3_DXP));
+                            self.transfer = Some(SpiTransfer {
+                                tx_byte: (word & 0xFF) as u8,
+                                remaining: cycles,
+                            });
+                        }
+                    } else {
+                        self.mosi.push((word & 0xFF) as u8);
+                        self.slave_staged = true;
+                    }
+                }
+                return word;
+            }
+            return view.merged(offset, val, shift);
+        }
         if offset == CR1 {
             let before = view.get(CR1);
             let word = view.merged(CR1, val, shift);
@@ -279,6 +344,22 @@ impl Behavior for SpiBehavior {
     }
 
     fn on_read(&mut self, view: &mut Registers<&mut [u32]>, offset: u32, value: u32) -> u32 {
+        if self.v3 {
+            if offset == V3_RXDR {
+                view.set(V3_SR, view.get(V3_SR) & !(V3_RXP | V3_DXP));
+                return u32::from(self.rx_data);
+            }
+            if offset == V3_SR {
+                let mut sr = value;
+                if sr & V3_RXP != 0 && sr & V3_TXP != 0 {
+                    sr |= V3_DXP;
+                } else {
+                    sr &= !V3_DXP;
+                }
+                return sr;
+            }
+            return value;
+        }
         if offset == SR {
             // Reading the status register arms the error-clear sequence.
             self.sr_armed = true;
@@ -314,6 +395,30 @@ impl Behavior for SpiBehavior {
     }
 
     fn tick(&mut self, view: &mut Registers<&mut [u32]>, delta: u64) {
+        if self.v3 {
+            let Some(mut transfer) = self.transfer else {
+                return;
+            };
+            if transfer.remaining > delta {
+                transfer.remaining -= delta;
+                self.transfer = Some(transfer);
+                return;
+            }
+            self.transfer = None;
+            let mut sr = view.get(V3_SR);
+            if sr & V3_RXP != 0 {
+                sr |= V3_OVR;
+            } else {
+                self.rx_data = self.rx_byte;
+                view.set(V3_RXDR, u32::from(self.rx_byte));
+                sr |= V3_RXP;
+            }
+            sr |= V3_TXP | V3_DXP | V3_EOT | V3_TXTF | V3_TXC;
+            view.set(V3_SR, sr);
+            view.set(V3_CR1, view.get(V3_CR1) & !V3_CSTART);
+            self.mosi.push(transfer.tx_byte);
+            return;
+        }
         // Hardware NSS mode fault: master with external NSS pulled low and
         // software management disabled (RM0008 §26.3.6).
         let cr1 = view.get(CR1);
@@ -383,6 +488,12 @@ impl Behavior for SpiBehavior {
     }
 
     fn pending(&self, view: &Registers<&[u32]>) -> u32 {
+        if self.v3 {
+            let spe = view.get(V3_CR1) & V3_SPE != 0;
+            let sr = view.get(V3_SR);
+            let ier = view.get(V3_IER);
+            return u32::from(spe && (sr & ier & 0x03FF) != 0);
+        }
         let sr = view.get(SR);
         let cr2 = view.get(CR2);
         let spe = view.get(CR1) & SPE != 0;
@@ -533,9 +644,11 @@ impl Spi {
         let def = D::peripheral(peripheral)
             .unwrap_or_else(|| panic!("generated tables contain {peripheral}"));
         let mut behavior = SpiBehavior::default();
-        behavior.v2 = def.registers.iter().any(|r| {
-            r.name == "CR2" && r.fields.iter().any(|f| f.name == "FRXTH" || f.name == "DS")
-        });
+        behavior.v3 = def.registers.iter().any(|r| r.name == "TXDR");
+        behavior.v2 = !behavior.v3
+            && def.registers.iter().any(|r| {
+                r.name == "CR2" && r.fields.iter().any(|f| f.name == "FRXTH" || f.name == "DS")
+            });
         Self {
             inner: RegisterFile::new(def, behavior),
             name,

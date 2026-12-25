@@ -107,6 +107,10 @@ struct AdcConfig {
     adon_restarts: bool,
     /// Whether the sequence is `CHSELR` (F0) instead of `SQRx` (F1/F4/H7).
     has_chselr: bool,
+    /// STM32H7/G4/L4 ADC v3 (`ISR@0x00`/`IER@0x04`/`CR@0x08`/`CFGR@0x0C`/`SQR1@0x30`).
+    is_v3: bool,
+    /// STM32H7 16-bit native ADC (`PCSEL` present, `ISR.LDORDY@12`).
+    is_16bit: bool,
     cr_off: u32,
     sr_off: u32,
     sqr1_off: u32,
@@ -182,6 +186,8 @@ impl AdcBehavior {
     fn sequence_len(&self, view: &Registers<&mut [u32]>) -> u32 {
         if self.config.has_chselr {
             view.get(self.config.chselr_off).count_ones().max(1)
+        } else if self.config.is_v3 {
+            (view.get(self.config.sqr1_off) & 0x0F) + 1
         } else {
             ((view.get(self.config.sqr1_off) >> 20) & 0x0F) + 1
         }
@@ -276,14 +282,24 @@ impl AdcBehavior {
     /// Land one regular result in `DR` (shared by the tick paths).
     fn land_regular(&mut self, view: &mut Registers<&mut [u32]>, channel: u8) {
         let value = self.sample(channel);
-        let aligned = if view.get(self.config.cr_off) & ALIGN != 0 {
+        let aligned = if !self.config.is_v3 && view.get(self.config.cr_off) & ALIGN != 0 {
             value << 4
         } else {
             value
         };
         let sr = view.get(self.config.sr_off);
         let eoc = self.config.eoc_bit;
-        if self.config.has_ovr && sr & eoc != 0 {
+        if self.config.is_v3 {
+            // ADC v3 (G4/H7): bit 4 is OVR (never write F1 STRT here); bit 3 is EOS.
+            let ovr = if self.config.has_ovr && sr & eoc != 0 {
+                1 << 4
+            } else {
+                0
+            };
+            let len = self.sequence_len(view);
+            let eos = if self.sq_index + 1 >= len { 1 << 3 } else { 0 };
+            view.set(self.config.sr_off, sr | eoc | eos | ovr);
+        } else if self.config.has_ovr && sr & eoc != 0 {
             view.set(self.config.sr_off, sr | eoc | STRT | OVR);
         } else {
             view.set(self.config.sr_off, sr | eoc | STRT);
@@ -312,7 +328,10 @@ impl AdcBehavior {
         // The analog watchdog guards the regular group (RM0008 §11.7.4):
         // enabled channels outside [LTR, HTR] latch SR.AWD.
         self.run_watchdog(view, channel, value);
-        let dma_enabled = if self.config.has_chselr {
+        let dma_enabled = if self.config.is_v3 {
+            // H7 `CFGR.DMNGT[1:0]` (0x0C bits 1:0) or G4 `CFGR.DMAEN` (bit 0).
+            view.try_get(0x0C).is_some_and(|w| (w & 0x3) != 0)
+        } else if self.config.has_chselr {
             // F0 `CFGR.DMAEN` at bit0 (0x0C), not `CR` bit8
             view.get(0x0C) & 1 != 0
         } else {
@@ -336,13 +355,17 @@ impl AdcBehavior {
                 return mv_to_adc_code(mv);
             }
         }
-        u32::from(self.analog.get(usize::from(channel)).copied().unwrap_or(0) & 0x0FFF)
+        let mask = if self.config.is_16bit { 0xFFFF } else { 0x0FFF };
+        u32::from(self.analog.get(usize::from(channel)).copied().unwrap_or(0) & mask)
     }
 
     /// Evaluate the analog watchdog for a landed regular result: with
     /// `AWDEN` set, the watched channel (all channels when `AWDSGL` is
     /// clear) outside `[LTR, HTR]` latches `SR.AWD`.
     fn run_watchdog(&self, view: &mut Registers<&mut [u32]>, channel: u8, value: u32) {
+        if self.config.is_v3 {
+            return;
+        }
         let cr1 = view.get(CR1);
         if cr1 & AWDEN == 0 {
             return;
@@ -366,6 +389,11 @@ impl Behavior for AdcBehavior {
         val: u8,
         shift: u32,
     ) -> u32 {
+        if self.config.is_v3 && offset == self.config.sr_off {
+            // ADC v3 ISR@0x00 is W1C on status flags (bits 0..10).
+            let clr = (u32::from(val) << shift) & 0x07FF;
+            return view.get(offset) & !clr;
+        }
         if offset == self.config.cr_off {
             let before = view.get(self.config.cr_off);
             let word = view.merged(self.config.cr_off, val, shift);
@@ -385,6 +413,10 @@ impl Behavior for AdcBehavior {
             let mut stored = word & !self.config.swstart;
             if is_v3 {
                 stored &= !(1 << 31);
+                if self.config.is_16bit && (stored & (1 << 28) != 0) && (stored & (1 << 29) == 0) {
+                    // H7 ADVREGEN=1 && DEEPPWD=0 -> ISR.LDORDY (bit 12) ready.
+                    view.set(self.config.sr_off, view.get(self.config.sr_off) | (1 << 12));
+                }
                 if word & (1 << 1) != 0 {
                     stored &= !0x3;
                     view.set(self.config.sr_off, view.get(self.config.sr_off) & !1);
@@ -448,14 +480,30 @@ impl Behavior for AdcBehavior {
     }
 
     fn on_read(&mut self, view: &mut Registers<&mut [u32]>, offset: u32, value: u32) -> u32 {
-        if offset == self.config.dr_off {
-            // Reading the data register clears EOC and STRT.
-            view.set(
-                self.config.sr_off,
-                view.get(self.config.sr_off) & !(self.config.eoc_bit | STRT),
-            );
+        if self.config.is_16bit && offset == self.config.sr_off {
+            let cr = view.get(self.config.cr_off);
+            if (cr & (1 << 28) != 0) && (cr & (1 << 29) == 0) {
+                return value | (1 << 12);
+            }
+            return value;
         }
-        if (JDR1..JDR1 + 16).contains(&offset) {
+        if offset == self.config.dr_off {
+            // Reading DR clears EOC (and F1/F4 STRT; never touch v3 OVR@4).
+            let clear = if self.config.is_v3 {
+                self.config.eoc_bit
+            } else {
+                self.config.eoc_bit | STRT
+            };
+            view.set(self.config.sr_off, view.get(self.config.sr_off) & !clear);
+        }
+        if self.config.is_v3 {
+            if (0x80..0x90).contains(&offset) {
+                view.set(
+                    self.config.sr_off,
+                    view.get(self.config.sr_off) & !((1 << 5) | (1 << 6)),
+                );
+            }
+        } else if (JDR1..JDR1 + 16).contains(&offset) {
             // Reading an injected data register clears JEOC/JSTRT
             // (RM0008 §11.7.5).
             view.set(
@@ -537,11 +585,19 @@ impl Behavior for AdcBehavior {
             return;
         }
         // JAUTO: the regular sequence completing auto-starts an injected one.
-        let continuous = view.get(self.config.cr_off) & CONT != 0;
-        let scan = view.get(CR1) & SCAN != 0;
+        let (continuous, scan, jauto) = if self.config.is_v3 {
+            let cfgr = view.try_get(0x0C).unwrap_or(0);
+            (cfgr & (1 << 13) != 0, true, cfgr & (1 << 25) != 0)
+        } else {
+            (
+                view.get(self.config.cr_off) & CONT != 0,
+                view.get(CR1) & SCAN != 0,
+                view.get(CR1) & JAUTO != 0,
+            )
+        };
         let len = self.sequence_len(view);
         let at_end = !continuous && (!scan || self.sq_index + 1 >= len);
-        if at_end && view.get(CR1) & JAUTO != 0 {
+        if at_end && jauto {
             self.start_injected(view);
             return;
         }
@@ -568,6 +624,10 @@ impl Behavior for AdcBehavior {
 
     fn pending(&self, view: &Registers<&[u32]>) -> u32 {
         let sr = view.get(self.config.sr_off);
+        if self.config.is_v3 {
+            let ier = view.get(self.config.sr_off + 4);
+            return u32::from((sr & ier & 0x07FF) != 0);
+        }
         let cr1 = view.get(CR1);
         // H7 uses IER at sr_off+4 with EOCIE at bit 2, while F1/F4 use CR1 at 0x04 with EOCIE at bit 5
         let ier = view.get(self.config.sr_off + 4);
@@ -592,7 +652,11 @@ impl Behavior for AdcBehavior {
         // (`0` = every channel, keeping the old fill behavior for plain
         // millivolt values); bit 24 is a regular external-trigger edge,
         // bit 25 an injected one.
-        let level = (value & 0x0FFF) as u16;
+        let level = if self.config.is_16bit {
+            (value & 0xFFFF) as u16
+        } else {
+            (value & 0x0FFF) as u16
+        };
         match (value >> 16) & 0x1F {
             0 | 19..=31 => self.analog.fill(level),
             ch => self.analog[ch as usize - 1] = level,
@@ -1059,12 +1123,16 @@ fn config_from(def: &'static PeripheralDef) -> AdcConfig {
         .iter()
         .find(|r| r.name == "DR")
         .expect("ADC table contains DR");
+    let is_v3 = has_adrdy && !has_chselr;
+    let is_16bit = is_v3 && def.registers.iter().any(|r| r.name == "PCSEL");
     AdcConfig {
         swstart,
         has_ovr,
         has_adrdy,
         adon_restarts,
         has_chselr,
+        is_v3,
+        is_16bit,
         cr_off: cr.offset,
         sr_off: sr.offset,
         sqr1_off,

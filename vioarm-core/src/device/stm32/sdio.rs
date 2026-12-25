@@ -85,6 +85,9 @@ struct SdioBehavior {
     multi: bool,
     /// Bytes of the current transfer still to move, with its deadline.
     xfer: Option<Xfer>,
+    /// STM32H7 SDMMC v2 (`IDMACTRLR@0x50`, `CPSMEN@12`, `WAITRESP[9:8]`,
+    /// `WIDBUS[15:14]`, `CLKDIV[9:0]`).
+    is_v2: bool,
 }
 
 /// One paced data transfer: reads stream staged bytes→FIFO on ticks,
@@ -121,14 +124,16 @@ impl Default for SdioBehavior {
             hs: false,
             multi: false,
             xfer: None,
+            is_v2: false,
         }
     }
 }
 
 impl SdioBehavior {
     /// Data-line width in bytes per tick unit from `CLKCR.WIDBUS`.
-    fn width_bytes(view: &Registers<&mut [u32]>) -> usize {
-        match (view.get(CLKCR) >> 11) & 0x3 {
+    fn width_bytes(&self, view: &Registers<&mut [u32]>) -> usize {
+        let shift = if self.is_v2 { 14 } else { 11 };
+        match (view.get(CLKCR) >> shift) & 0x3 {
             1 => 4,
             2 => 8,
             _ => 1,
@@ -138,8 +143,9 @@ impl SdioBehavior {
     /// Ticks for `n` bytes: `(CLKDIV+2)` time quanta per line-round,
     /// halved in high-speed mode.
     fn transfer_ticks(&self, view: &Registers<&mut [u32]>, n: usize) -> u64 {
-        let clkdiv = u64::from(view.get(CLKCR) & 0xFF) + 2;
-        let per_tick = (Self::width_bytes(view) * if self.hs { 2 } else { 1 }) as u64;
+        let mask = if self.is_v2 { 0x3FF } else { 0xFF };
+        let clkdiv = u64::from(view.get(CLKCR) & mask) + 2;
+        let per_tick = (self.width_bytes(view) * if self.hs { 2 } else { 1 }) as u64;
         (n as u64 * clkdiv / per_tick.max(1)).max(1)
     }
 
@@ -298,10 +304,15 @@ impl Behavior for SdioBehavior {
         let word = (cur & !(0xFF << shift)) | (u32::from(val) << shift);
         match offset {
             CMD => {
-                // `CPSMEN` bit 10 starts the command.
-                if word & (1 << 10) != 0 {
+                // `CPSMEN` is bit 12 on SDMMC v2 (H7), bit 10 on F1/F4 SDIO.
+                let cpsmen_bit = if self.is_v2 { 1u32 << 12 } else { 1u32 << 10 };
+                if word & cpsmen_bit != 0 {
                     let idx = word & 0x3F;
-                    let waitresp = (word >> 6) & 0x3;
+                    let waitresp = if self.is_v2 {
+                        (word >> 8) & 0x3
+                    } else {
+                        (word >> 6) & 0x3
+                    };
                     let ce_atacmd = (word >> 14) & 1 != 0;
                     view.set(RESPCMD, idx);
                     // Card FSM stub: CMD0/2/3/7/8/55/41 with RCA/OCR.
@@ -406,13 +417,13 @@ impl Behavior for SdioBehavior {
                         if self.xfer.is_some() {
                             sta |= STA_CTIMEOUT;
                             view.set(STA, sta);
-                            return word & !(1 << 10);
+                            return word & !cpsmen_bit;
                         }
                         self.start_transfer(view, idx, &mut sta);
                     }
                     view.set(STA, sta);
                     // CPSMEN self-clears after dispatch.
-                    return word & !(1 << 10);
+                    return word & !cpsmen_bit;
                 }
                 word
             }
@@ -460,9 +471,15 @@ impl Behavior for SdioBehavior {
             return 0;
         }
         if offset == STA {
-            // Reflect FIFO status.
+            // Reflect FIFO status (v2 uses RXFIFOE@19/TXFIFOE@18, never clobber BUSYD0@20/21).
             let mut sta = value;
-            if !self.fifo.is_empty() {
+            if self.is_v2 {
+                if self.fifo.is_empty() {
+                    sta |= (1 << 18) | (1 << 19);
+                } else {
+                    sta &= !((1 << 18) | (1 << 19));
+                }
+            } else if !self.fifo.is_empty() {
                 sta |= STA_RXDAVL;
             } else {
                 sta &= !STA_RXDAVL;
@@ -520,16 +537,20 @@ impl Sdio {
             .or_else(|| D::peripheral("SDMMC1"))
             .or_else(|| D::peripheral("SDMMC"))
             .expect("generated tables contain SDIO/SDMMC1");
+        let mut beh = SdioBehavior::default();
+        beh.is_v2 = def.registers.iter().any(|r| r.name == "IDMACTRLR");
         Self {
-            inner: RegisterFile::new(def, SdioBehavior::default()),
+            inner: RegisterFile::new(def, beh),
         }
     }
     /// A new `SDMMC2` on another chip's device tables.
     #[must_use]
     pub fn new_for_sdmmc2<D: Device>() -> Self {
         let def = D::peripheral("SDMMC2").expect("generated tables contain SDMMC2");
+        let mut beh = SdioBehavior::default();
+        beh.is_v2 = def.registers.iter().any(|r| r.name == "IDMACTRLR");
         Self {
-            inner: RegisterFile::new(def, SdioBehavior::default()),
+            inner: RegisterFile::new(def, beh),
         }
     }
 }
