@@ -1775,6 +1775,10 @@ impl InterruptSource for Usb {
 
 impl Usb {
     fn read_global(&mut self, off: u32) -> Result<u8, BusError> {
+        if let Some(l) = lane(off, GRSTCTL) {
+            let word = self.g.get(GRSTCTL) | AHBIDL;
+            return Ok(((word >> (8 * l)) & 0xFF) as u8);
+        }
         if let Some(l) = lane(off, GINTSTS) {
             let word = self.state.gintsts(&self.g, &self.h, &self.d);
             return Ok(((word >> (8 * l)) & 0xFF) as u8);

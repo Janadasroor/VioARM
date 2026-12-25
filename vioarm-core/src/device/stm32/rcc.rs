@@ -70,9 +70,17 @@ const LSI_STARTUP_TICKS: u32 = 512;
 /// F1 `RCC_CSR` offset (LSION/LSIRDY live here on all modeled families
 /// with this layout; other families ignore the CSR arm).
 const CSR_F1_OFFSET: u32 = 0x24;
-/// `CSR` LSION / LSIRDY bits.
+/// F4 `RCC_BDCR` and `RCC_CSR` offsets (RM0090 §7.3.19–20).
+const BDCR_F4_OFFSET: u32 = 0x70;
+const CSR_F4_OFFSET: u32 = 0x74;
+/// `CSR` LSION / LSIRDY / RMVF bits and reset-flag mask (bits 31:25).
 const LSION: u32 = 1 << 0;
 const LSIRDY: u32 = 1 << 1;
+const CSR_RMVF: u32 = 1 << 24;
+const CSR_RESET_FLAGS: u32 = 0xFE00_0000;
+/// `BDCR` LSEON / LSERDY bits.
+const LSEON: u32 = 1 << 0;
+const LSERDY: u32 = 1 << 1;
 /// Modeled PLL lock delay in device ticks (all three PLLs).
 const PLL_STARTUP_TICKS: u32 = 128;
 
@@ -758,12 +766,21 @@ impl Behavior for RccBehavior {
             };
             let csi = if value & CSION != 0 { CSIRDY } else { 0 };
             value | HSION | self.hsi_rdy | hse | pll | pll2 | pll3 | csi
-        } else if offset == CSR_F1_OFFSET && self.family == RccFamily::F1 {
+        } else if (offset == CSR_F1_OFFSET && self.family == RccFamily::F1)
+            || (offset == CSR_F4_OFFSET && self.family == RccFamily::F4)
+        {
             // LSI ready follows LSION after the modeled startup delay.
             if value & LSION != 0 && self.lsi_startup == 0 {
                 value | LSIRDY
             } else {
-                value
+                value & !LSIRDY
+            }
+        } else if offset == BDCR_F4_OFFSET && self.family == RccFamily::F4 {
+            // LSE ready follows LSEON on F4 BDCR so HAL_RCC_OscConfig exits.
+            if value & LSEON != 0 {
+                value | LSERDY
+            } else {
+                value & !LSERDY
             }
         } else if offset == self.cfgr_offset() {
             // SW selects SYSCLK; SWS reports it on the next read.
@@ -794,10 +811,19 @@ impl Behavior for RccBehavior {
         // CFGR is fully writable; SW/SWS handling is in on_read.
         let word = view.merged(offset, val, shift);
         match (self.family, offset) {
-            (_, CSR_F1_OFFSET) if self.family == RccFamily::F1 => {
+            (RccFamily::F1, CSR_F1_OFFSET) => {
                 let old = view.get(CSR_F1_OFFSET);
                 if old & LSION == 0 && word & LSION != 0 {
                     self.lsi_startup = LSI_STARTUP_TICKS;
+                }
+            }
+            (RccFamily::F4, CSR_F4_OFFSET) => {
+                let old = view.get(CSR_F4_OFFSET);
+                if old & LSION == 0 && word & LSION != 0 {
+                    self.lsi_startup = LSI_STARTUP_TICKS;
+                }
+                if word & CSR_RMVF != 0 {
+                    return word & !(CSR_RESET_FLAGS | CSR_RMVF);
                 }
             }
             (_, CR_OFFSET) => {

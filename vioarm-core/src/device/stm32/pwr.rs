@@ -83,14 +83,38 @@ impl Behavior for PwrBehavior {
     }
 
     fn on_read(&mut self, view: &mut Registers<&mut [u32]>, offset: u32, value: u32) -> u32 {
+        if offset != 0x04 {
+            return value;
+        }
+        let mut out = value;
         // Live PVD: with PVDE set, a rail under the PLS threshold reads
         // PVDO set on CSR byte 0 — alongside (never instead of) the
         // host-latched bit, so host-driven tests are unaffected.
-        if offset == 0x04 && self.pvd_tripped(view) {
-            value | (1 << 2)
-        } else {
-            value
+        if self.pvd_tripped(view) {
+            out |= 1 << 2;
         }
+        // STM32F4 CSR ready flags (RM0090 §5.4.1–5.4.2): only synthesized
+        // when the corresponding control bit is set, so F1 (where those CR/CSR
+        // bits are reserved 0) is unaffected.
+        if let Some(cr) = view.try_get(0x00) {
+            // VOS[15:14] != 0 -> CSR.VOSRDY (bit 14).
+            if cr & (0x3 << 14) != 0 {
+                out |= 1 << 14;
+            }
+            // CR.ODEN (bit 16) -> CSR.ODRDY (bit 16).
+            if cr & (1 << 16) != 0 {
+                out |= 1 << 16;
+            }
+            // CR.ODSWEN (bit 17) -> CSR.ODSWRDY (bit 17).
+            if cr & (1 << 17) != 0 {
+                out |= 1 << 17;
+            }
+        }
+        // CSR.BRE (bit 9) -> CSR.BRR (bit 3).
+        if out & (1 << 9) != 0 {
+            out |= 1 << 3;
+        }
+        out
     }
 }
 

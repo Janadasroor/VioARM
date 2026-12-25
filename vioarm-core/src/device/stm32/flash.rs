@@ -381,9 +381,9 @@ const CR4_PG: u32 = 1 << 0;
 const CR4_SER: u32 = 1 << 1;
 /// `CR.MER`: mass-erase mode.
 const CR4_MER: u32 = 1 << 2;
-/// `CR.SNB`: the selected sector, bits 3..=6.
+/// `CR.SNB`: the selected sector, bits 3..=7 (5 bits on dual-bank 2 MiB F42x/F43x).
 const CR4_SNB_SHIFT: u32 = 3;
-const CR4_SNB_MASK: u32 = 0xF;
+const CR4_SNB_MASK: u32 = 0x1F;
 /// `CR.STRT`: start the selected erase.
 const CR4_STRT: u32 = 1 << 16;
 /// `CR.EOPIE`: interrupt enable for `EOP`.
@@ -400,12 +400,16 @@ const SR4: u32 = 0x0c;
 /// `CR` lives at register offset `0x10`.
 const CR4: u32 = 0x10;
 
-/// The STM32F407 sector-start offsets within the main-flash region, relative
-/// to its base; sector `i` spans `[sectors[i], sectors[i + 1])` — four 16 KiB
-/// sectors, one 64 KiB, then three 128 KiB for the 1 MiB bank.
-const F407_SECTORS: [u32; 9] = [
-    0x00000, 0x04000, 0x08000, 0x0C000, 0x10000, 0x20000, 0x40000, 0x60000, 0x80000,
+/// STM32F407 1 MiB sector boundaries (RM0090 Table 5): 4×16 KiB, 1×64 KiB, 7×128 KiB (12 sectors).
+const F407_SECTORS: [u32; 13] = [
+    0x00000, 0x04000, 0x08000, 0x0C000, 0x10000, 0x20000, 0x40000, 0x60000, 0x80000, 0xA0000,
+    0xC0000, 0xE0000, 0x100000,
 ];
+
+/// STM32F42x/43x 2 MiB dual-bank sector boundaries (RM0090 Table 6): two 1 MiB banks (24 sectors).
+/// On silicon SNB 0..=11 select Bank 1 (0x00000..0x100000) and SNB 16..=27 select Bank 2
+/// (0x100000..0x200000); we map SNB 16..=27 onto indices 12..=23 (and also accept 12..=23).
+const F429_BANK2_OFFSET: u32 = 0x10_0000;
 
 /// The F4 flash controller's register side effects: `KEYR` unlock, the
 /// `CR`-driven program/sector/mass-erase protocol against the shared gate, and
@@ -516,10 +520,23 @@ impl Behavior for FlashF4Behavior {
                         gate.erase = Some(FlashErase::Mass);
                     } else if word & CR4_SER != 0 {
                         let region = gate.region;
-                        let snb = usize::from(((word >> CR4_SNB_SHIFT) & CR4_SNB_MASK) as u8);
-                        let snb = snb.min(F407_SECTORS.len() - 2);
-                        let base = region.base + F407_SECTORS[snb];
-                        let len = F407_SECTORS[snb + 1] - F407_SECTORS[snb];
+                        let raw_snb = usize::from(((word >> CR4_SNB_SHIFT) & CR4_SNB_MASK) as u8);
+                        let dual_bank = region.len > F429_BANK2_OFFSET;
+                        let (bank_off, local_snb) = if dual_bank && raw_snb >= 16 {
+                            (
+                                F429_BANK2_OFFSET,
+                                (raw_snb - 16).min(F407_SECTORS.len() - 2),
+                            )
+                        } else if dual_bank && raw_snb >= 12 {
+                            (
+                                F429_BANK2_OFFSET,
+                                (raw_snb - 12).min(F407_SECTORS.len() - 2),
+                            )
+                        } else {
+                            (0, raw_snb.min(F407_SECTORS.len() - 2))
+                        };
+                        let base = region.base + bank_off + F407_SECTORS[local_snb];
+                        let len = F407_SECTORS[local_snb + 1] - F407_SECTORS[local_snb];
                         gate.eop = true;
                         gate.erase = Some(FlashErase::Range(base, len));
                     }

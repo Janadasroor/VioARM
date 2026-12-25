@@ -562,11 +562,11 @@ pub fn stm32f407() -> BoardMemory {
         0,
         6,
     )));
+    mem.attach(Box::new(Timer::tim3_for::<Stm32f407>()));
     mem.attach(Box::new(Timer::tim4_for::<Stm32f407>()));
     mem.attach(Box::new(Timer::tim5_for::<Stm32f407>()));
     mem.attach(Box::new(Timer::tim6_for::<Stm32f407>()));
     mem.attach(Box::new(Timer::tim7_for::<Stm32f407>()));
-    mem.attach(Box::new(Timer::tim3_for::<Stm32f407>()));
     mem.attach(Box::new(Timer::tim8_for::<Stm32f407>()));
     mem.attach(Box::new(Timer::tim9_for::<Stm32f407>()));
     mem.attach(Box::new(Timer::tim10_for::<Stm32f407>()));
@@ -716,7 +716,7 @@ fn f4_full_board(flash_len: u32, ram_len: u32, ccm_len: u32) -> BoardMemory {
         (0x4002_1400u32, "gpiof"),
         (0x4002_1800, "gpiog"),
         (0x4002_1c00, "gpioh"),
-        (0x4002_1e00, "gpioi"),
+        (0x4002_2000, "gpioi"),
     ] {
         if <crate::device::svd::stm32f407::Stm32f407 as crate::device::svd::Device>::by_base(base)
             .is_some()
@@ -779,6 +779,7 @@ fn f4_full_board(flash_len: u32, ram_len: u32, ccm_len: u32) -> BoardMemory {
         0,
         6,
     )));
+    mem.attach(Box::new(Timer::tim3_for::<Stm32f407>()));
     mem.attach(Box::new(Timer::tim4_for::<Stm32f407>()));
     mem.attach(Box::new(Timer::tim5_for::<Stm32f407>()));
     mem.attach(Box::new(Timer::tim6_for::<Stm32f407>()));
@@ -4287,7 +4288,7 @@ pub const STM32_F469_RAM_LEN: u32 = 0x0006_0000;
 #[must_use]
 /// Construct the `stm32f469` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f469() -> BoardMemory {
-    stm32f429()
+    f4_full_board(STM32_F469_FLASH_LEN, STM32_F469_RAM_LEN, STM32_F407_CCM_LEN)
 }
 /// STM32F446 flash length in bytes.
 pub const STM32_F446_FLASH_LEN: u32 = 0x0008_0000;
@@ -4296,7 +4297,7 @@ pub const STM32_F446_RAM_LEN: u32 = 0x0002_0000;
 #[must_use]
 /// Construct the `stm32f446` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f446() -> BoardMemory {
-    stm32f401()
+    f4_full_board(STM32_F446_FLASH_LEN, STM32_F446_RAM_LEN, 0)
 }
 /// STM32F722 flash length in bytes.
 pub const STM32_F722_FLASH_LEN: u32 = 0x0008_0000;
