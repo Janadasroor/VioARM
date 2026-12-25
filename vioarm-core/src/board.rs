@@ -1624,7 +1624,19 @@ fn m33_full_board<D: crate::device::svd::Device>(
         };
         if live("FDCAN1") {
             if let Some(base) = ram_base(1) {
-                mem.attach(Box::new(FdcanCut::fdcan1_for::<D>(fdcan.clone(), base)));
+                let mut dev = FdcanCut::fdcan1_for::<D>(fdcan.clone(), base);
+                // STM32U575 SVD erratum: FDCAN1 lists IRQ 71 (TIM17) while FDCAN1_RAM
+                // carries the real RM0456 Table 127 vectors [39:FDCAN1_IT0, 40:FDCAN1_IT1].
+                let needs_irq_fix = D::peripheral("FDCAN1")
+                    .is_some_and(|d| !d.irqs.iter().any(|i| i.name.contains("FDCAN")));
+                if needs_irq_fix {
+                    if let Some(ram) = D::peripheral("FDCAN1_RAM") {
+                        if ram.irqs.len() >= 2 {
+                            dev = dev.with_irqs(ram.irqs[0].number, ram.irqs[1].number);
+                        }
+                    }
+                }
+                mem.attach(Box::new(dev));
             } else {
                 mem.attach(Box::new(FdcanStub::fdcan1_stub_for::<D>()));
             }
@@ -1637,17 +1649,126 @@ fn m33_full_board<D: crate::device::svd::Device>(
             }
         }
     }
-    // ADC only where the tables use plain CR/ISR names (L5): U5/H5/WBA
-    // prefix them (`ADC_ISR`) with anonymous fields, which the behavior
-    // cannot resolve, so those stay latches.
+    for (ctor, peripheral) in [
+        (Spi::spi1_for::<D> as fn() -> Spi, "SPI1"),
+        (Spi::spi2_for::<D>, "SPI2"),
+        (Spi::spi3_for::<D>, "SPI3"),
+    ] {
+        if live(peripheral) {
+            mem.attach(Box::new(ctor()));
+        }
+    }
+    for (ctor, peripheral) in [
+        (I2c::for_device::<D> as fn() -> I2c, "I2C1"),
+        (I2c::i2c2_for::<D>, "I2C2"),
+        (I2c::i2c3_for::<D>, "I2C3"),
+        (I2c::i2c4_for::<D>, "I2C4"),
+    ] {
+        if live(peripheral) {
+            mem.attach(Box::new(ctor()));
+        }
+    }
+    if live("OTG_FS") {
+        mem.attach(Box::new(Usb::otg_fs_for::<D>()));
+    }
+    if live("SDMMC1") {
+        mem.attach(Box::new(Sdio::new_for::<D>()));
+    }
+    if live("SDMMC2") {
+        mem.attach(Box::new(Sdio::new_for_sdmmc2::<D>()));
+    }
+    if live("OCTOSPI1") {
+        mem.attach(Box::new(
+            crate::device::stm32::octospi::Octospi::octospi1_for::<D>(),
+        ));
+    }
+    if live("OCTOSPI2") {
+        mem.attach(Box::new(
+            crate::device::stm32::octospi::Octospi::octospi2_for::<D>(),
+        ));
+    }
+    for (periph, name) in [
+        ("DLYBOS1", "dlybos1"),
+        ("DLYBOS2", "dlybos2"),
+        ("DLYBSD1", "dlybsd1"),
+        ("DLYBSD2", "dlybsd2"),
+    ] {
+        if live(periph) {
+            mem.attach(Box::new(Dlyb::new_for_name::<D>(periph, name)));
+        }
+    }
+    if live("UCPD1") {
+        mem.attach(Box::new(
+            crate::device::stm32::ucpd::Ucpd::new_for_name::<D>("UCPD1"),
+        ));
+    }
+    if live("FMC") {
+        mem.attach(Box::new(Fmc::new_for::<D>()));
+    }
+    for name in ["SAI1", "SAI2"] {
+        if live(name) {
+            mem.attach(Box::new(Sai4::new_for_name::<D>(name)));
+        }
+    }
+    if live("DCMI") {
+        mem.attach(Box::new(crate::device::stm32::dcmi::Dcmi::new_for::<D>()));
+    }
     if live("ADC1")
         && D::peripheral("ADC1").is_some_and(|def| {
             def.registers
                 .iter()
-                .any(|r| r.name == "CR" || r.name == "CR2")
+                .any(|r| r.name == "CR" || r.name == "CR2" || r.name == "ADC_CR")
         })
     {
-        mem.attach(Box::new(Adc::adc1_for::<D>()));
+        mem.attach(Box::new(
+            Adc::adc1_for::<D>().with_analog_bus(mem.analog_handle()),
+        ));
+    }
+    if live("ADC4")
+        && D::peripheral("ADC4").is_some_and(|def| {
+            def.registers
+                .iter()
+                .any(|r| r.name == "CR" || r.name == "ADC_CR")
+        })
+    {
+        mem.attach(Box::new(
+            Adc::adc4_for::<D>().with_analog_bus(mem.analog_handle()),
+        ));
+    }
+    if live("DAC1") {
+        mem.attach(Box::new(
+            Dac::dac_for::<D>("DAC1", "dac1").with_analog_bus(mem.analog_handle()),
+        ));
+    }
+    if live("OPAMP") {
+        mem.attach(Box::new(
+            Opamp::new_for::<D>().with_bus(mem.analog_handle()),
+        ));
+    }
+    if live("COMP") {
+        mem.attach(Box::new(
+            crate::device::stm32::comp::Comp::new_for::<D>().with_analog_bus(mem.analog_handle()),
+        ));
+    }
+    if live("VREFBUF") {
+        mem.attach(Box::new(Vrefbuf::new_for::<D>()));
+    }
+    if live("CORDIC") {
+        mem.attach(Box::new(Cordic::new_for::<D>()));
+    }
+    if live("FMAC") {
+        mem.attach(Box::new(Fmac::new_for::<D>()));
+    }
+    if live("TSC") {
+        mem.attach(Box::new(crate::device::stm32::tsc::Tsc::new_for::<D>()));
+    }
+    // Mount LPTIM1–6 BEFORE the NoBehavior fallback loop so they are never shadowed.
+    for name in ["LPTIM1", "LPTIM2", "LPTIM3", "LPTIM4", "LPTIM5", "LPTIM6"] {
+        if live(name) {
+            mem.attach(Box::new(crate::device::stm32::lptim::Lptim::new_for::<D>(
+                name,
+            )));
+        }
     }
     let watchdog = std::sync::Arc::new(std::sync::Mutex::new(false));
     mem.set_watchdog_reset(watchdog.clone());
@@ -1671,13 +1792,6 @@ fn m33_full_board<D: crate::device::svd::Device>(
                 crate::device::svd::NoBehavior,
             >::new(
                 p, crate::device::svd::NoBehavior
-            )));
-        }
-    }
-    for name in ["LPTIM1", "LPTIM2", "LPTIM3", "LPTIM4", "LPTIM5", "LPTIM6"] {
-        if live(name) {
-            mem.attach(Box::new(crate::device::stm32::lptim::Lptim::new_for::<D>(
-                name,
             )));
         }
     }

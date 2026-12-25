@@ -1094,12 +1094,20 @@ impl Timer {
             irq_override: None,
         }
     }
-    /// Generic `TIMx` by name (e.g. `TIM15`) — 16-bit except `TIM2`/`TIM5` 32-bit.
+    /// Generic `TIMx` by name (e.g. `TIM15`) — 32-bit for `TIM2`/`TIM5` or any
+    /// timer whose SVD `ARR` reset is `0xFFFF_FFFF` (e.g. STM32U5 `TIM3`/`TIM4`).
     #[must_use]
     pub fn new_for_name<D: Device>(name: &'static str) -> Self {
-        let width = match name {
-            "TIM2" | "TIM5" => u32::MAX,
-            _ => 0xFFFF,
+        let arr_is_32bit = D::peripheral(name).is_some_and(|d| {
+            d.registers
+                .iter()
+                .find(|r| r.name == "ARR" || r.name.ends_with("_ARR"))
+                .is_some_and(|r| r.reset == u32::MAX)
+        });
+        let width = if arr_is_32bit || matches!(name, "TIM2" | "TIM5") {
+            u32::MAX
+        } else {
+            0xFFFF
         };
         let irq_line = if matches!(name, "TIM1" | "TIM8") {
             1

@@ -88,6 +88,7 @@ mod tm4c123gh6pz_smoke;
 mod tm4c123gh6zrb_smoke;
 mod tm4c129_closeout;
 mod u5_audit_p0a;
+mod u5_audit_p0b;
 mod udma_tm4c129x;
 mod usart_loopback;
 mod usb_cdc_enumeration;

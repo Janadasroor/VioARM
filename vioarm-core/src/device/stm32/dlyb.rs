@@ -49,6 +49,12 @@ pub struct Dlyb {
 }
 
 impl Dlyb {
+    /// A delay block on another chip's device tables by SVD peripheral name.
+    #[must_use]
+    pub fn new_for_name<D: Device>(peripheral: &str, name: &'static str) -> Self {
+        Self::for_name::<D>(peripheral, name)
+    }
+
     fn for_name<D: Device>(peripheral: &str, name: &'static str) -> Self {
         let def = D::peripheral(peripheral).expect("generated tables contain delay block");
         Self {

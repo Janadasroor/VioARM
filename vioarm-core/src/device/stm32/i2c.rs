@@ -850,6 +850,17 @@ impl crate::device::InterruptSource for I2c {
     }
 
     fn exception_for_line(&self, line: u32) -> Option<u8> {
+        let irqs = self.inner.def().irqs;
+        if irqs.len() >= 2 {
+            let suffix = match line {
+                0 => "_EV",
+                1 => "_ER",
+                _ => return None,
+            };
+            if let Some(irq) = irqs.iter().find(|i| i.name.ends_with(suffix)) {
+                return Some(16 + irq.number);
+            }
+        }
         self.inner.exception_for_line(line)
     }
 }

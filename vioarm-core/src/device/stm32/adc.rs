@@ -111,6 +111,8 @@ struct AdcConfig {
     is_v3: bool,
     /// STM32H7 16-bit native ADC (`PCSEL` present, `ISR.LDORDY@12`).
     is_16bit: bool,
+    is_14bit: bool,
+    has_ldordy: bool,
     has_deeppwd: bool,
     /// STM32G0 `ISR.CCRDY@13` (channel config ready) + `ISR.EOCAL@11`.
     has_ccrdy: bool,
@@ -372,7 +374,13 @@ impl AdcBehavior {
                 return mv_to_adc_code(mv);
             }
         }
-        let mask = if self.config.is_16bit { 0xFFFF } else { 0x0FFF };
+        let mask = if self.config.is_16bit {
+            0xFFFF
+        } else if self.config.is_14bit {
+            0x3FFF
+        } else {
+            0x0FFF
+        };
         u32::from(self.analog.get(usize::from(channel)).copied().unwrap_or(0) & mask)
     }
 
@@ -471,7 +479,8 @@ impl Behavior for AdcBehavior {
                     view.set(self.config.sr_off, view.get(self.config.sr_off) | (1 << 11));
                 }
                 stored &= !(1 << 31);
-                if self.config.is_16bit && (stored & (1 << 28) != 0) && (stored & (1 << 29) == 0) {
+                if self.config.has_ldordy && (stored & (1 << 28) != 0) && (stored & (1 << 29) == 0)
+                {
                     // H7 ADVREGEN=1 && DEEPPWD=0 -> ISR.LDORDY (bit 12) ready.
                     view.set(self.config.sr_off, view.get(self.config.sr_off) | (1 << 12));
                 }
@@ -555,7 +564,7 @@ impl Behavior for AdcBehavior {
                 value & !(1 << 29)
             };
         }
-        if self.config.is_16bit && offset == self.config.sr_off {
+        if self.config.has_ldordy && offset == self.config.sr_off {
             let cr = view.get(self.config.cr_off);
             if (cr & (1 << 28) != 0) && (cr & (1 << 29) == 0) {
                 return value | (1 << 12);
@@ -748,6 +757,8 @@ impl Behavior for AdcBehavior {
         // bit 25 an injected one.
         let level = if self.config.is_16bit {
             (value & 0xFFFF) as u16
+        } else if self.config.is_14bit {
+            (value & 0x3FFF) as u16
         } else {
             (value & 0x0FFF) as u16
         };
@@ -1163,7 +1174,7 @@ fn config_from(def: &'static PeripheralDef) -> AdcConfig {
     let cr = def
         .registers
         .iter()
-        .find(|r| r.name == "CR2" || r.name == "CR")
+        .find(|r| r.name == "CR2" || r.name == "CR" || r.name == "ADC_CR")
         .expect("ADC table contains CR2/CR");
     let swstart = cr
         .fields
@@ -1173,7 +1184,7 @@ fn config_from(def: &'static PeripheralDef) -> AdcConfig {
     let sr = def
         .registers
         .iter()
-        .find(|r| r.name == "SR" || r.name == "ISR")
+        .find(|r| r.name == "SR" || r.name == "ISR" || r.name == "ADC_ISR")
         .expect("ADC table contains SR/ISR");
     let has_ovr = sr.fields.iter().any(|f| f.name == "OVR");
     let has_adrdy = sr.fields.iter().any(|f| f.name == "ADRDY");
@@ -1218,11 +1229,15 @@ fn config_from(def: &'static PeripheralDef) -> AdcConfig {
     // replaced it with `EXTEN`. Where `EXTTRIG` exists, a second `ADON` write
     // restarts the converter.
     let adon_restarts = cr.fields.iter().any(|f| f.name == "EXTTRIG");
-    let has_chselr = def.registers.iter().any(|r| r.name == "CHSELR");
+    let is_u5_prefixed = cr.name == "ADC_CR";
+    let has_chselr = def
+        .registers
+        .iter()
+        .any(|r| r.name == "CHSELR" || r.name == "ADC_CHSELR" || r.name == "ADC_CHSELRMOD0");
     let chselr_off = def
         .registers
         .iter()
-        .find(|r| r.name == "CHSELR")
+        .find(|r| r.name == "CHSELR" || r.name == "ADC_CHSELR" || r.name == "ADC_CHSELRMOD0")
         .map(|r| r.offset)
         .unwrap_or(0x28);
     let sqr1_off = if has_chselr {
@@ -1230,17 +1245,19 @@ fn config_from(def: &'static PeripheralDef) -> AdcConfig {
     } else {
         def.registers
             .iter()
-            .find(|r| r.name == "SQR1")
+            .find(|r| r.name == "SQR1" || r.name == "ADC_SQR1")
             .expect("ADC table contains SQR1")
             .offset
     };
     let dr = def
         .registers
         .iter()
-        .find(|r| r.name == "DR")
+        .find(|r| r.name == "DR" || r.name == "ADC_DR")
         .expect("ADC table contains DR");
     let is_v3 = has_adrdy && !has_chselr;
-    let is_16bit = is_v3 && def.registers.iter().any(|r| r.name == "PCSEL");
+    let is_16bit = is_v3 && !is_u5_prefixed && def.registers.iter().any(|r| r.name == "PCSEL");
+    let is_14bit = is_v3 && is_u5_prefixed && def.registers.iter().any(|r| r.name == "ADC_PCSEL");
+    let has_ldordy = is_16bit || sr.fields.iter().any(|f| f.name == "LDORDY");
     let has_deeppwd = is_v3 && !has_chselr;
     let has_ccrdy = sr.fields.iter().any(|f| f.name == "CCRDY");
     AdcConfig {
@@ -1251,6 +1268,8 @@ fn config_from(def: &'static PeripheralDef) -> AdcConfig {
         has_chselr,
         is_v3,
         is_16bit,
+        is_14bit,
+        has_ldordy,
         has_deeppwd,
         has_ccrdy,
         cr_off: cr.offset,

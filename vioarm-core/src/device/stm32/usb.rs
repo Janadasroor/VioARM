@@ -220,26 +220,37 @@ const EVT_IN: u8 = 0x80;
 struct Win {
     def: &'static PeripheralDef,
     words: Box<[u32]>,
+    base_offset: u32,
 }
 
 impl Win {
     fn new(def: &'static PeripheralDef) -> Self {
+        Self::with_offset(def, 0)
+    }
+
+    fn with_offset(def: &'static PeripheralDef, base_offset: u32) -> Self {
         let words = def.registers.iter().map(|r| r.reset).collect();
-        Self { def, words }
+        Self {
+            def,
+            words,
+            base_offset,
+        }
     }
 
     fn index(&self, offset: u32) -> usize {
+        let target = offset + self.base_offset;
         self.def
             .registers
             .iter()
-            .position(|r| r.offset == offset)
-            .unwrap_or_else(|| panic!("no register at offset 0x{offset:x}"))
+            .position(|r| r.offset == target)
+            .unwrap_or_else(|| panic!("no register at offset 0x{target:x}"))
     }
 
     /// Whether the SVD table carries a register here (`HCSPLT` exists on
     /// `OTG_HS` only; every `OTG_FS` table omits it).
     fn has(&self, offset: u32) -> bool {
-        self.def.registers.iter().any(|r| r.offset == offset)
+        let target = offset + self.base_offset;
+        self.def.registers.iter().any(|r| r.offset == target)
     }
 
     fn get(&self, offset: u32) -> u32 {
@@ -259,14 +270,15 @@ impl Win {
 
     /// The register covering byte offset `off` and its byte lane within it.
     fn reg_at(&self, off: u32) -> Result<(&'static RegisterDef, u32), BusError> {
+        let target = off + self.base_offset;
         self.def
             .registers
             .iter()
             .find(|r| {
                 let len = u32::from(r.width) / 8;
-                off >= r.offset && off < r.offset + len
+                target >= r.offset && target < r.offset + len
             })
-            .map(|r| (r, 8 * (off - r.offset)))
+            .map(|r| (r, 8 * (target - r.offset)))
             .ok_or(BusError::Reserved)
     }
 
@@ -1522,7 +1534,25 @@ impl Usb {
     }
 
     fn for_device<D: Device>(irq: &'static str) -> Self {
-        let gdef = win_def::<D>(irq, "GLOBAL");
+        let (gdef, h, d, p, g_win_len) = if let Some(gdef) = win_def_opt::<D>(irq, "GLOBAL") {
+            (
+                gdef,
+                Win::new(win_def::<D>(irq, "HOST")),
+                Win::new(win_def::<D>(irq, "DEVICE")),
+                Win::new(win_def::<D>(irq, "PWRCLK")),
+                gdef.window,
+            )
+        } else {
+            let unified =
+                D::peripheral(irq).unwrap_or_else(|| panic!("generated tables contain {irq}"));
+            (
+                unified,
+                Win::with_offset(unified, HOST_OFFSET),
+                Win::with_offset(unified, DEVICE_OFFSET),
+                Win::with_offset(unified, PWRCLK_OFFSET),
+                HOST_OFFSET,
+            )
+        };
         let base = gdef.base;
         let exception = gdef
             .irqs
@@ -1530,17 +1560,16 @@ impl Usb {
             .find(|i| i.name == irq)
             .or_else(|| gdef.irqs.first())
             .map(|irq| 16 + irq.number);
-        let h = Win::new(win_def::<D>(irq, "HOST"));
         let nchan = (0..MAX_HOST_CHANNELS)
             .take_while(|ch| {
                 let off = HCCHAR0 + u32::try_from(*ch).unwrap_or(u32::MAX) * HC_STRIDE;
-                h.def.registers.iter().any(|r| r.offset == off)
+                h.has(off)
             })
             .count()
             .max(1);
         Self {
             ranges: [
-                Region::new(base, gdef.window),
+                Region::new(base, g_win_len),
                 Region::new(base + HOST_OFFSET, 0x400),
                 Region::new(base + DEVICE_OFFSET, 0x400),
                 Region::new(base + PWRCLK_OFFSET, FIFO_OFFSET - PWRCLK_OFFSET),
@@ -1548,8 +1577,8 @@ impl Usb {
             ],
             g: Win::new(gdef),
             h,
-            d: Win::new(win_def::<D>(irq, "DEVICE")),
-            p: Win::new(win_def::<D>(irq, "PWRCLK")),
+            d,
+            p,
             state: UsbState::default(),
             exception,
             name: irq,
@@ -1592,13 +1621,17 @@ impl Usb {
 /// The generated name of the OTG controller's `which` window: the F1 tables
 /// use `USB_OTG_`, the F4 tables `OTG_FS_`/`OTG_HS_`. Each chip has exactly
 /// one controller per variant, so the name lookup is unambiguous.
-fn win_def<D: Device>(irq: &str, which: &str) -> &'static PeripheralDef {
+fn win_def_opt<D: Device>(irq: &str, which: &str) -> Option<&'static PeripheralDef> {
     for prefix in usb_prefixes(irq) {
         if let Some(def) = D::peripheral(&format!("{prefix}_{which}")) {
-            return def;
+            return Some(def);
         }
     }
-    panic!("generated tables contain {irq} {which}");
+    None
+}
+
+fn win_def<D: Device>(irq: &str, which: &str) -> &'static PeripheralDef {
+    win_def_opt::<D>(irq, which).unwrap_or_else(|| panic!("generated tables contain {irq} {which}"))
 }
 
 fn usb_prefixes(irq: &str) -> &'static [&'static str] {

@@ -1646,6 +1646,7 @@ impl Behavior for FdcanCutBehavior {
 pub struct FdcanCut {
     inner: RegisterFile<FdcanCutBehavior>,
     name: &'static str,
+    irq_override: Option<(u8, u8)>,
 }
 
 impl FdcanCut {
@@ -1667,6 +1668,7 @@ impl FdcanCut {
                 },
             ),
             name,
+            irq_override: None,
         }
     }
 
@@ -1729,6 +1731,9 @@ impl Peripheral for FdcanCut {
 
 impl InterruptSource for FdcanCut {
     fn exception_number(&self) -> Option<u8> {
+        if let Some((it0, _)) = self.irq_override {
+            return Some(16 + it0);
+        }
         self.inner.exception_number()
     }
 
@@ -1745,7 +1750,24 @@ impl InterruptSource for FdcanCut {
     }
 
     fn exception_for_line(&self, line: u32) -> Option<u8> {
+        if let Some((it0, it1)) = self.irq_override {
+            return match line {
+                0 => Some(16 + it0),
+                1 => Some(16 + it1),
+                _ => None,
+            };
+        }
         self.inner.exception_for_line(line)
+    }
+}
+
+impl FdcanCut {
+    /// Override the two NVIC IRQ numbers (`IT0`, `IT1`) when the SVD table
+    /// carries an erratum (e.g., STM32U575 `FDCAN1` listing IRQ 71 instead of 39/40).
+    #[must_use]
+    pub fn with_irqs(mut self, it0: u8, it1: u8) -> Self {
+        self.irq_override = Some((it0, it1));
+        self
     }
 }
 

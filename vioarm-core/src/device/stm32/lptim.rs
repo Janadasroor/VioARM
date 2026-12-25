@@ -24,8 +24,8 @@ const ARR: u32 = 0x18;
 const CNT: u32 = 0x1C;
 
 const CR_ENABLE: u32 = 1 << 0;
-const CR_SNGSTRT: u32 = 1 << 2;
-const CR_CNTSTRT: u32 = 1 << 3;
+const CR_SNGSTRT: u32 = 1 << 1;
+const CR_CNTSTRT: u32 = 1 << 2;
 const ISR_CMPM: u32 = 1 << 0;
 const ISR_ARRM: u32 = 1 << 1;
 const IER_CMPMIE: u32 = 1 << 0;
@@ -309,7 +309,7 @@ mod tests {
     fn lptim_oneshot_stops_at_arr() {
         let mut l = Lptim::new_for::<Stm32h743>("LPTIM1");
         w(&mut l, 0x18, 2); // ARR=2
-        w(&mut l, 0x10, 1 | (1 << 2)); // ENABLE + SNGSTRT
+        w(&mut l, 0x10, CR_ENABLE | CR_SNGSTRT); // ENABLE + SNGSTRT
         l.tick(5);
         assert_ne!(r(&mut l, 0x00) & ISR_ARRM, 0);
         // One-shot stopped: further ticks do not re-latch (clear first).

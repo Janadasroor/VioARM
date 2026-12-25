@@ -684,7 +684,10 @@ impl Spi {
         let def = D::peripheral(peripheral)
             .unwrap_or_else(|| panic!("generated tables contain {peripheral}"));
         let mut behavior = SpiBehavior::default();
-        behavior.v3 = def.registers.iter().any(|r| r.name == "TXDR");
+        behavior.v3 = def
+            .registers
+            .iter()
+            .any(|r| r.name == "TXDR" || r.name == "SPI_TXDR");
         behavior.v2 = !behavior.v3
             && def.registers.iter().any(|r| {
                 (r.name == "CR2" || r.name == "SPI_CR2")

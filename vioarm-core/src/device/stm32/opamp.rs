@@ -146,6 +146,7 @@ impl Opamp {
         for n in 1..=8u32 {
             let is_csr = |name: &str| {
                 name == format!("OPAMP{n}_CSR")
+                    || name == format!("OPAMP{n}_CRS")
                     || name == format!("OPAMP{n}_CR")
                     || (n == 1 && (name == "CSR" || name == "CR"))
             };
