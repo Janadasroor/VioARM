@@ -44,6 +44,7 @@ mod f1_audit_p0a;
 mod f1_audit_p0b;
 mod f1_audit_p1_p2;
 mod f2_audit_p0;
+mod f2_audit_p1_p2;
 mod f2_clock_dma;
 mod f303xe_closeout;
 mod f3_audit_p0a;

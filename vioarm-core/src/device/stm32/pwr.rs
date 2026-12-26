@@ -37,6 +37,9 @@ struct PwrBehavior {
     /// F7 layout (`CR1@0x00`/`CSR1@0x04`/`CR2@0x08`/`CSR2@0x0C`): CR1 bit 2 is reserved,
     /// and `CR2[5:0]` (`CWUPF1..6`) W1C-clears `CSR2[5:0]` (`WUPF1..6`).
     is_f7: bool,
+    /// Synthesize F4/F7 voltage-scaling (`VOSRDY`) and over-drive (`ODRDY`/`ODSWRDY`) flags.
+    /// Defaults to `true`; opt out via `Pwr::without_vos()` on STM32F2 (RM0033 lacks VOS/OD).
+    has_vos: bool,
 }
 
 impl PwrBehavior {
@@ -300,17 +303,17 @@ impl Behavior for PwrBehavior {
         // when the corresponding control bit is set, so F1 (where those CR/CSR
         // bits are reserved 0) is unaffected.
         if let Some(cr) = view.try_get(0x00) {
-            // VOS[15:14] != 0 -> CSR.VOSRDY (bit 14).
-            if cr & (0x3 << 14) != 0 {
-                out |= 1 << 14;
-            }
-            // CR.ODEN (bit 16) -> CSR.ODRDY (bit 16).
-            if cr & (1 << 16) != 0 {
-                out |= 1 << 16;
-            }
-            // CR.ODSWEN (bit 17) -> CSR.ODSWRDY (bit 17).
-            if cr & (1 << 17) != 0 {
-                out |= 1 << 17;
+            // F4/F7 voltage-scaling & over-drive ready flags (absent on F1/F2, which lack VOS).
+            if self.has_vos {
+                if cr & (0x3 << 14) != 0 {
+                    out |= 1 << 14;
+                }
+                if cr & (1 << 16) != 0 {
+                    out |= 1 << 16;
+                }
+                if cr & (1 << 17) != 0 {
+                    out |= 1 << 17;
+                }
             }
         }
         // CSR.BRE (bit 9) -> CSR.BRR (bit 3).
@@ -360,6 +363,7 @@ impl Pwr {
                 .registers
                 .iter()
                 .any(|r| r.name == "CSR2" && r.offset == 0x0C);
+        behavior.has_vos = true;
         behavior.has_flash_rdy = sr2.is_some_and(|r| {
             r.fields.iter().any(|f| f.name == "FLASH_RDY")
                 || def
@@ -378,6 +382,14 @@ impl Pwr {
     #[must_use]
     pub fn with_vdd(mut self, vdd: Arc<Mutex<VddState>>) -> Self {
         self.inner.behavior_mut().vdd = Some(vdd);
+        self
+    }
+
+    /// Disable F4/F7 `VOSRDY`/`ODRDY`/`ODSWRDY` synthesis on families (such as STM32F2,
+    /// RM0033) whose `PWR_CR`/`PWR_CSR` omit voltage scaling and over-drive bits.
+    #[must_use]
+    pub fn without_vos(mut self) -> Self {
+        self.inner.behavior_mut().has_vos = false;
         self
     }
 }

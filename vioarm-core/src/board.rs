@@ -919,9 +919,11 @@ fn f4gen_full_board<D: crate::device::svd::Device>(
     skip: &[&str],
     latch: &'static [crate::device::svd::PeripheralDef],
 ) -> BoardMemory {
+    // RM0033 §2.3 Table 2: main Flash, SRAM1+SRAM2, and 4 KB Backup SRAM at 0x4002_4000
+    // (no F4 CCM RAM at 0x1000_0000).
     let backing = FlatMemory::with_layout(
-        &[FLASH, STM32_MAIN_FLASH, RAM],
-        &[flash_len, flash_len, ram_len],
+        &[FLASH, STM32_MAIN_FLASH, RAM, 0x4002_4000],
+        &[flash_len, flash_len, ram_len, 0x1000],
     );
     let gate = std::sync::Arc::new(std::sync::Mutex::new(FlashGate::new(
         Region::new(STM32_MAIN_FLASH, flash_len),
@@ -940,7 +942,9 @@ fn f4gen_full_board<D: crate::device::svd::Device>(
     }
     mem.attach(Box::new(Rcc::for_device::<D>().with_clock(clock.clone())));
     if live("PWR") {
-        mem.attach(Box::new(Pwr::new_for::<D>().with_vdd(mem.vdd_handle())));
+        mem.attach(Box::new(
+            Pwr::new_for::<D>().with_vdd(mem.vdd_handle()).without_vos(),
+        ));
     }
     if live("CRC") {
         mem.attach(Box::new(Crc::new_for::<D>()));
@@ -1126,11 +1130,13 @@ fn f4gen_full_board<D: crate::device::svd::Device>(
             (Adc::adc3_for::<D>, DmaRequests::f4_slot(1, 2), "ADC3"),
         ] {
             if live(peripheral) {
-                mem.attach(Box::new(ctor().with_common(adc_common.clone()).with_dma(
-                    dma_requests.clone(),
-                    1,
-                    slot,
-                )));
+                mem.attach(Box::new(
+                    ctor()
+                        .with_common(adc_common.clone())
+                        .with_analog_bus(mem.analog_handle())
+                        .with_dma(dma_requests.clone(), 1, slot)
+                        .with_irq(18),
+                ));
             }
         }
     }
@@ -1204,6 +1210,12 @@ fn f4gen_full_board<D: crate::device::svd::Device>(
     }
     if live("WWDG") {
         mem.attach(Box::new(Wwdg::for_device::<D>(watchdog)));
+    }
+    if live("DCMI") {
+        mem.attach(Box::new(crate::device::stm32::dcmi::Dcmi::new_for::<D>()));
+    }
+    if live("FSMC") {
+        mem.attach(Box::new(Fsmc::new_for::<D>()));
     }
     if live("RNG") {
         mem.attach(Box::new(Rng::new_for::<D>().with_irq(80)));
@@ -6077,16 +6089,19 @@ pub fn stm32f051() -> BoardMemory {
 pub const STM32_F207_FLASH_LEN: u32 = 0x0010_0000;
 /// STM32F207 RAM length in bytes.
 pub const STM32_F207_RAM_LEN: u32 = 0x0002_0000;
+fn stm32f207_sized(flash_len: u32, ram_len: u32) -> BoardMemory {
+    f4gen_full_board::<crate::device::svd::stm32f207::Stm32f207>(
+        flash_len,
+        ram_len,
+        &[],
+        crate::device::svd::stm32f207::PERIPHERALS,
+    )
+}
 #[must_use]
 /// Construct the `stm32f207` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f207() -> BoardMemory {
     // F2 connectivity (M3) on own tables.
-    f4gen_full_board::<crate::device::svd::stm32f207::Stm32f207>(
-        STM32_F207_FLASH_LEN,
-        STM32_F207_RAM_LEN,
-        &[],
-        crate::device::svd::stm32f207::PERIPHERALS,
-    )
+    stm32f207_sized(STM32_F207_FLASH_LEN, STM32_F207_RAM_LEN)
 }
 /// STM32G030 flash length in bytes.
 pub const STM32_G030_FLASH_LEN: u32 = 0x0001_0000;
@@ -6313,13 +6328,10 @@ pub fn stm32wle5() -> BoardMemory {
 pub const STM32_F215_FLASH_LEN: u32 = 0x0008_0000;
 /// STM32F215 RAM length in bytes.
 pub const STM32_F215_RAM_LEN: u32 = 0x0002_0000;
-#[must_use]
-/// Construct the `stm32f215` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
-pub fn stm32f215() -> BoardMemory {
-    // F2 high-temp foundation (M3, no Ethernet/DCMI) on own F217 tables.
+fn stm32f215_sized(flash_len: u32, ram_len: u32) -> BoardMemory {
     f4gen_full_board::<crate::device::svd::stm32f217::Stm32f217>(
-        STM32_F215_FLASH_LEN,
-        STM32_F215_RAM_LEN,
+        flash_len,
+        ram_len,
         &[
             "DCMI",
             "Ethernet_DMA",
@@ -6330,20 +6342,29 @@ pub fn stm32f215() -> BoardMemory {
         crate::device::svd::stm32f217::PERIPHERALS,
     )
 }
+#[must_use]
+/// Construct the `stm32f215` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
+pub fn stm32f215() -> BoardMemory {
+    // F2 high-temp foundation (M3, no Ethernet/DCMI) on own F217 tables.
+    stm32f215_sized(STM32_F215_FLASH_LEN, STM32_F215_RAM_LEN)
+}
 /// STM32F217 flash length in bytes.
 pub const STM32_F217_FLASH_LEN: u32 = 0x0008_0000;
 /// STM32F217 RAM length in bytes.
 pub const STM32_F217_RAM_LEN: u32 = 0x0002_0000;
+fn stm32f217_sized(flash_len: u32, ram_len: u32) -> BoardMemory {
+    f4gen_full_board::<crate::device::svd::stm32f217::Stm32f217>(
+        flash_len,
+        ram_len,
+        &[],
+        crate::device::svd::stm32f217::PERIPHERALS,
+    )
+}
 #[must_use]
 /// Construct the `stm32f217` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f217() -> BoardMemory {
     // F2 connectivity (M3) on own tables.
-    f4gen_full_board::<crate::device::svd::stm32f217::Stm32f217>(
-        STM32_F217_FLASH_LEN,
-        STM32_F217_RAM_LEN,
-        &[],
-        crate::device::svd::stm32f217::PERIPHERALS,
-    )
+    stm32f217_sized(STM32_F217_FLASH_LEN, STM32_F217_RAM_LEN)
 }
 /// STM32F328 flash length in bytes.
 pub const STM32_F328_FLASH_LEN: u32 = 0x0001_0000;
@@ -6460,13 +6481,10 @@ pub fn stm32u585() -> BoardMemory {
 pub const STM32_F205_FLASH_LEN: u32 = 0x0002_0000;
 /// STM32F205 RAM length in bytes.
 pub const STM32_F205_RAM_LEN: u32 = 0x0001_0000;
-#[must_use]
-/// Construct the `stm32f205` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
-pub fn stm32f205() -> BoardMemory {
-    // F2 foundation (M3, no Ethernet/DCMI) on own F207 tables.
+fn stm32f205_sized(flash_len: u32, ram_len: u32) -> BoardMemory {
     f4gen_full_board::<crate::device::svd::stm32f207::Stm32f207>(
-        STM32_F205_FLASH_LEN,
-        STM32_F205_RAM_LEN,
+        flash_len,
+        ram_len,
         &[
             "DCMI",
             "Ethernet_DMA",
@@ -6476,6 +6494,12 @@ pub fn stm32f205() -> BoardMemory {
         ],
         crate::device::svd::stm32f207::PERIPHERALS,
     )
+}
+#[must_use]
+/// Construct the `stm32f205` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
+pub fn stm32f205() -> BoardMemory {
+    // F2 foundation (M3, no Ethernet/DCMI) on own F207 tables.
+    stm32f205_sized(STM32_F205_FLASH_LEN, STM32_F205_RAM_LEN)
 }
 /// STM32F427 flash length in bytes.
 pub const STM32_F427_FLASH_LEN: u32 = 0x0010_0000;
@@ -7230,7 +7254,7 @@ pub const STM32F205RE_RAM_LEN: u32 = 0x0002_0000;
 #[must_use]
 /// Construct the `stm32f205re` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f205re() -> BoardMemory {
-    stm32f205()
+    stm32f205_sized(STM32F205RE_FLASH_LEN, STM32F205RE_RAM_LEN)
 }
 /// STM32F207ZE flash length in bytes.
 pub const STM32F207ZE_FLASH_LEN: u32 = 0x0008_0000;
@@ -7239,7 +7263,7 @@ pub const STM32F207ZE_RAM_LEN: u32 = 0x0002_0000;
 #[must_use]
 /// Construct the `stm32f207ze` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f207ze() -> BoardMemory {
-    stm32f207()
+    stm32f207_sized(STM32F207ZE_FLASH_LEN, STM32F207ZE_RAM_LEN)
 }
 /// STM32F215RE flash length in bytes.
 pub const STM32F215RE_FLASH_LEN: u32 = 0x0008_0000;
@@ -7248,7 +7272,7 @@ pub const STM32F215RE_RAM_LEN: u32 = 0x0002_0000;
 #[must_use]
 /// Construct the `stm32f215re` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f215re() -> BoardMemory {
-    stm32f215()
+    stm32f215_sized(STM32F215RE_FLASH_LEN, STM32F215RE_RAM_LEN)
 }
 /// STM32F217IG flash length in bytes.
 pub const STM32F217IG_FLASH_LEN: u32 = 0x0010_0000;
@@ -7257,7 +7281,7 @@ pub const STM32F217IG_RAM_LEN: u32 = 0x0002_0000;
 #[must_use]
 /// Construct the `stm32f217ig` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f217ig() -> BoardMemory {
-    stm32f217()
+    stm32f217_sized(STM32F217IG_FLASH_LEN, STM32F217IG_RAM_LEN)
 }
 /// STM32F301K8 flash length in bytes.
 pub const STM32F301K8_FLASH_LEN: u32 = 0x0001_0000;
@@ -7671,7 +7695,7 @@ pub const STM32F205RB_RAM_LEN: u32 = 0x0001_0000;
 #[must_use]
 /// Construct the `stm32f205rb` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f205rb() -> BoardMemory {
-    stm32f205()
+    stm32f205_sized(STM32F205RB_FLASH_LEN, STM32F205RB_RAM_LEN)
 }
 /// STM32F207RB flash length in bytes.
 pub const STM32F207RB_FLASH_LEN: u32 = 0x0004_0000;
@@ -7680,7 +7704,7 @@ pub const STM32F207RB_RAM_LEN: u32 = 0x0001_0000;
 #[must_use]
 /// Construct the `stm32f207rb` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f207rb() -> BoardMemory {
-    stm32f207()
+    stm32f207_sized(STM32F207RB_FLASH_LEN, STM32F207RB_RAM_LEN)
 }
 /// STM32F215ZE flash length in bytes.
 pub const STM32F215ZE_FLASH_LEN: u32 = 0x0004_0000;
@@ -7689,7 +7713,7 @@ pub const STM32F215ZE_RAM_LEN: u32 = 0x0001_0000;
 #[must_use]
 /// Construct the `stm32f215ze` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f215ze() -> BoardMemory {
-    stm32f215()
+    stm32f215_sized(STM32F215ZE_FLASH_LEN, STM32F215ZE_RAM_LEN)
 }
 /// STM32F217VE flash length in bytes.
 pub const STM32F217VE_FLASH_LEN: u32 = 0x0004_0000;
@@ -7698,7 +7722,7 @@ pub const STM32F217VE_RAM_LEN: u32 = 0x0001_0000;
 #[must_use]
 /// Construct the `stm32f217ve` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f217ve() -> BoardMemory {
-    stm32f217()
+    stm32f217_sized(STM32F217VE_FLASH_LEN, STM32F217VE_RAM_LEN)
 }
 /// STM32F301C8 flash length in bytes.
 pub const STM32F301C8_FLASH_LEN: u32 = 0x0001_0000;
@@ -8148,7 +8172,7 @@ pub const STM32F205RG_RAM_LEN: u32 = 0x0001_0000;
 #[must_use]
 /// Construct the `stm32f205rg` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f205rg() -> BoardMemory {
-    stm32f205()
+    stm32f205_sized(STM32F205RG_FLASH_LEN, STM32F205RG_RAM_LEN)
 }
 /// STM32F207RG flash length in bytes.
 pub const STM32F207RG_FLASH_LEN: u32 = 0x0004_0000;
@@ -8157,7 +8181,7 @@ pub const STM32F207RG_RAM_LEN: u32 = 0x0001_0000;
 #[must_use]
 /// Construct the `stm32f207rg` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f207rg() -> BoardMemory {
-    stm32f207()
+    stm32f207_sized(STM32F207RG_FLASH_LEN, STM32F207RG_RAM_LEN)
 }
 /// STM32F215RG flash length in bytes.
 pub const STM32F215RG_FLASH_LEN: u32 = 0x0004_0000;
@@ -8166,7 +8190,7 @@ pub const STM32F215RG_RAM_LEN: u32 = 0x0001_0000;
 #[must_use]
 /// Construct the `stm32f215rg` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f215rg() -> BoardMemory {
-    stm32f215()
+    stm32f215_sized(STM32F215RG_FLASH_LEN, STM32F215RG_RAM_LEN)
 }
 /// STM32F217RG flash length in bytes.
 pub const STM32F217RG_FLASH_LEN: u32 = 0x0004_0000;
@@ -8175,7 +8199,7 @@ pub const STM32F217RG_RAM_LEN: u32 = 0x0001_0000;
 #[must_use]
 /// Construct the `stm32f217rg` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f217rg() -> BoardMemory {
-    stm32f217()
+    stm32f217_sized(STM32F217RG_FLASH_LEN, STM32F217RG_RAM_LEN)
 }
 /// STM32F301R8 flash length in bytes.
 pub const STM32F301R8_FLASH_LEN: u32 = 0x0001_0000;
@@ -8571,7 +8595,7 @@ pub const STM32F205RC_RAM_LEN: u32 = 0x0001_0000;
 #[must_use]
 /// Construct the `stm32f205rc` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f205rc() -> BoardMemory {
-    stm32f205()
+    stm32f205_sized(STM32F205RC_FLASH_LEN, STM32F205RC_RAM_LEN)
 }
 /// STM32F207RC flash length in bytes.
 pub const STM32F207RC_FLASH_LEN: u32 = 0x0004_0000;
@@ -8580,7 +8604,7 @@ pub const STM32F207RC_RAM_LEN: u32 = 0x0001_0000;
 #[must_use]
 /// Construct the `stm32f207rc` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f207rc() -> BoardMemory {
-    stm32f207()
+    stm32f207_sized(STM32F207RC_FLASH_LEN, STM32F207RC_RAM_LEN)
 }
 /// STM32F215RC flash length in bytes.
 pub const STM32F215RC_FLASH_LEN: u32 = 0x0004_0000;
@@ -8589,7 +8613,7 @@ pub const STM32F215RC_RAM_LEN: u32 = 0x0001_0000;
 #[must_use]
 /// Construct the `stm32f215rc` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f215rc() -> BoardMemory {
-    stm32f215()
+    stm32f215_sized(STM32F215RC_FLASH_LEN, STM32F215RC_RAM_LEN)
 }
 /// STM32F217RC flash length in bytes.
 pub const STM32F217RC_FLASH_LEN: u32 = 0x0004_0000;
@@ -8598,7 +8622,7 @@ pub const STM32F217RC_RAM_LEN: u32 = 0x0001_0000;
 #[must_use]
 /// Construct the `stm32f217rc` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f217rc() -> BoardMemory {
-    stm32f217()
+    stm32f217_sized(STM32F217RC_FLASH_LEN, STM32F217RC_RAM_LEN)
 }
 /// STM32F301K6 flash length in bytes.
 pub const STM32F301K6_FLASH_LEN: u32 = 0x0000_8000;
@@ -9093,7 +9117,7 @@ pub const STM32F205A0_RAM_LEN: u32 = 0x0001_0000;
 #[must_use]
 /// Construct the `stm32f205a0` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f205a0() -> BoardMemory {
-    stm32f205()
+    stm32f205_sized(STM32F205A0_FLASH_LEN, STM32F205A0_RAM_LEN)
 }
 /// STM32F205A1 flash length in bytes.
 pub const STM32F205A1_FLASH_LEN: u32 = 0x0004_0000;
@@ -9102,7 +9126,7 @@ pub const STM32F205A1_RAM_LEN: u32 = 0x0001_0000;
 #[must_use]
 /// Construct the `stm32f205a1` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f205a1() -> BoardMemory {
-    stm32f205()
+    stm32f205_sized(STM32F205A1_FLASH_LEN, STM32F205A1_RAM_LEN)
 }
 /// STM32F207A0 flash length in bytes.
 pub const STM32F207A0_FLASH_LEN: u32 = 0x0004_0000;
@@ -9111,7 +9135,7 @@ pub const STM32F207A0_RAM_LEN: u32 = 0x0001_0000;
 #[must_use]
 /// Construct the `stm32f207a0` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f207a0() -> BoardMemory {
-    stm32f207()
+    stm32f207_sized(STM32F207A0_FLASH_LEN, STM32F207A0_RAM_LEN)
 }
 /// STM32F207A1 flash length in bytes.
 pub const STM32F207A1_FLASH_LEN: u32 = 0x0004_0000;
@@ -9120,7 +9144,7 @@ pub const STM32F207A1_RAM_LEN: u32 = 0x0001_0000;
 #[must_use]
 /// Construct the `stm32f207a1` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f207a1() -> BoardMemory {
-    stm32f207()
+    stm32f207_sized(STM32F207A1_FLASH_LEN, STM32F207A1_RAM_LEN)
 }
 /// STM32F215A0 flash length in bytes.
 pub const STM32F215A0_FLASH_LEN: u32 = 0x0004_0000;
@@ -9129,7 +9153,7 @@ pub const STM32F215A0_RAM_LEN: u32 = 0x0001_0000;
 #[must_use]
 /// Construct the `stm32f215a0` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f215a0() -> BoardMemory {
-    stm32f215()
+    stm32f215_sized(STM32F215A0_FLASH_LEN, STM32F215A0_RAM_LEN)
 }
 /// STM32F215A1 flash length in bytes.
 pub const STM32F215A1_FLASH_LEN: u32 = 0x0004_0000;
@@ -9138,7 +9162,7 @@ pub const STM32F215A1_RAM_LEN: u32 = 0x0001_0000;
 #[must_use]
 /// Construct the `stm32f215a1` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f215a1() -> BoardMemory {
-    stm32f215()
+    stm32f215_sized(STM32F215A1_FLASH_LEN, STM32F215A1_RAM_LEN)
 }
 /// STM32F217A0 flash length in bytes.
 pub const STM32F217A0_FLASH_LEN: u32 = 0x0004_0000;
@@ -9147,7 +9171,7 @@ pub const STM32F217A0_RAM_LEN: u32 = 0x0001_0000;
 #[must_use]
 /// Construct the `stm32f217a0` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f217a0() -> BoardMemory {
-    stm32f217()
+    stm32f217_sized(STM32F217A0_FLASH_LEN, STM32F217A0_RAM_LEN)
 }
 /// STM32F217A1 flash length in bytes.
 pub const STM32F217A1_FLASH_LEN: u32 = 0x0004_0000;
@@ -9156,7 +9180,7 @@ pub const STM32F217A1_RAM_LEN: u32 = 0x0001_0000;
 #[must_use]
 /// Construct the `stm32f217a1` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f217a1() -> BoardMemory {
-    stm32f217()
+    stm32f217_sized(STM32F217A1_FLASH_LEN, STM32F217A1_RAM_LEN)
 }
 /// STM32F301A0 flash length in bytes.
 pub const STM32F301A0_FLASH_LEN: u32 = 0x0002_0000;
@@ -10717,7 +10741,7 @@ pub const STM32F205B0_RAM_LEN: u32 = 0x0001_0000;
 #[must_use]
 /// Construct the `stm32f205b0` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f205b0() -> BoardMemory {
-    stm32f205()
+    stm32f205_sized(STM32F205B0_FLASH_LEN, STM32F205B0_RAM_LEN)
 }
 /// STM32F207B0 flash length in bytes.
 pub const STM32F207B0_FLASH_LEN: u32 = 0x0004_0000;
@@ -10726,7 +10750,7 @@ pub const STM32F207B0_RAM_LEN: u32 = 0x0001_0000;
 #[must_use]
 /// Construct the `stm32f207b0` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f207b0() -> BoardMemory {
-    stm32f207()
+    stm32f207_sized(STM32F207B0_FLASH_LEN, STM32F207B0_RAM_LEN)
 }
 /// STM32F215B0 flash length in bytes.
 pub const STM32F215B0_FLASH_LEN: u32 = 0x0004_0000;
@@ -10735,7 +10759,7 @@ pub const STM32F215B0_RAM_LEN: u32 = 0x0001_0000;
 #[must_use]
 /// Construct the `stm32f215b0` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f215b0() -> BoardMemory {
-    stm32f215()
+    stm32f215_sized(STM32F215B0_FLASH_LEN, STM32F215B0_RAM_LEN)
 }
 /// STM32F217B0 flash length in bytes.
 pub const STM32F217B0_FLASH_LEN: u32 = 0x0004_0000;
@@ -10744,7 +10768,7 @@ pub const STM32F217B0_RAM_LEN: u32 = 0x0001_0000;
 #[must_use]
 /// Construct the `stm32f217b0` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f217b0() -> BoardMemory {
-    stm32f217()
+    stm32f217_sized(STM32F217B0_FLASH_LEN, STM32F217B0_RAM_LEN)
 }
 /// STM32F301B0 flash length in bytes.
 pub const STM32F301B0_FLASH_LEN: u32 = 0x0002_0000;
