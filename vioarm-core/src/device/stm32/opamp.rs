@@ -32,6 +32,8 @@ struct OpampCh {
     off: u32,
     en: u32,
     has_opamode: bool,
+    /// RM0316 §25.5.1 (STM32F3): `VM_SEL[6:5]` encodes `2` = PGA, `3` = follower, `0/1` = standalone.
+    is_f3_vm_sel: bool,
     mode_shift: u32,
     gain_shift: u32,
     gain_width: u32,
@@ -51,8 +53,8 @@ impl OpampBehavior {
     /// Output for channel `c` from input millivolts (clamped to the rail).
     fn output_mv(&self, csr: u32, c: &OpampCh, mv: u32) -> u32 {
         let mode = (csr >> c.mode_shift) & 0x3;
-        let gain = if c.has_opamode {
-            // RM0351 §21.5.1 (L4/L5/U5): OPAMODE 2 = PGA, 3 = follower (0 = standalone).
+        let gain = if c.has_opamode || c.is_f3_vm_sel {
+            // RM0351 §21.5.1 (L4/L5/U5 OPAMODE) & RM0316 §25.5.1 (F3 VM_SEL): 2 = PGA, 3 = follower, 0/1 = standalone.
             if mode == 2 {
                 let v = ((csr >> c.gain_shift) & ((1 << c.gain_width) - 1)) as usize;
                 PGA_GAIN_MAP[v.min(7)]
@@ -145,6 +147,7 @@ impl Opamp {
         let def = D::peripheral("OPAMP")
             .or_else(|| D::peripheral("OPAMP1"))
             .expect("OPAMP");
+        let is_f3_vm_sel = def.base == 0x4001_0038;
         let mut ch = Vec::new();
         for n in 1..=8u32 {
             let is_csr = |name: &str| {
@@ -180,6 +183,7 @@ impl Opamp {
                 off: reg.offset,
                 en: 1 << en,
                 has_opamode,
+                is_f3_vm_sel,
                 mode_shift: mode,
                 gain_shift: gain,
                 gain_width: width,

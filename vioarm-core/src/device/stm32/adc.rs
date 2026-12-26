@@ -116,6 +116,11 @@ struct AdcConfig {
     has_deeppwd: bool,
     /// STM32G0 `ISR.CCRDY@13` (channel config ready) + `ISR.EOCAL@11`.
     has_ccrdy: bool,
+    /// H7/U5 `CFGR.DMNGT[1:0]` (2-bit DMA management) vs F3/G4/L4 `CFGR.DMAEN` (bit 0 only).
+    has_dmngt: bool,
+    /// Register offset and bit mask for left-alignment (`CR2.ALIGN@11` or `CFGR.ALIGN`).
+    align_reg_off: Option<u32>,
+    align_bit: u32,
     cr_off: u32,
     sr_off: u32,
     sqr1_off: u32,
@@ -297,14 +302,17 @@ impl AdcBehavior {
         cr2 & bit != 0 || (mask != 0 && cr2 & mask != 0)
     }
 
+    /// Whether left-alignment is enabled (`CR2.ALIGN@11` on F1/F4, `CFGR.ALIGN` on F0/F3/G0/G4/L4).
+    fn is_left_aligned(&self, view: &Registers<&mut [u32]>) -> bool {
+        self.config
+            .align_reg_off
+            .is_some_and(|off| view.try_get(off).unwrap_or(0) & self.config.align_bit != 0)
+    }
+
     /// Land one regular result in `DR` (shared by the tick paths).
     fn land_regular(&mut self, view: &mut Registers<&mut [u32]>, channel: u8) {
         let value = self.sample(channel);
-        let left_align = if self.config.has_chselr {
-            view.try_get(0x0C).unwrap_or(0) & (1 << 5) != 0
-        } else {
-            !self.config.is_v3 && view.get(self.config.cr_off) & ALIGN != 0
-        };
+        let left_align = self.is_left_aligned(view);
         let aligned = if left_align { value << 4 } else { value };
         let sr = view.get(self.config.sr_off);
         let eoc = self.config.eoc_bit;
@@ -328,18 +336,18 @@ impl AdcBehavior {
         if let Some(common) = self.common.as_ref() {
             if let Ok(mut c) = common.lock() {
                 match self.adc_index {
-                    1 => {
+                    1 | 3 => {
                         c.data1 = value as u16;
                         c.eoc1 = true;
                     }
-                    2 => {
+                    2 | 4 => {
                         c.data2 = value as u16;
                         c.eoc2 = true;
                     }
                     _ => {}
                 }
                 // Clear dual_pending once slave has landed.
-                if self.adc_index == 2 && c.dual_pending {
+                if matches!(self.adc_index, 2 | 4) && c.dual_pending {
                     c.dual_pending = false;
                 }
             }
@@ -348,8 +356,9 @@ impl AdcBehavior {
         // enabled channels outside [LTR, HTR] latch SR.AWD.
         self.run_watchdog(view, channel, value);
         let dma_enabled = if self.config.is_v3 {
-            // H7 `CFGR.DMNGT[1:0]` (0x0C bits 1:0) or G4 `CFGR.DMAEN` (bit 0).
-            view.try_get(0x0C).is_some_and(|w| (w & 0x3) != 0)
+            // H7/U5 `CFGR.DMNGT[1:0]` (bits 1:0) vs F3/G4/L4 `CFGR.DMAEN` (bit 0 only; bit 1 is DMACFG).
+            let mask = if self.config.has_dmngt { 0x3 } else { 0x1 };
+            view.try_get(0x0C).is_some_and(|w| (w & mask) != 0)
         } else if self.config.has_chselr {
             // F0 `CFGR.DMAEN` at bit0 (0x0C), not `CR` bit8
             view.get(0x0C) & 1 != 0
@@ -509,8 +518,8 @@ impl Behavior for AdcBehavior {
             if powered {
                 if swstart {
                     self.start_sequence(view);
-                    // R2 dual simultaneous: master SWSTART also arms slave.
-                    if self.adc_index == 1 {
+                    // R2 dual simultaneous: master SWSTART also arms slave (ADC1->2 and ADC3->4).
+                    if matches!(self.adc_index, 1 | 3) {
                         if let Some(common) = self.common.as_ref() {
                             if let Ok(mut c) = common.lock() {
                                 if c.dual != 0 {
@@ -520,7 +529,7 @@ impl Behavior for AdcBehavior {
                                 }
                             }
                         }
-                    } else if self.adc_index == 2 {
+                    } else if matches!(self.adc_index, 2 | 4) {
                         // Slave direct SWSTART clears pending.
                         if let Some(common) = self.common.as_ref() {
                             if let Ok(mut c) = common.lock() {
@@ -600,7 +609,7 @@ impl Behavior for AdcBehavior {
 
     fn tick(&mut self, view: &mut Registers<&mut [u32]>, delta: u64) {
         // R2 dual simultaneous: slave auto-starts when master flagged pending.
-        if self.adc_index == 2 && self.converting.is_none() {
+        if matches!(self.adc_index, 2 | 4) && self.converting.is_none() {
             if let Some(common) = self.common.as_ref() {
                 let pending = common
                     .lock()
@@ -620,7 +629,7 @@ impl Behavior for AdcBehavior {
             }
             self.jconverting = None;
             let value = self.sample(jconv.channel);
-            let aligned = if view.get(self.config.cr_off) & ALIGN != 0 {
+            let aligned = if self.is_left_aligned(view) {
                 value << 4
             } else {
                 value
@@ -902,6 +911,17 @@ impl Adc {
     #[must_use]
     pub fn with_irq(mut self, irq: u8) -> Self {
         self.irq_override = Some(irq);
+        self
+    }
+
+    /// STM32F3 uses a 2-bit `CR.ADVREGEN[29:28]` sequence (`00` -> `01` enable,
+    /// `10` disable) with no `DEEPPWD` bit (RM0316 §15.3.2), even though the SVD
+    /// mislabels bit 29 as `DEEPPWD`.
+    #[must_use]
+    pub fn with_f3_advregen(mut self) -> Self {
+        let beh = self.inner.behavior_mut();
+        beh.config.has_deeppwd = false;
+        beh.deeppwd = false;
         self
     }
 
@@ -1260,6 +1280,22 @@ fn config_from(def: &'static PeripheralDef) -> AdcConfig {
     let has_ldordy = is_16bit || sr.fields.iter().any(|f| f.name == "LDORDY");
     let has_deeppwd = is_v3 && !has_chselr;
     let has_ccrdy = sr.fields.iter().any(|f| f.name == "CCRDY");
+    let cfgr = def
+        .registers
+        .iter()
+        .find(|r| matches!(r.name, "CFGR" | "CFGR1" | "ADC_CFGR1"));
+    let has_dmngt = cfgr.is_some_and(|r| r.fields.iter().any(|f| f.name == "DMNGT"));
+    let (align_reg_off, align_bit) = if is_v3 || has_chselr {
+        cfgr.and_then(|r| {
+            r.fields
+                .iter()
+                .find(|f| f.name == "ALIGN")
+                .map(|f| (Some(r.offset), 1u32 << f.offset))
+        })
+        .unwrap_or((None, 0))
+    } else {
+        (Some(cr.offset), ALIGN)
+    };
     AdcConfig {
         swstart,
         has_ovr,
@@ -1272,6 +1308,9 @@ fn config_from(def: &'static PeripheralDef) -> AdcConfig {
         has_ldordy,
         has_deeppwd,
         has_ccrdy,
+        has_dmngt,
+        align_reg_off,
+        align_bit,
         cr_off: cr.offset,
         sr_off: sr.offset,
         sqr1_off,

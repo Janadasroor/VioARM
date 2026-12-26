@@ -120,8 +120,10 @@ struct TimerBehavior {
     /// Shared analog bus (WP-R4): when wired and driven with `SMCR.SMS=111`,
     /// `tick` counts bus-derived TI2 rising edges instead of the prescaler.
     analog_bus: Option<Arc<Mutex<AnalogBusState>>>,
-    /// Advanced-timer repetition down-counter (`RCR@0x30`, RM0008 §14.4.13).
-    rep_cnt: u8,
+    /// Advanced-timer repetition down-counter (`RCR@0x30`, RM0008 §14.4.13 / RM0316 §20.4.13).
+    rep_cnt: u16,
+    /// Mask for `RCR.REP`: `0xFF` (8-bit) or `0xFFFF` (16-bit on F3/G0/G4 TIM1/TIM8/TIM20).
+    rcr_mask: u32,
     /// True when the timer exposes 4 separate IRQs (`BRK`, `UP`, `TRG_COM`, `CC`).
     multi_irq: bool,
 }
@@ -140,6 +142,7 @@ impl TimerBehavior {
             encoder_inputs: 0,
             analog_bus: None,
             rep_cnt: 0,
+            rcr_mask: 0xFF,
             multi_irq: false,
         }
     }
@@ -157,7 +160,7 @@ impl TimerBehavior {
                     self.rep_cnt -= 1;
                     false
                 } else {
-                    self.rep_cnt = (rcr & 0xFF) as u8;
+                    self.rep_cnt = (rcr & self.rcr_mask) as u16;
                     true
                 }
             } else {
@@ -550,9 +553,9 @@ impl Behavior for TimerBehavior {
         shift: u32,
     ) -> u32 {
         if offset == RCR {
-            let merged = view.merged(offset, val, shift) & 0xFF;
+            let merged = view.merged(offset, val, shift) & self.rcr_mask;
             if view.get(CR1) & CEN == 0 {
-                self.rep_cnt = (merged & 0xFF) as u8;
+                self.rep_cnt = (merged & self.rcr_mask) as u16;
             }
             return merged;
         }
@@ -565,7 +568,7 @@ impl Behavior for TimerBehavior {
                 view.set(CNT, 0);
                 self.psc_phase = 0;
                 // RM0008 §14.3.2: UG reloads the repetition counter from RCR.
-                self.rep_cnt = (view.try_get(RCR).unwrap_or(0) & 0xFF) as u8;
+                self.rep_cnt = (view.try_get(RCR).unwrap_or(0) & self.rcr_mask) as u16;
                 // CR1.URS (bit 2) suppresses UIF on UG; CR1.UDIS (bit 1) disables updates.
                 let cr1 = view.get(CR1);
                 if cr1 & ((1 << 2) | (1 << 1)) == 0 {
@@ -1088,7 +1091,13 @@ impl Timer {
     ) -> Self {
         let def = D::peripheral(peripheral)
             .unwrap_or_else(|| panic!("generated tables contain {peripheral}"));
+        let rcr_is_16bit = def
+            .registers
+            .iter()
+            .find(|r| r.name == "RCR" || r.name.ends_with("_RCR"))
+            .is_some_and(|r| r.fields.iter().any(|f| f.name == "REP" && f.width > 8));
         let mut beh = TimerBehavior::new(width_mask);
+        beh.rcr_mask = if rcr_is_16bit { 0xFFFF } else { 0xFF };
         beh.multi_irq = def.irqs.len() == 4;
         Self {
             inner: RegisterFile::new(def, beh),

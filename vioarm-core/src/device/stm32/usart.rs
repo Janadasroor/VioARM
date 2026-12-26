@@ -124,6 +124,8 @@ struct UsartBehavior {
     /// New-gen `ICR` offset (`None` on F1 tables, which clear errors with
     /// the `SR`-then-`DR` read sequence instead).
     icr_off: Option<u32>,
+    /// New-gen `RQR` offset (`0x18`, write-only request register: `RXFRQ@3`, `TXFRQ@4`).
+    rqr_off: Option<u32>,
     /// New-gen `ICR` write-1-to-clear bits.
     icr_orecf: u32,
     icr_fecf: u32,
@@ -167,6 +169,7 @@ impl Default for UsartBehavior {
             cr3_off: None,
             eie_bit: 0,
             icr_off: None,
+            rqr_off: None,
             icr_orecf: ORE_FALLBACK,
             icr_fecf: FE_FALLBACK,
             icr_pecf: PE_FALLBACK,
@@ -298,6 +301,23 @@ impl Behavior for UsartBehavior {
                 view.try_set(self.sr_off, sr);
             }
             return view.merged(offset, val, shift);
+        }
+        // New-gen request register (`RQR@0x18`, RM0316 §29.8.7):
+        // RXFRQ@3 flushes RDR (clears ISR.RXNE and drops RX DMA request);
+        // TXFRQ@4 flushes TDR (sets ISR.TXE). Write-only bits self-clear.
+        if Some(offset) == self.rqr_off {
+            let written = u32::from(val) << shift;
+            if let Some(mut sr) = view.try_get(self.sr_off) {
+                if written & (1 << 3) != 0 {
+                    sr &= !self.rxne_bit;
+                    self.drop_rx_request();
+                }
+                if written & (1 << 4) != 0 {
+                    sr |= self.txe_bit;
+                }
+                view.try_set(self.sr_off, sr);
+            }
+            return 0;
         }
 
         view.merged(offset, val, shift)
@@ -863,6 +883,11 @@ impl Usart {
         } else {
             None
         };
+        let rqr_off = if is_new {
+            Self::reg_offset(def, "RQR")
+        } else {
+            None
+        };
         let icr_orecf = Self::field_bit(def, "ICR", "ORECF")
             .map(|b| 1u32 << b)
             .unwrap_or(ORE_FALLBACK);
@@ -899,6 +924,7 @@ impl Usart {
             cr3_off,
             eie_bit,
             icr_off,
+            rqr_off,
             icr_orecf,
             icr_fecf,
             icr_pecf,

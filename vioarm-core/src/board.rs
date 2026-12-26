@@ -10339,6 +10339,7 @@ pub fn stm32f303xe() -> BoardMemory {
     if <Stm32f303xe as crate::device::svd::Device>::peripheral("ADC1").is_some() {
         mem.attach(Box::new(
             Adc::new_for::<Stm32f303xe>()
+                .with_f3_advregen()
                 .with_common(adc12_state.clone())
                 .with_analog_bus(mem.analog_handle())
                 .with_dma(dma_requests.clone(), 0, 1), // DMA1_CH1
@@ -10347,6 +10348,7 @@ pub fn stm32f303xe() -> BoardMemory {
     if <Stm32f303xe as crate::device::svd::Device>::peripheral("ADC2").is_some() {
         mem.attach(Box::new(
             Adc::adc2_for::<Stm32f303xe>()
+                .with_f3_advregen()
                 .with_common(adc12_state.clone())
                 .with_analog_bus(mem.analog_handle())
                 .with_dma(dma_requests.clone(), 1, 1), // DMA2_CH1
@@ -10356,6 +10358,7 @@ pub fn stm32f303xe() -> BoardMemory {
     if <Stm32f303xe as crate::device::svd::Device>::peripheral("ADC3").is_some() {
         mem.attach(Box::new(
             Adc::adc3_for::<Stm32f303xe>()
+                .with_f3_advregen()
                 .with_common(adc34_state.clone())
                 .with_analog_bus(mem.analog_handle())
                 .with_dma(dma_requests.clone(), 1, 5), // DMA2_CH5
@@ -10364,6 +10367,7 @@ pub fn stm32f303xe() -> BoardMemory {
     if <Stm32f303xe as crate::device::svd::Device>::peripheral("ADC4").is_some() {
         mem.attach(Box::new(
             Adc::adc4_for::<Stm32f303xe>()
+                .with_f3_advregen()
                 .with_common(adc34_state.clone())
                 .with_analog_bus(mem.analog_handle())
                 .with_dma(dma_requests.clone(), 1, 2), // DMA2_CH2
