@@ -467,6 +467,9 @@ impl Behavior for GpdmaBehavior {
 pub struct Gpdma {
     inner: RegisterFile<GpdmaBehavior>,
     label: &'static str,
+    /// Per-channel external IRQ numbers ordered by channel index `0..MAX_CHANNELS`,
+    /// insulating against descending SVD IRQ tables (e.g. `stm32h533` `GPDMA`/`GPDMA2`).
+    irq_map: [Option<u8>; MAX_CHANNELS],
 }
 
 impl Gpdma {
@@ -486,6 +489,12 @@ impl Gpdma {
     ) -> Self {
         let def = D::peripheral(peripheral).expect("GPDMA/LPDMA peripheral in SVD");
         let num_channels = def.irqs.len().clamp(1, MAX_CHANNELS);
+        let mut irq_map = [None; MAX_CHANNELS];
+        let mut nums: Vec<u8> = def.irqs.iter().map(|i| i.number).collect();
+        nums.sort_unstable();
+        for (idx, &num) in nums.iter().take(MAX_CHANNELS).enumerate() {
+            irq_map[idx] = Some(num);
+        }
         Self {
             inner: RegisterFile::new(
                 def,
@@ -499,6 +508,7 @@ impl Gpdma {
                 ),
             ),
             label,
+            irq_map,
         }
     }
 }
@@ -531,7 +541,7 @@ impl Peripheral for Gpdma {
 
 impl InterruptSource for Gpdma {
     fn exception_number(&self) -> Option<u8> {
-        self.inner.exception_number()
+        self.exception_for_line(0)
     }
 
     fn pending(&self) -> u32 {
@@ -547,6 +557,10 @@ impl InterruptSource for Gpdma {
     }
 
     fn exception_for_line(&self, line: u32) -> Option<u8> {
-        self.inner.exception_for_line(line)
+        self.irq_map
+            .get(line as usize)
+            .copied()
+            .flatten()
+            .map(|n| 16 + n)
     }
 }

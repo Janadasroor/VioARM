@@ -41,20 +41,40 @@ impl Behavior for I3cBehavior {
 pub struct I3c {
     inner: RegisterFile<I3cBehavior>,
     name: &'static str,
+    ev_er_override: Option<(u8, u8)>,
 }
 
 impl I3c {
     /// A new `I3c` on another chip's device tables.
     #[must_use]
     pub fn new_for<D: crate::device::svd::Device>() -> Self {
-        Self::for_device::<D>("I3C1", "i3c1")
+        let periph = if D::peripheral("I3C1").is_some() {
+            "I3C1"
+        } else {
+            "I3C"
+        };
+        Self::new_for_name::<D>(periph, "i3c1")
     }
-    fn for_device<D: crate::device::svd::Device>(peripheral: &str, name: &'static str) -> Self {
+    /// A named `I3c` instance (`"I3C1"`, `"I3C"`, `"I3C2"`) on `D`'s device tables.
+    #[must_use]
+    pub fn new_for_name<D: crate::device::svd::Device>(
+        peripheral: &str,
+        name: &'static str,
+    ) -> Self {
         let def = D::peripheral(peripheral)
             .unwrap_or_else(|| panic!("generated tables contain {peripheral}"));
+        let ev_er_override = if def.irqs.len() >= 2
+            && def.irqs[0].name.to_ascii_uppercase().contains("ER")
+            && def.irqs[1].name.to_ascii_uppercase().contains("EV")
+        {
+            Some((def.irqs[1].number, def.irqs[0].number))
+        } else {
+            None
+        };
         Self {
             inner: RegisterFile::new(def, I3cBehavior { enabled: false }),
             name,
+            ev_er_override,
         }
     }
 }
@@ -82,7 +102,20 @@ impl Peripheral for I3c {
 
 impl InterruptSource for I3c {
     fn exception_number(&self) -> Option<u8> {
+        if let Some((ev, _)) = self.ev_er_override {
+            return Some(16 + ev);
+        }
         self.inner.exception_number()
+    }
+    fn exception_for_line(&self, line: u32) -> Option<u8> {
+        if let Some((ev, er)) = self.ev_er_override {
+            return match line {
+                0 => Some(16 + ev),
+                1 => Some(16 + er),
+                _ => None,
+            };
+        }
+        self.inner.exception_for_line(line)
     }
     fn pending(&self) -> u32 {
         self.inner.pending()

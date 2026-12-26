@@ -539,7 +539,10 @@ impl Sdio {
             .or_else(|| D::peripheral("SDMMC"))
             .expect("generated tables contain SDIO/SDMMC1");
         let mut beh = SdioBehavior::default();
-        beh.is_v2 = def.registers.iter().any(|r| r.name == "IDMACTRLR");
+        beh.is_v2 = def
+            .registers
+            .iter()
+            .any(|r| r.name == "IDMACTRLR" || r.name == "SDMMC_IDMACTRLR");
         Self {
             inner: RegisterFile::new(def, beh),
             irq_override: None,
@@ -550,7 +553,10 @@ impl Sdio {
     pub fn new_for_sdmmc2<D: Device>() -> Self {
         let def = D::peripheral("SDMMC2").expect("generated tables contain SDMMC2");
         let mut beh = SdioBehavior::default();
-        beh.is_v2 = def.registers.iter().any(|r| r.name == "IDMACTRLR");
+        beh.is_v2 = def
+            .registers
+            .iter()
+            .any(|r| r.name == "IDMACTRLR" || r.name == "SDMMC_IDMACTRLR");
         Self {
             inner: RegisterFile::new(def, beh),
             irq_override: None,

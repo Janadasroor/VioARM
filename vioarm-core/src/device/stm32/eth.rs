@@ -326,26 +326,43 @@ pub struct EthMailbox {
 struct Win {
     def: &'static PeripheralDef,
     words: Box<[u32]>,
+    /// Offset bias added to relative offsets when slicing a unified `ETH` SVD
+    /// peripheral (e.g. STM32H563 MTL at `+0x0C00`, DMA at `+0x1000`).
+    bias: u32,
 }
 
 impl Win {
     fn new(def: &'static PeripheralDef) -> Self {
+        Self::new_biased(def, 0)
+    }
+
+    fn new_biased(def: &'static PeripheralDef, bias: u32) -> Self {
         let words = def.registers.iter().map(|r| r.reset).collect();
-        Self { def, words }
+        Self { def, words, bias }
     }
 
     fn index(&self, offset: u32) -> usize {
+        let target = if self.bias != 0 && offset < self.bias {
+            offset + self.bias
+        } else {
+            offset
+        };
         self.def
             .registers
             .iter()
-            .position(|r| r.offset == offset)
-            .unwrap_or_else(|| panic!("no register at offset 0x{offset:x}"))
+            .position(|r| r.offset == target)
+            .unwrap_or_else(|| panic!("no register at offset 0x{target:x}"))
     }
 
     /// Whether the SVD table carries a register here (MMC counters exist
     /// on some tables only).
     fn has(&self, offset: u32) -> bool {
-        self.def.registers.iter().any(|r| r.offset == offset)
+        let target = if self.bias != 0 && offset < self.bias {
+            offset + self.bias
+        } else {
+            offset
+        };
+        self.def.registers.iter().any(|r| r.offset == target)
     }
 
     fn get(&self, offset: u32) -> u32 {
@@ -365,14 +382,15 @@ impl Win {
 
     /// The register covering byte offset `off` and its byte lane within it.
     fn reg_at(&self, off: u32) -> Result<(&'static RegisterDef, u32), BusError> {
+        let target = off + self.bias;
         self.def
             .registers
             .iter()
             .find(|r| {
                 let len = u32::from(r.width) / 8;
-                off >= r.offset && off < r.offset + len
+                target >= r.offset && target < r.offset + len
             })
-            .map(|r| (r, 8 * (off - r.offset)))
+            .map(|r| (r, 8 * (target - r.offset)))
             .ok_or(BusError::Reserved)
     }
 
@@ -1377,6 +1395,42 @@ impl EthH7 {
     }
 }
 
+impl EthH7 {
+    /// An H7/H5-generation Ethernet controller on a chip whose SVD exposes a
+    /// single unified `ETH` peripheral (`MAC@+0x0000`, `MTL@+0x0C00`, `DMA@+0x1000`,
+    /// e.g. STM32H563).
+    #[must_use]
+    pub fn new_unified_for<D: Device>(mailbox: Arc<Mutex<EthMailbox>>) -> Self {
+        let def = D::peripheral("ETH").expect("generated tables contain ETH");
+        let mac = Win::new_biased(def, 0);
+        let mtl = Win::new_biased(def, 0x0C00);
+        let dma = Win::new_biased(def, 0x1000);
+        let exception = irq_number(&mac, "ETH");
+        let mut phy = [0u16; 32];
+        phy[PHY_BMCR] = 0x1000;
+        phy[PHY_BMSR] = 0x7809;
+        phy[PHY_ID1] = 0x0007;
+        phy[PHY_ID2] = 0xC0F1;
+        let dma_len = def.window.saturating_sub(0x1000).max(0x200);
+        Self {
+            ranges: [
+                Region::new(def.base, 0x0C00),
+                Region::new(def.base + 0x0C00, 0x0400),
+                Region::new(def.base + 0x1000, dma_len),
+            ],
+            mac,
+            mtl,
+            dma,
+            state: H7State::default(),
+            mailbox,
+            exception,
+            name: "eth",
+            phy,
+            mii_pending: false,
+        }
+    }
+}
+
 /// The generated name of the H7 Ethernet controller's `which` window.
 fn h7_eth_def<D: Device>(which: &str) -> &'static PeripheralDef {
     if let Some(def) = D::peripheral(&format!("Ethernet_{which}")) {
@@ -1807,33 +1861,27 @@ impl Peripheral for EthH7 {
     }
 
     fn read(&mut self, addr: u32) -> Result<u8, BusError> {
-        let off = addr.wrapping_sub(self.mac.def.base);
-        if off < self.mac.def.window {
-            return self.read_h7_mac(off);
+        if self.ranges[0].contains(addr) {
+            return self.read_h7_mac(addr - self.ranges[0].base);
         }
-        let off = addr.wrapping_sub(self.mtl.def.base);
-        if off < self.mtl.def.window {
-            return read_latch(&self.mtl, off);
+        if self.ranges[1].contains(addr) {
+            return read_latch(&self.mtl, addr - self.ranges[1].base);
         }
-        let off = addr.wrapping_sub(self.dma.def.base);
-        if off < self.dma.def.window {
-            return self.read_h7_dma(off);
+        if self.ranges[2].contains(addr) {
+            return self.read_h7_dma(addr - self.ranges[2].base);
         }
         Err(BusError::Reserved)
     }
 
     fn write(&mut self, addr: u32, val: u8) -> Result<(), BusError> {
-        let off = addr.wrapping_sub(self.mac.def.base);
-        if off < self.mac.def.window {
-            return self.write_h7_mac(off, val);
+        if self.ranges[0].contains(addr) {
+            return self.write_h7_mac(addr - self.ranges[0].base, val);
         }
-        let off = addr.wrapping_sub(self.mtl.def.base);
-        if off < self.mtl.def.window {
-            return write_latch(&mut self.mtl, off, val);
+        if self.ranges[1].contains(addr) {
+            return write_latch(&mut self.mtl, addr - self.ranges[1].base, val);
         }
-        let off = addr.wrapping_sub(self.dma.def.base);
-        if off < self.dma.def.window {
-            return self.write_h7_dma(off, val);
+        if self.ranges[2].contains(addr) {
+            return self.write_h7_dma(addr - self.ranges[2].base, val);
         }
         Err(BusError::Reserved)
     }

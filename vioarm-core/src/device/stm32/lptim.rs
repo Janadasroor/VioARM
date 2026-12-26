@@ -251,8 +251,14 @@ impl Lptim {
             .registers
             .iter()
             .any(|r| r.fields.iter().any(|f| f.name == "DIEROK"));
-        let has_rcr = def.registers.iter().any(|r| r.name == "RCR");
-        let has_ccr2 = def.registers.iter().any(|r| r.name == "CCR2");
+        let has_rcr = def
+            .registers
+            .iter()
+            .any(|r| r.name == "RCR" || r.name == "LPTIM_RCR");
+        let has_ccr2 = def
+            .registers
+            .iter()
+            .any(|r| r.name == "CCR2" || r.name == "LPTIM_CCR2");
         Self {
             inner: RegisterFile::new(
                 def,

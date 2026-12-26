@@ -2068,29 +2068,67 @@ fn m33_full_board<D: crate::device::svd::Device>(
             mem.attach(Box::new(GpioF4::at_in::<D>(base, name)));
         }
     }
-    for (ctor, peripheral) in [
-        (Usart::usart1_for::<D> as fn() -> Usart, "USART1"),
-        (Usart::usart2_for::<D>, "USART2"),
-        (Usart::usart3_for::<D>, "USART3"),
-        (Usart::usart6_for::<D>, "USART6"),
-        (Usart::uart4_for::<D>, "UART4"),
-        (Usart::uart5_for::<D>, "UART5"),
-        (Usart::lpuart1_for::<D>, "LPUART1"),
+    // Shared GPDMA/LPDMA request bus (wired to peripherals on H5 below).
+    let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
+    // USART/UART/LPUART (including H5 unnumbered `USART`/`LPUART` and H563 `UART7..12`).
+    for (periph, alias, label, h5_rx, h5_tx) in [
+        ("USART1", Some("USART"), "usart1", 21u8, 22u8),
+        ("USART2", None, "usart2", 23, 24),
+        ("USART3", None, "usart3", 25, 26),
+        ("UART4", None, "uart4", 27, 28),
+        ("UART5", None, "uart5", 29, 30),
+        ("USART6", None, "usart6", 31, 32),
+        ("UART7", None, "uart7", 33, 34),
+        ("UART8", None, "uart8", 35, 36),
+        ("UART9", None, "uart9", 37, 38),
+        ("USART10", None, "usart10", 39, 40),
+        ("USART11", None, "usart11", 41, 42),
+        ("UART12", None, "uart12", 43, 44),
+        ("LPUART1", Some("LPUART"), "lpuart1", 45, 46),
     ] {
-        if live(peripheral) {
-            mem.attach(Box::new(ctor()));
+        let chosen = if live(periph) {
+            Some(periph)
+        } else {
+            alias.filter(|a| live(a))
+        };
+        if let Some(p) = chosen {
+            let mut u = Usart::for_name::<D>(p, label);
+            if is_h5_rcc {
+                u = u.with_dma_routed(dma_requests.clone(), DmaRequests::DMAMUX_BUS, h5_tx, h5_rx);
+            }
+            mem.attach(Box::new(u));
         }
     }
-    for name in [
-        "TIM1", "TIM2", "TIM3", "TIM4", "TIM5", "TIM6", "TIM7", "TIM8", "TIM12", "TIM13", "TIM14",
-        "TIM15", "TIM16", "TIM17",
+    for (name, h5_upd_req) in [
+        ("TIM1", Some(64u8)),
+        ("TIM2", Some(74)),
+        ("TIM3", Some(79)),
+        ("TIM4", Some(85)),
+        ("TIM5", Some(90)),
+        ("TIM6", Some(92)),
+        ("TIM7", Some(93)),
+        ("TIM8", Some(98)),
+        ("TIM12", None),
+        ("TIM13", None),
+        ("TIM14", None),
+        ("TIM15", Some(105)),
+        ("TIM16", Some(109)),
+        ("TIM17", Some(111)),
     ] {
         if live(name) {
             if let Some(def) = D::peripheral(name) {
                 if !mem.window_claimed(def.base) {
-                    mem.attach(Box::new(
-                        crate::device::stm32::timer::Timer::new_for_name::<D>(name),
-                    ));
+                    let mut tim = crate::device::stm32::timer::Timer::new_for_name::<D>(name);
+                    if is_h5_rcc {
+                        if let Some(req) = h5_upd_req {
+                            tim = tim.with_dma_update(
+                                dma_requests.clone(),
+                                DmaRequests::DMAMUX_BUS,
+                                req,
+                            );
+                        }
+                    }
+                    mem.attach(Box::new(tim));
                 }
             }
         }
@@ -2135,16 +2173,25 @@ fn m33_full_board<D: crate::device::svd::Device>(
         }
     }
     // FDCAN: cut-down behavior on verified CAN RAM (U5: SVD RAM windows;
-    // RAM storage attaches in the window block above); stubs where no base
-    // is known (H5/L5).
-    if live("FDCAN1") || live("FDCAN2") || live("FDCAN3") {
+    // H5: RM0481/RM0492 SRAMCAN_BASE = 0x4000_AC00, 0x350 bytes per instance).
+    if live("FDCAN1") || live("FDCAN") || live("FDCAN2") || live("FDCAN3") {
         let fdcan = std::sync::Arc::new(std::sync::Mutex::new(FdcanMailbox::default()));
         mem.set_fdcan_mailbox(fdcan.clone());
-        // CAN RAM base: the FDCANn_RAM window where the SVD carries it.
+        if is_h5_rcc && !mem.window_claimed(0x4000_AC00) {
+            mem.attach(Box::new(FdcanRam::at(0x4000_AC00, 0x0800)));
+        }
         let ram_base = |n: u32| {
-            D::peripheral(if n == 1 { "FDCAN1_RAM" } else { "FDCAN2_RAM" }).map(|ram| ram.base)
+            D::peripheral(if n == 1 { "FDCAN1_RAM" } else { "FDCAN2_RAM" })
+                .map(|ram| ram.base)
+                .or_else(|| {
+                    if is_h5_rcc {
+                        Some(if n == 1 { 0x4000_AC00 } else { 0x4000_AF50 })
+                    } else {
+                        None
+                    }
+                })
         };
-        if live("FDCAN1") {
+        if live("FDCAN1") || live("FDCAN") {
             if let Some(base) = ram_base(1) {
                 let mut dev = FdcanCut::fdcan1_for::<D>(fdcan.clone(), base);
                 // STM32U575 SVD erratum: FDCAN1 lists IRQ 71 (TIM17) while FDCAN1_RAM
@@ -2171,35 +2218,74 @@ fn m33_full_board<D: crate::device::svd::Device>(
             }
         }
     }
-    for (ctor, peripheral) in [
-        (Spi::spi1_for::<D> as fn() -> Spi, "SPI1"),
-        (Spi::spi2_for::<D>, "SPI2"),
-        (Spi::spi3_for::<D>, "SPI3"),
+    for (ctor, peripheral, alias, h5_rx, h5_tx) in [
+        (
+            Spi::spi1_for::<D> as fn() -> Spi,
+            "SPI1",
+            Some("SPI"),
+            6u8,
+            7u8,
+        ),
+        (Spi::spi2_for::<D>, "SPI2", None, 8, 9),
+        (Spi::spi3_for::<D>, "SPI3", None, 10, 11),
+        (Spi::spi4_for::<D>, "SPI4", None, 47, 48),
+        (Spi::spi5_for::<D>, "SPI5", None, 49, 50),
+        (Spi::spi6_for::<D>, "SPI6", None, 51, 52),
     ] {
-        if live(peripheral) {
+        if live(peripheral) || alias.is_some_and(live) {
+            let mut spi = ctor();
+            if is_h5_rcc {
+                spi = spi.with_dma(
+                    Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, h5_tx)),
+                    Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, h5_rx)),
+                );
+            }
+            mem.attach(Box::new(spi));
+        }
+    }
+    for (ctor, peripheral, alias) in [
+        (I2c::for_device::<D> as fn() -> I2c, "I2C1", Some("I2C")),
+        (I2c::i2c2_for::<D>, "I2C2", None),
+        (I2c::i2c3_for::<D>, "I2C3", None),
+        (I2c::i2c4_for::<D>, "I2C4", None),
+    ] {
+        if live(peripheral) || alias.is_some_and(live) {
             mem.attach(Box::new(ctor()));
         }
     }
-    for (ctor, peripheral) in [
-        (I2c::for_device::<D> as fn() -> I2c, "I2C1"),
-        (I2c::i2c2_for::<D>, "I2C2"),
-        (I2c::i2c3_for::<D>, "I2C3"),
-        (I2c::i2c4_for::<D>, "I2C4"),
-    ] {
-        if live(peripheral) {
-            mem.attach(Box::new(ctor()));
+    for (periph, alias, label) in [("I3C1", Some("I3C"), "i3c1"), ("I3C2", None, "i3c2")] {
+        let chosen = if live(periph) {
+            Some(periph)
+        } else {
+            alias.filter(|a| live(a))
+        };
+        if let Some(p) = chosen {
+            mem.attach(Box::new(crate::device::stm32::i3c::I3c::new_for_name::<D>(
+                p, label,
+            )));
         }
     }
     if live("OTG_FS") {
         mem.attach(Box::new(Usb::otg_fs_for::<D>()));
+    } else if is_h5_rcc && live("USB") {
+        // RM0481/RM0492: USB_DRD_FS at 0x4001_6000 with 2 KB PMA at 0x4001_6400..0x4001_6C00.
+        if !mem.window_claimed(0x4001_6400) {
+            mem.attach(Box::new(FdcanRam::at(0x4001_6400, 0x0800)));
+        }
+        mem.attach(Box::new(UsbFs::new_for::<D>()));
     }
-    if live("SDMMC1") {
+    if is_h5_rcc && live("ETH") {
+        let eth_mailbox = Arc::new(Mutex::new(EthMailbox::default()));
+        mem.set_eth_mailbox(eth_mailbox.clone());
+        mem.attach(Box::new(EthH7::new_unified_for::<D>(eth_mailbox)));
+    }
+    if live("SDMMC1") || live("SDMMC") {
         mem.attach(Box::new(Sdio::new_for::<D>()));
     }
     if live("SDMMC2") {
         mem.attach(Box::new(Sdio::new_for_sdmmc2::<D>()));
     }
-    if live("OCTOSPI1") {
+    if live("OCTOSPI1") || live("OCTOSPI") {
         mem.attach(Box::new(
             crate::device::stm32::octospi::Octospi::octospi1_for::<D>(),
         ));
@@ -2219,9 +2305,10 @@ fn m33_full_board<D: crate::device::svd::Device>(
             mem.attach(Box::new(Dlyb::new_for_name::<D>(periph, name)));
         }
     }
-    if live("UCPD1") {
+    if live("UCPD1") || live("UCPD") {
+        let p = if live("UCPD1") { "UCPD1" } else { "UCPD" };
         mem.attach(Box::new(
-            crate::device::stm32::ucpd::Ucpd::new_for_name::<D>("UCPD1"),
+            crate::device::stm32::ucpd::Ucpd::new_for_name::<D>(p),
         ));
     }
     if live("FMC") {
@@ -2284,18 +2371,18 @@ fn m33_full_board<D: crate::device::svd::Device>(
     if live("TSC") {
         mem.attach(Box::new(crate::device::stm32::tsc::Tsc::new_for::<D>()));
     }
-    if live("GPDMA1") || live("GPDMA2") || live("LPDMA1") {
+    if live("GPDMA1") || live("GPDMA") || live("GPDMA2") || live("LPDMA1") {
         let dma = Arc::new(Mutex::new(Vec::new()));
         let lli = Arc::new(Mutex::new(
             crate::device::stm32::gpdma::GpdmaLliMailbox::default(),
         ));
-        let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
         mem.set_dma_mailbox(dma.clone());
         mem.set_gpdma_lli_mailbox(lli.clone());
-        if live("GPDMA1") {
+        if live("GPDMA1") || live("GPDMA") {
+            let p = if live("GPDMA1") { "GPDMA1" } else { "GPDMA" };
             mem.attach(Box::new(
                 crate::device::stm32::gpdma::Gpdma::for_device::<D>(
-                    "GPDMA1",
+                    p,
                     "gpdma1",
                     0,
                     DmaRequests::DMAMUX_BUS,
@@ -6511,7 +6598,7 @@ pub fn stm32h533() -> BoardMemory {
     let mut mem = m33_full_board::<crate::device::svd::stm32h533::Stm32h533>(
         STM32_H533_FLASH_LEN,
         STM32_H533_RAM_LEN,
-        &["GTZC1_TZIC", "GTZC1_TZSC"],
+        &["GTZC1_TZIC", "GTZC1_TZSC", "USBSRAM"],
         crate::device::svd::stm32h533::PERIPHERALS,
     );
     for name in ["GTZC1_TZSC", "GTZC1_TZIC"] {

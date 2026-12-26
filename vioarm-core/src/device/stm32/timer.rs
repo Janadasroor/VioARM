@@ -1144,7 +1144,23 @@ impl Timer {
         } else {
             0
         };
-        Self::for_device::<D>(name, name, width, irq_line)
+        let mut tim = Self::for_device::<D>(name, name, width, irq_line);
+        if let Some(def) = D::peripheral(name) {
+            if def.irqs.len() == 4 && def.irqs[0].name.to_ascii_uppercase().contains("CC") {
+                let find = |needle: &str| {
+                    def.irqs
+                        .iter()
+                        .find(|i| i.name.to_ascii_uppercase().contains(needle))
+                        .map(|i| i.number)
+                };
+                if let (Some(brk), Some(up), Some(trg), Some(cc)) =
+                    (find("BRK"), find("UP"), find("TRG"), find("CC"))
+                {
+                    tim.irq_override_4 = Some([brk, up, trg, cc]);
+                }
+            }
+        }
+        tim
     }
 
     /// Current output level for `channel` (1..4), the host-visible pin for

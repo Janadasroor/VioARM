@@ -164,7 +164,12 @@ impl Octospi {
     /// A new `OCTOSPI1` on another chip's device tables.
     #[must_use]
     pub fn octospi1_for<D: crate::device::svd::Device>() -> Self {
-        Self::new_for::<D>("OCTOSPI1")
+        let periph = if D::peripheral("OCTOSPI1").is_some() {
+            "OCTOSPI1"
+        } else {
+            "OCTOSPI"
+        };
+        Self::new_for::<D>(periph)
     }
     /// A new `OCTOSPI1` with an optional gate.
     #[must_use]

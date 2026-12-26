@@ -722,9 +722,25 @@ impl I2c {
     /// Panics if `D`'s generated tables do not contain the `I2C1`
     /// peripheral.
     #[must_use]
+    fn ev_er_override(def: &'static crate::device::svd::PeripheralDef) -> Option<(u8, u8)> {
+        if def.irqs.len() >= 2
+            && def.irqs[0].name.to_ascii_uppercase().contains("ER")
+            && def.irqs[1].name.to_ascii_uppercase().contains("EV")
+        {
+            Some((def.irqs[1].number, def.irqs[0].number))
+        } else {
+            None
+        }
+    }
+
+    /// A new `I2C1` (or unnumbered `I2C`) on another chip's device tables.
+    #[must_use]
     pub fn for_device<D: Device>() -> Self {
-        let def = D::peripheral("I2C1").expect("generated tables contain I2C1");
+        let def = D::peripheral("I2C1")
+            .or_else(|| D::peripheral("I2C"))
+            .expect("generated tables contain I2C1/I2C");
         let new_gen = I2cBehavior::is_new_gen(def);
+        let irq_override = Self::ev_er_override(def);
         Self {
             inner: RegisterFile::new(
                 def,
@@ -733,7 +749,7 @@ impl I2c {
                     ..Default::default()
                 },
             ),
-            irq_override: None,
+            irq_override,
         }
     }
 
@@ -746,6 +762,7 @@ impl I2c {
     pub fn i2c2_for<D: Device>() -> Self {
         let def = D::peripheral("I2C2").expect("generated tables contain I2C2");
         let new_gen = I2cBehavior::is_new_gen(def);
+        let irq_override = Self::ev_er_override(def);
         Self {
             inner: RegisterFile::new(
                 def,
@@ -754,7 +771,7 @@ impl I2c {
                     ..Default::default()
                 },
             ),
-            irq_override: None,
+            irq_override,
         }
     }
 
@@ -767,6 +784,7 @@ impl I2c {
     pub fn i2c3_for<D: Device>() -> Self {
         let def = D::peripheral("I2C3").expect("generated tables contain I2C3");
         let new_gen = I2cBehavior::is_new_gen(def);
+        let irq_override = Self::ev_er_override(def);
         Self {
             inner: RegisterFile::new(
                 def,
@@ -775,7 +793,7 @@ impl I2c {
                     ..Default::default()
                 },
             ),
-            irq_override: None,
+            irq_override,
         }
     }
 
@@ -784,6 +802,7 @@ impl I2c {
     pub fn i2c4_for<D: Device>() -> Self {
         let def = D::peripheral("I2C4").expect("generated tables contain I2C4");
         let new_gen = I2cBehavior::is_new_gen(def);
+        let irq_override = Self::ev_er_override(def);
         Self {
             inner: RegisterFile::new(
                 def,
@@ -792,7 +811,7 @@ impl I2c {
                     ..Default::default()
                 },
             ),
-            irq_override: None,
+            irq_override,
         }
     }
 }

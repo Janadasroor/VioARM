@@ -695,7 +695,12 @@ impl Spi {
     /// Panics if `D`'s generated tables do not contain the `SPI1` peripheral.
     #[must_use]
     pub fn spi1_for<D: Device>() -> Self {
-        Self::for_device::<D>("SPI1", "spi1")
+        let periph = if D::peripheral("SPI1").is_some() {
+            "SPI1"
+        } else {
+            "SPI"
+        };
+        Self::for_device::<D>(periph, "spi1")
     }
 
     /// The F103 `SPI2` at `0x4000_3800`: IRQ 36.

@@ -1658,6 +1658,14 @@ impl FdcanCut {
     ) -> Self {
         let def = D::peripheral(peripheral)
             .unwrap_or_else(|| panic!("generated tables contain {peripheral}"));
+        let irq_override = if def.irqs.len() >= 2
+            && def.irqs[0].name.to_ascii_uppercase().contains("IT1")
+            && def.irqs[1].name.to_ascii_uppercase().contains("IT0")
+        {
+            Some((def.irqs[1].number, def.irqs[0].number))
+        } else {
+            None
+        };
         Self {
             inner: RegisterFile::new(
                 def,
@@ -1668,14 +1676,19 @@ impl FdcanCut {
                 },
             ),
             name,
-            irq_override: None,
+            irq_override,
         }
     }
 
     /// A cut-down `FDCAN1` with message RAM at `msg_ram_base`.
     #[must_use]
     pub fn fdcan1_for<D: Device>(mailbox: Arc<Mutex<FdcanMailbox>>, msg_ram_base: u32) -> Self {
-        Self::for_device::<D>("FDCAN1", "fdcan1", Some(mailbox), msg_ram_base)
+        let periph = if D::peripheral("FDCAN1").is_some() {
+            "FDCAN1"
+        } else {
+            "FDCAN"
+        };
+        Self::for_device::<D>(periph, "fdcan1", Some(mailbox), msg_ram_base)
     }
 
     /// A cut-down `FDCAN2` with message RAM at `msg_ram_base`.
