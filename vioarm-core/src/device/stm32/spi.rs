@@ -47,6 +47,7 @@ const I2SCFGR: u32 = 0x1C;
 
 /// SPI v3 (STM32H7, RM0433 §50) register offsets and status/control bits.
 const V3_CR1: u32 = 0x00;
+const V3_CR2: u32 = 0x04;
 const V3_CFG1: u32 = 0x08;
 const V3_CFG2: u32 = 0x0C;
 const V3_IER: u32 = 0x10;
@@ -133,6 +134,8 @@ fn crc_step(crc: u16, byte: u8, poly: u16, dff16: bool) -> u16 {
 struct SpiTransfer {
     tx_byte: u8,
     tx_word: u16,
+    tx_word32: u32,
+    v3_bytes: u8,
     remaining: u64,
 }
 
@@ -140,10 +143,16 @@ struct SpiTransfer {
 /// byte out while sampling one from the slave.
 #[derive(Debug)]
 struct SpiBehavior {
-    /// The byte/halfword a connected slave will present on the next frame.
+    /// The byte/halfword/word a connected slave will present on the next frame.
     rx_byte: u8,
     rx_word: u16,
+    rx_word32: u32,
     rx_data_word: u16,
+    rx_data32: u32,
+    /// SPI v3 remaining frames in current `CR2.TSIZE` transaction (`0` = endless/done).
+    v3_ctsize: u16,
+    /// SPI v3 pre-staged TX word written before `CR1.CSTART` when `TSIZE > 0`.
+    v3_tx_staged: Option<(u32, u8)>,
     /// Last received byte (the `DR` readback): `DR` doubles as the TX
     /// staging slot on writes, so the RX image lives here and is restored
     /// into `DR` on overrun, when silicon keeps the old byte visible.
@@ -182,8 +191,12 @@ impl Default for SpiBehavior {
         Self {
             rx_byte: 0,
             rx_word: 0,
+            rx_word32: 0,
             rx_data: 0,
             rx_data_word: 0,
+            rx_data32: 0,
+            v3_ctsize: 0,
+            v3_tx_staged: None,
             transfer: None,
             mosi: Vec::new(),
             nss_asserted: false,
@@ -247,30 +260,72 @@ impl Behavior for SpiBehavior {
                 let word = view.merged(V3_CR1, val, shift);
                 if before & V3_SPE != 0 && word & V3_SPE == 0 {
                     self.transfer = None;
+                    self.v3_ctsize = 0;
+                    self.v3_tx_staged = None;
                     view.set(V3_SR, V3_TXP | V3_TXC);
+                } else if word & V3_SPE != 0 && before & V3_CSTART == 0 && word & V3_CSTART != 0 {
+                    let tsize = (view.get(V3_CR2) & 0xFFFF) as u16;
+                    self.v3_ctsize = tsize;
+                    if tsize > 0 {
+                        view.set(
+                            V3_SR,
+                            (view.get(V3_SR) & !(V3_EOT | V3_TXTF | V3_TXC)) | V3_TXP,
+                        );
+                    }
+                    if let Some((staged_word, nbytes)) = self.v3_tx_staged.take() {
+                        let cfg1 = view.get(V3_CFG1);
+                        let mbr = (cfg1 >> 28) & 0x7;
+                        let dsize_bits = u64::from((cfg1 & 0x1F) + 1);
+                        let cycles = dsize_bits * (2u64 << mbr);
+                        view.set(V3_SR, view.get(V3_SR) & !(V3_TXP | V3_TXC | V3_DXP));
+                        self.transfer = Some(SpiTransfer {
+                            tx_byte: (staged_word & 0xFF) as u8,
+                            tx_word: (staged_word & 0xFFFF) as u16,
+                            tx_word32: staged_word,
+                            v3_bytes: nbytes,
+                            remaining: cycles,
+                        });
+                    }
                 }
                 return word;
             }
             if offset == V3_TXDR {
                 let word = view.merged(V3_TXDR, val, shift);
                 let cr1 = view.get(V3_CR1);
+                let cr2 = view.get(V3_CR2);
                 let cfg1 = view.get(V3_CFG1);
                 let cfg2 = view.get(V3_CFG2);
-                let lane = if (cfg1 & 0x1F) > 7 { 8 } else { 0 };
+                let dsize = (cfg1 & 0x1F) + 1;
+                let (lane, nbytes) = if dsize > 16 {
+                    (24u32, 4u8)
+                } else if dsize > 8 {
+                    (8u32, 2u8)
+                } else {
+                    (0u32, 1u8)
+                };
                 if cr1 & V3_SPE != 0 && shift == lane {
                     if cfg2 & V3_MASTER != 0 {
-                        if self.transfer.is_none() {
+                        let tsize = (cr2 & 0xFFFF) as u16;
+                        if tsize > 0 && cr1 & V3_CSTART == 0 {
+                            // Pre-loaded into TX FIFO before CSTART.
+                            self.v3_tx_staged = Some((word, nbytes));
+                            view.set(V3_SR, view.get(V3_SR) & !(V3_TXP | V3_DXP));
+                        } else if self.transfer.is_none() {
                             let mbr = (cfg1 >> 28) & 0x7;
-                            let cycles = 8 * (2u64 << mbr);
+                            let cycles = u64::from(dsize) * (2u64 << mbr);
                             view.set(V3_SR, view.get(V3_SR) & !(V3_TXP | V3_TXC | V3_DXP));
                             self.transfer = Some(SpiTransfer {
                                 tx_byte: (word & 0xFF) as u8,
                                 tx_word: (word & 0xFFFF) as u16,
+                                tx_word32: word,
+                                v3_bytes: nbytes,
                                 remaining: cycles,
                             });
                         }
                     } else {
-                        self.mosi.push((word & 0xFF) as u8);
+                        for i in 0..nbytes {
+                            self.mosi.push(((word >> (u32::from(i) * 8)) & 0xFF) as u8);
+                        }
                         self.slave_staged = true;
                     }
                 }
@@ -353,6 +408,8 @@ impl Behavior for SpiBehavior {
                 self.transfer = Some(SpiTransfer {
                     tx_byte,
                     tx_word,
+                    tx_word32: u32::from(tx_word),
+                    v3_bytes: if is16 { 2 } else { 1 },
                     remaining: Self::transfer_cycles(cr1),
                 });
             }
@@ -365,10 +422,10 @@ impl Behavior for SpiBehavior {
         if self.v3 {
             if offset == V3_RXDR {
                 view.set(V3_SR, view.get(V3_SR) & !(V3_RXP | V3_DXP));
-                return u32::from(self.rx_data);
+                return self.rx_data32;
             }
             if offset == V3_SR {
-                let mut sr = value;
+                let mut sr = (value & 0x0000_FFFF) | (u32::from(self.v3_ctsize) << 16);
                 if sr & V3_RXP != 0 && sr & V3_TXP != 0 {
                     sr |= V3_DXP;
                 } else {
@@ -424,17 +481,33 @@ impl Behavior for SpiBehavior {
             }
             self.transfer = None;
             let mut sr = view.get(V3_SR);
+            let rx_val = match transfer.v3_bytes {
+                4 => self.rx_word32,
+                2 => u32::from(self.rx_word),
+                _ => u32::from(self.rx_byte),
+            };
             if sr & V3_RXP != 0 {
                 sr |= V3_OVR;
             } else {
                 self.rx_data = self.rx_byte;
-                view.set(V3_RXDR, u32::from(self.rx_byte));
+                self.rx_data_word = self.rx_word;
+                self.rx_data32 = rx_val;
+                view.set(V3_RXDR, rx_val);
                 sr |= V3_RXP;
             }
-            sr |= V3_TXP | V3_DXP | V3_EOT | V3_TXTF | V3_TXC;
+            if self.v3_ctsize > 1 {
+                self.v3_ctsize -= 1;
+                sr |= V3_TXP | V3_DXP;
+            } else {
+                self.v3_ctsize = 0;
+                sr |= V3_TXP | V3_DXP | V3_EOT | V3_TXTF | V3_TXC;
+                view.set(V3_CR1, view.get(V3_CR1) & !V3_CSTART);
+            }
             view.set(V3_SR, sr);
-            view.set(V3_CR1, view.get(V3_CR1) & !V3_CSTART);
-            self.mosi.push(transfer.tx_byte);
+            for i in 0..transfer.v3_bytes {
+                self.mosi
+                    .push(((transfer.tx_word32 >> (u32::from(i) * 8)) & 0xFF) as u8);
+            }
             return;
         }
         // Hardware NSS mode fault: master with external NSS pulled low and
@@ -545,7 +618,13 @@ impl Behavior for SpiBehavior {
         self.transfer = None;
         self.mosi.clear();
         self.rx_byte = 0;
+        self.rx_word = 0;
+        self.rx_word32 = 0;
         self.rx_data = 0;
+        self.rx_data_word = 0;
+        self.rx_data32 = 0;
+        self.v3_ctsize = 0;
+        self.v3_tx_staged = None;
         self.nss_asserted = false;
         self.crc_send_pending = false;
         self.slave_staged = false;
@@ -553,6 +632,12 @@ impl Behavior for SpiBehavior {
     }
 
     fn drive_inputs(&mut self, view: &mut Registers<&mut [u32]>, value: u32) {
+        if self.v3 {
+            self.rx_byte = (value & 0xFF) as u8;
+            self.rx_word = (value & 0xFFFF) as u16;
+            self.rx_word32 = value;
+            return;
+        }
         // Bit 8 set pulls hardware NSS low (undriven inputs idle high).
         self.nss_asserted = value & (1 << 8) != 0;
         let cr1 = view.get(CR1);

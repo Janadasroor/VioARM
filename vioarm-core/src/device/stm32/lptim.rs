@@ -22,14 +22,22 @@ const CR: u32 = 0x10;
 const CMP: u32 = 0x14;
 const ARR: u32 = 0x18;
 const CNT: u32 = 0x1C;
+const RCR: u32 = 0x28;
+const CCR2: u32 = 0x34;
 
 const CR_ENABLE: u32 = 1 << 0;
 const CR_SNGSTRT: u32 = 1 << 1;
 const CR_CNTSTRT: u32 = 1 << 2;
 const ISR_CMPM: u32 = 1 << 0;
 const ISR_ARRM: u32 = 1 << 1;
-const IER_CMPMIE: u32 = 1 << 0;
-const IER_ARRMIE: u32 = 1 << 1;
+const ISR_CMP1OK: u32 = 1 << 3;
+const ISR_ARROK: u32 = 1 << 4;
+const ISR_UE: u32 = 1 << 7;
+const ISR_REPOK: u32 = 1 << 8;
+const ISR_CMP2OK: u32 = 1 << 19;
+const ISR_DIEROK: u32 = 1 << 24;
+const ISR_IRQ_MASK: u32 =
+    ISR_CMPM | ISR_ARRM | ISR_CMP1OK | ISR_ARROK | ISR_UE | ISR_REPOK | ISR_CMP2OK;
 const CFGR_CKSEL: u32 = 1 << 0;
 const CFGR_PRESC_SHIFT: u32 = 9;
 
@@ -43,6 +51,10 @@ struct LptimBehavior {
     counter: u32,
     phase: u64,
     last_input: bool,
+    /// LPTIM v2 (U5/H5/WBA) exposes `ISR.DIEROK@24` and `RCR@0x28`.
+    has_dierok: bool,
+    has_rcr: bool,
+    has_ccr2: bool,
 }
 
 impl LptimBehavior {
@@ -84,7 +96,12 @@ impl LptimBehavior {
                 view.set(ISR, view.get(ISR) | ISR_CMPM);
             }
             if self.counter >= arr {
-                view.set(ISR, view.get(ISR) | ISR_ARRM);
+                let flags = if self.has_rcr {
+                    ISR_ARRM | ISR_UE
+                } else {
+                    ISR_ARRM
+                };
+                view.set(ISR, view.get(ISR) | flags);
                 self.counter = 0;
                 if self.oneshot {
                     self.enabled = false;
@@ -106,15 +123,42 @@ impl Behavior for LptimBehavior {
         let word = view.merged(offset, val, shift);
         match offset {
             ICR => {
-                // Write-1-to-clear the match flags; the register itself
-                // always reads back zero.
-                if word & ISR_CMPM != 0 {
-                    view.set(ISR, view.get(ISR) & !ISR_CMPM);
-                }
-                if word & ISR_ARRM != 0 {
-                    view.set(ISR, view.get(ISR) & !ISR_ARRM);
+                // Write-1-to-clear any status flags in ISR; ICR itself reads 0.
+                let clr = u32::from(val) << shift;
+                if clr != 0 {
+                    view.set(ISR, view.get(ISR) & !clr);
                 }
                 return 0;
+            }
+            IER => {
+                if self.enabled && self.has_dierok && shift == 0 {
+                    view.set(ISR, view.get(ISR) | ISR_DIEROK);
+                }
+                return word;
+            }
+            CMP => {
+                if self.enabled && shift == 0 {
+                    view.set(ISR, view.get(ISR) | ISR_CMP1OK);
+                }
+                return word;
+            }
+            ARR => {
+                if self.enabled && shift == 0 {
+                    view.set(ISR, view.get(ISR) | ISR_ARROK);
+                }
+                return word;
+            }
+            RCR if self.has_rcr => {
+                if self.enabled && shift == 0 {
+                    view.set(ISR, view.get(ISR) | ISR_REPOK);
+                }
+                return word;
+            }
+            CCR2 if self.has_ccr2 => {
+                if self.enabled && shift == 0 {
+                    view.set(ISR, view.get(ISR) | ISR_CMP2OK);
+                }
+                return word;
             }
             CR => {
                 let was = self.enabled;
@@ -175,9 +219,7 @@ impl Behavior for LptimBehavior {
         // the general timers this reports scalar 0/1, not a line bitmask.
         let isr = view.get(ISR);
         let ier = view.get(IER);
-        let cmp = isr & ISR_CMPM != 0 && ier & IER_CMPMIE != 0;
-        let arr = isr & ISR_ARRM != 0 && ier & IER_ARRMIE != 0;
-        u32::from(cmp || arr)
+        u32::from((isr & ier & ISR_IRQ_MASK) != 0)
     }
 
     fn acknowledge(&mut self, _lines: u32) {
@@ -205,8 +247,22 @@ impl Lptim {
     #[must_use]
     pub fn new_for<D: Device>(name: &str) -> Self {
         let def = D::peripheral(name).expect("LPTIM");
+        let has_dierok = def
+            .registers
+            .iter()
+            .any(|r| r.fields.iter().any(|f| f.name == "DIEROK"));
+        let has_rcr = def.registers.iter().any(|r| r.name == "RCR");
+        let has_ccr2 = def.registers.iter().any(|r| r.name == "CCR2");
         Self {
-            inner: RegisterFile::new(def, LptimBehavior::default()),
+            inner: RegisterFile::new(
+                def,
+                LptimBehavior {
+                    has_dierok,
+                    has_rcr,
+                    has_ccr2,
+                    ..LptimBehavior::default()
+                },
+            ),
         }
     }
 }

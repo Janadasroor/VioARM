@@ -37,6 +37,7 @@ pub mod flash;
 pub mod fmac;
 pub mod fmc;
 pub mod fsmc;
+pub mod gpdma;
 pub mod gpio;
 pub mod gpio_f4;
 pub mod hash;

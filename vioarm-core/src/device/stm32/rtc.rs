@@ -51,7 +51,9 @@ const NG_ISR_RSF: u32 = 1 << 5;
 const NG_ISR_INITF: u32 = 1 << 6;
 const NG_ISR_INIT: u32 = 1 << 7;
 const NG_ISR_ALRAF: u32 = 1 << 8;
-/// `CR.ALRAIE` lives in ISR bits `15:8` on new-gen.
+/// `CR.ALRAE` (bit 8) enables Alarm A on new-gen / RTC v3.
+const NG_CR_ALRAE: u32 = 1 << 8;
+/// `CR.ALRAIE` (bit 12) enables Alarm A interrupt on new-gen.
 const NG_CR_ALRAIE: u32 = 1 << 12;
 
 const CRL_SECF: u32 = 1 << 0;
@@ -80,6 +82,8 @@ struct RtcBehavior {
     /// Byte offset of `SR` (`Some(0x50)` on RTC v3 where `ALRAF` is bit 0;
     /// `None` on RTC v2 where `ALRAF` lives in `ISR@0x0C` bit 8).
     sr_off: Option<u32>,
+    /// Byte offset of `MISR` (`Some(0x54)` on RTC v3, synthesized from `SR` & `CR`).
+    misr_off: Option<u32>,
     /// Byte offset of `SCR` (`Some(0x5C)` on RTC v3, W1C clear for `SR`).
     scr_off: Option<u32>,
     /// `WPR` unlock state for new-gen (0xCA then 0x53 seen as words).
@@ -96,6 +100,7 @@ impl RtcBehavior {
             alrmar_off: NG_ALRMAR,
             cr_off: NG_CR,
             sr_off: None,
+            misr_off: None,
             scr_off: None,
             wpr_step: 0,
             wpr_word: 0,
@@ -218,7 +223,10 @@ impl RtcBehavior {
             let alarm_secs = ((alrmar >> 4) & 0x7) * 10 + (alrmar & 0xF);
             if next == alarm_secs {
                 if let Some(sr_off) = self.sr_off {
-                    view.set(sr_off, view.get(sr_off) | 1);
+                    // RM0456 §46.6.7: RTC v3 Alarm A fires only when CR.ALRAE (bit 8) is set.
+                    if view.get(self.cr_off) & NG_CR_ALRAE != 0 {
+                        view.set(sr_off, view.get(sr_off) | 1);
+                    }
                 } else {
                     view.set(NG_ISR, view.get(NG_ISR) | NG_ISR_ALRAF);
                 }
@@ -329,6 +337,39 @@ impl Behavior for RtcBehavior {
             DIVH | DIVL => cur, // read-only
             _ => word,
         }
+    }
+
+    fn on_read(&mut self, view: &mut Registers<&mut [u32]>, offset: u32, value: u32) -> u32 {
+        if self.new_gen && self.misr_off == Some(offset) {
+            if let Some(sr_off) = self.sr_off {
+                let sr = view.get(sr_off);
+                let cr = view.get(self.cr_off);
+                let mut misr = 0u32;
+                if sr & (1 << 0) != 0 && cr & NG_CR_ALRAIE != 0 {
+                    misr |= 1 << 0; // ALRAMF
+                }
+                if sr & (1 << 1) != 0 && cr & (1 << 13) != 0 {
+                    misr |= 1 << 1; // ALRBMF
+                }
+                if sr & (1 << 2) != 0 && cr & (1 << 14) != 0 {
+                    misr |= 1 << 2; // WUTMF
+                }
+                if sr & (1 << 3) != 0 && cr & (1 << 15) != 0 {
+                    misr |= 1 << 3; // TSMF
+                }
+                if sr & (1 << 4) != 0 && cr & (1 << 15) != 0 {
+                    misr |= 1 << 4; // TSOVMF
+                }
+                if sr & (1 << 5) != 0 && cr & (1 << 24) != 0 {
+                    misr |= 1 << 5; // ITSMF
+                }
+                if sr & (1 << 6) != 0 && cr & (1 << 7) != 0 {
+                    misr |= 1 << 6; // SSRUMF
+                }
+                return misr;
+            }
+        }
+        value
     }
 
     fn tick(&mut self, view: &mut Registers<&mut [u32]>, delta: u64) {
@@ -446,6 +487,11 @@ impl Rtc {
             .registers
             .iter()
             .find(|r| r.name == "SR" || r.name == "RTC_SR")
+            .map(|r| r.offset);
+        b.misr_off = def
+            .registers
+            .iter()
+            .find(|r| r.name == "MISR" || r.name == "RTC_MISR")
             .map(|r| r.offset);
         b.scr_off = def
             .registers

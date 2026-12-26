@@ -156,17 +156,20 @@ struct WwdgBehavior {
     counter: u8,
     /// Prescaler phase within the current `2^WDGTB` division.
     psc_phase: u64,
-    /// Bit offset of `CFR.WDGTB` (`7` on F1/F4, `11` on H7/G4).
+    /// Bit offset of `CFR.WDGTB` (`7` on F1/F4, `11` on H7/G4/U5).
     wdgtb_shift: u32,
+    /// Bitmask of `CFR.WDGTB` (`0x3` for 2-bit F1/F4/L4, `0x7` for 3-bit G4/H7/U5).
+    wdgtb_mask: u32,
 }
 
 impl WwdgBehavior {
-    const fn new(reset: Arc<Mutex<bool>>, wdgtb_shift: u32) -> Self {
+    const fn new(reset: Arc<Mutex<bool>>, wdgtb_shift: u32, wdgtb_mask: u32) -> Self {
         Self {
             reset,
             counter: 0x7F,
             psc_phase: 0,
             wdgtb_shift,
+            wdgtb_mask,
         }
     }
 }
@@ -223,7 +226,7 @@ impl Behavior for WwdgBehavior {
         // thousands of steps between the 0x40 early wakeup and the 0x3F
         // underflow, so an armed EWI always gets its interrupt before a
         // reset can preempt it.
-        let div = 4096u64 * (1u64 << ((view.get(CFR) >> self.wdgtb_shift) & 0x3));
+        let div = 4096u64 * (1u64 << ((view.get(CFR) >> self.wdgtb_shift) & self.wdgtb_mask));
         self.psc_phase += delta;
         let mut steps = self.psc_phase / div;
         self.psc_phase %= div;
@@ -306,15 +309,19 @@ impl Wwdg {
     #[must_use]
     pub fn for_device<D: Device>(reset: Arc<Mutex<bool>>) -> Self {
         let def = D::peripheral("WWDG").expect("generated tables contain WWDG");
-        let wdgtb_shift = def
+        let (wdgtb_shift, wdgtb_mask) = def
             .registers
             .iter()
             .find(|r| r.name == "CFR")
             .and_then(|r| r.fields.iter().find(|f| f.name == "WDGTB"))
-            .map(|f| u32::from(f.offset))
-            .unwrap_or(7);
+            .map(|f| {
+                let shift = u32::from(f.offset);
+                let mask = (1u32 << u32::from(f.width).clamp(1, 3)) - 1;
+                (shift, mask)
+            })
+            .unwrap_or((7, 0x3));
         Self {
-            inner: RegisterFile::new(def, WwdgBehavior::new(reset, wdgtb_shift)),
+            inner: RegisterFile::new(def, WwdgBehavior::new(reset, wdgtb_shift, wdgtb_mask)),
         }
     }
 }

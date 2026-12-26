@@ -18,6 +18,7 @@ use crate::device::stm32::fdcan::{FdcanMailbox, FdcanResult};
 use crate::device::stm32::flash::{FlashErase, FlashGate};
 use crate::device::stm32::fmc::Dma2dMailbox;
 use crate::device::stm32::fmc::QspiGate;
+use crate::device::stm32::gpdma::GpdmaLliMailbox;
 use crate::device::stm32::rcc::ClockState;
 use crate::device::ti::udma::{UdmaMailbox, UdmaOp};
 use crate::device::vdd::VddState;
@@ -113,6 +114,8 @@ pub struct SystemMemory<M: Bus> {
     /// controller pushes control-table reads and write-backs here; this
     /// bus performs them, appending read results in request order.
     udma_mailbox: Option<Arc<Mutex<UdmaMailbox>>>,
+    /// The shared GPDMA/LPDMA linked-list descriptor mailbox.
+    gpdma_lli_mailbox: Option<Arc<Mutex<GpdmaLliMailbox>>>,
     /// The shared watchdog reset latch. The IWDG/WWDG devices set it when their
     /// counter underflows; `reset_requested()` folds it into the SCB's latch so
     /// the `Machine` performs a full reset, and `reset_devices()` clears it.
@@ -173,6 +176,7 @@ impl<M: Bus + core::fmt::Debug> core::fmt::Debug for SystemMemory<M> {
             .field("fdcan_mailbox", &self.fdcan_mailbox)
             .field("dma2d_mailbox", &self.dma2d_mailbox)
             .field("udma_mailbox", &self.udma_mailbox)
+            .field("gpdma_lli_mailbox", &self.gpdma_lli_mailbox)
             .field("watchdog", &self.watchdog)
             .field("clock", &self.clock)
             .field("tim_phase", &self.tim_phase)
@@ -208,6 +212,7 @@ impl<M: Bus> SystemMemory<M> {
             fdcan_mailbox: None,
             dma2d_mailbox: None,
             udma_mailbox: None,
+            gpdma_lli_mailbox: None,
             watchdog: None,
             vdd: VddState::shared(),
             clock: None,
@@ -385,6 +390,11 @@ impl<M: Bus> SystemMemory<M> {
     /// leaves channel transfers unable to move (requests still latch).
     pub fn set_udma_mailbox(&mut self, mailbox: Arc<Mutex<UdmaMailbox>>) {
         self.udma_mailbox = Some(mailbox);
+    }
+
+    /// Install the shared GPDMA/LPDMA linked-list descriptor mailbox.
+    pub fn set_gpdma_lli_mailbox(&mut self, mailbox: Arc<Mutex<GpdmaLliMailbox>>) {
+        self.gpdma_lli_mailbox = Some(mailbox);
     }
 
     /// Install the shared watchdog reset latch. The `IWDG`/`WWDG` devices must
@@ -587,6 +597,7 @@ impl<M: Bus> SystemMemory<M> {
         self.drain_dma2d_ops();
         // And the TI μDMA controller's table reads and write-backs.
         self.drain_udma_ops();
+        self.drain_gpdma_lli_ops();
         self.latch_device_asserts();
     }
 
@@ -612,6 +623,30 @@ impl<M: Bus> SystemMemory<M> {
     /// Perform the copies queued by the DMA controllers. Reads and writes go
     /// through the full bus path, so a unit can touch peripheral windows and
     /// the flash gate; a unit whose addresses are reserved is dropped.
+    /// Perform GPDMA/LPDMA linked-list descriptor reads queued during `tick`.
+    fn drain_gpdma_lli_ops(&mut self) {
+        let Some(mailbox) = self.gpdma_lli_mailbox.clone() else {
+            return;
+        };
+        let reads = core::mem::take(&mut mailbox.lock().unwrap_or_else(|e| e.into_inner()).reads);
+        for (ctrl_id, ch, addr, count) in reads {
+            let mut words = Vec::with_capacity(usize::from(count));
+            for i in 0..u32::from(count) {
+                let base = addr.wrapping_add(i * 4);
+                let mut bytes = [0u8; 4];
+                for (lane, b) in bytes.iter_mut().enumerate() {
+                    *b = self.read(base.wrapping_add(lane as u32)).unwrap_or(0);
+                }
+                words.push(u32::from_le_bytes(bytes));
+            }
+            mailbox
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .results
+                .insert((ctrl_id, ch), words);
+        }
+    }
+
     fn drain_dma_units(&mut self) {
         let Some(mailbox) = &self.dma_mailbox else {
             return;

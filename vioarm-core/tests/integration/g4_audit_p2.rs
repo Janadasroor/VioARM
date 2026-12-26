@@ -27,9 +27,12 @@ fn g4_rtc_v3_uses_cr_18_sr_50_and_scr_5c() {
     wr32(&mut mem, RTC_WPR, 0xCA);
     wr32(&mut mem, RTC_WPR, 0x53);
 
-    // Enable ALRAIE (bit 12) in CR@0x18 and set Alarm A at second = 3 (MSK1=0).
-    wr32(&mut mem, RTC_CR, 1 << 12);
-    assert_eq!(rd32(&mut mem, RTC_CR) & (1 << 12), 1 << 12);
+    // Enable ALRAE (bit 8) + ALRAIE (bit 12) in CR@0x18 and set Alarm A at second = 3 (MSK1=0).
+    wr32(&mut mem, RTC_CR, (1 << 8) | (1 << 12));
+    assert_eq!(
+        rd32(&mut mem, RTC_CR) & ((1 << 8) | (1 << 12)),
+        (1 << 8) | (1 << 12)
+    );
     wr32(&mut mem, RTC_TR, 0);
     wr32(&mut mem, RTC_ALRMAR, 3);
 

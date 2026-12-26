@@ -1762,6 +1762,54 @@ fn m33_full_board<D: crate::device::svd::Device>(
     if live("TSC") {
         mem.attach(Box::new(crate::device::stm32::tsc::Tsc::new_for::<D>()));
     }
+    if live("GPDMA1") || live("GPDMA2") || live("LPDMA1") {
+        let dma = Arc::new(Mutex::new(Vec::new()));
+        let lli = Arc::new(Mutex::new(
+            crate::device::stm32::gpdma::GpdmaLliMailbox::default(),
+        ));
+        let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
+        mem.set_dma_mailbox(dma.clone());
+        mem.set_gpdma_lli_mailbox(lli.clone());
+        if live("GPDMA1") {
+            mem.attach(Box::new(
+                crate::device::stm32::gpdma::Gpdma::for_device::<D>(
+                    "GPDMA1",
+                    "gpdma1",
+                    0,
+                    DmaRequests::DMAMUX_BUS,
+                    dma.clone(),
+                    lli.clone(),
+                    dma_requests.clone(),
+                ),
+            ));
+        }
+        if live("GPDMA2") {
+            mem.attach(Box::new(
+                crate::device::stm32::gpdma::Gpdma::for_device::<D>(
+                    "GPDMA2",
+                    "gpdma2",
+                    1,
+                    DmaRequests::DMAMUX_BUS,
+                    dma.clone(),
+                    lli.clone(),
+                    dma_requests.clone(),
+                ),
+            ));
+        }
+        if live("LPDMA1") {
+            mem.attach(Box::new(
+                crate::device::stm32::gpdma::Gpdma::for_device::<D>(
+                    "LPDMA1",
+                    "lpdma1",
+                    2,
+                    DmaRequests::DMAMUX2_BUS,
+                    dma,
+                    lli,
+                    dma_requests,
+                ),
+            ));
+        }
+    }
     // Mount LPTIM1–6 BEFORE the NoBehavior fallback loop so they are never shadowed.
     for name in ["LPTIM1", "LPTIM2", "LPTIM3", "LPTIM4", "LPTIM5", "LPTIM6"] {
         if live(name) {
