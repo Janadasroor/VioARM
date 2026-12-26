@@ -2306,6 +2306,16 @@ fn m33_full_board<D: crate::device::svd::Device>(
                         tim =
                             tim.with_dma_update(dma_requests.clone(), DmaRequests::DMAMUX_BUS, req);
                     }
+                    if is_l5_rcc {
+                        if matches!(name, "TIM3" | "TIM4" | "TIM6" | "TIM7") {
+                            tim = tim.with_16bit();
+                        }
+                        if name == "TIM4" {
+                            tim = tim.with_irq(47);
+                        } else if name == "TIM5" {
+                            tim = tim.with_irq(48);
+                        }
+                    }
                     mem.attach(Box::new(tim));
                 }
             }
@@ -2710,9 +2720,11 @@ fn m33_full_board<D: crate::device::svd::Device>(
     // Mount LPTIM1–6 BEFORE the NoBehavior fallback loop so they are never shadowed.
     for name in ["LPTIM1", "LPTIM2", "LPTIM3", "LPTIM4", "LPTIM5", "LPTIM6"] {
         if live(name) {
-            mem.attach(Box::new(crate::device::stm32::lptim::Lptim::new_for::<D>(
-                name,
-            )));
+            let mut lptim = crate::device::stm32::lptim::Lptim::new_for::<D>(name);
+            if is_l5_rcc && name == "LPTIM2" {
+                lptim = lptim.with_irq(68);
+            }
+            mem.attach(Box::new(lptim));
         }
     }
     let watchdog = std::sync::Arc::new(std::sync::Mutex::new(false));

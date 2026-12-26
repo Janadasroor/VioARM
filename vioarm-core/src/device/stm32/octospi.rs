@@ -12,13 +12,23 @@ use std::sync::{Arc, Mutex};
 struct OctospiBehavior {
     enabled: bool,
     gate: Option<Arc<Mutex<QspiGate>>>,
+    sr_off: u32,
 }
 
 impl OctospiBehavior {
-    const fn new(gate: Option<Arc<Mutex<QspiGate>>>) -> Self {
+    fn new(
+        def: &'static crate::device::svd::PeripheralDef,
+        gate: Option<Arc<Mutex<QspiGate>>>,
+    ) -> Self {
+        let sr_off = def
+            .registers
+            .iter()
+            .find(|r| r.name == "SR" || r.name == "OCTOSPI_SR")
+            .map_or(0x20, |r| r.offset);
         Self {
             enabled: false,
             gate,
+            sr_off,
         }
     }
 }
@@ -40,7 +50,9 @@ impl Behavior for OctospiBehavior {
             let en = word & 1 != 0;
             self.enabled = en;
             if en {
-                view.set(0x10, view.get(0x10) | 1);
+                if let Some(sr) = view.try_get(self.sr_off) {
+                    view.try_set(self.sr_off, sr | 1);
+                }
             }
             if let Some(g) = &self.gate {
                 g.lock().unwrap_or_else(|e| e.into_inner()).enabled = en;
@@ -69,7 +81,7 @@ impl Octospi {
     pub fn new_for<D: crate::device::svd::Device>(name: &str) -> Self {
         let def = D::peripheral(name).unwrap_or_else(|| panic!("generated tables contain {name}"));
         Self {
-            inner: RegisterFile::new(def, OctospiBehavior::new(None)),
+            inner: RegisterFile::new(def, OctospiBehavior::new(def, None)),
             name: "octospi",
         }
     }
@@ -81,7 +93,7 @@ impl Octospi {
     ) -> Self {
         if let Some(def) = D::peripheral(name) {
             return Self {
-                inner: RegisterFile::new(def, OctospiBehavior::new(gate)),
+                inner: RegisterFile::new(def, OctospiBehavior::new(def, gate)),
                 name: "octospi",
             };
         }
@@ -157,7 +169,7 @@ impl Octospi {
             &FALLBACK_OCTOSPI1
         };
         Self {
-            inner: RegisterFile::new(fallback, OctospiBehavior::new(gate)),
+            inner: RegisterFile::new(fallback, OctospiBehavior::new(fallback, gate)),
             name: "octospi",
         }
     }
@@ -228,7 +240,7 @@ impl Octospi {
             ],
         };
         Self {
-            inner: RegisterFile::new(&WL_OCTOSPI, OctospiBehavior::new(None)),
+            inner: RegisterFile::new(&WL_OCTOSPI, OctospiBehavior::new(&WL_OCTOSPI, None)),
             name: "octospi",
         }
     }

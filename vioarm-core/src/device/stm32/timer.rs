@@ -1209,10 +1209,25 @@ impl Timer {
         self
     }
 
-    /// Override the NVIC IRQ number (external IRQ `0..239`, mapped to exception `16 + irq`).
+    /// Force 16-bit counter/ARR width when an SVD sets `ARR.reset = 0xFFFF_FFFF` on
+    /// a 16-bit timer (e.g. STM32L5 `TIM3`/`TIM4`/`TIM6`/`TIM7`, RM0438).
+    #[must_use]
+    pub fn with_16bit(mut self) -> Self {
+        self.inner.behavior_mut().width_mask = 0xFFFF;
+        self
+    }
+
+    /// Override the NVIC IRQ number (external IRQ `0..239`, mapped to exception `16 + irq`)
+    /// and force single-IRQ mode (clearing any 2-IRQ/4-IRQ split from a noisy SVD IRQ list).
     #[must_use]
     pub fn with_irq(mut self, irq: u8) -> Self {
+        let beh = self.inner.behavior_mut();
+        beh.multi_irq = false;
+        beh.multi_irq_2 = false;
+        self.irq_line = 0;
         self.irq_override = Some(irq);
+        self.irq_override_4 = None;
+        self.irq_override_2 = None;
         self
     }
 
@@ -1312,7 +1327,9 @@ impl InterruptSource for Timer {
     }
 
     fn lines(&self) -> u32 {
-        if self.irq_override_4.is_some() || self.inner.def().irqs.len() == 4 {
+        if self.irq_override.is_some() {
+            1
+        } else if self.irq_override_4.is_some() || self.inner.def().irqs.len() == 4 {
             0b1111
         } else if self.irq_override_2.is_some() || self.inner.def().irqs.len() == 2 {
             0b11
@@ -1322,6 +1339,9 @@ impl InterruptSource for Timer {
     }
 
     fn exception_for_line(&self, line: u32) -> Option<u8> {
+        if let Some(irq) = self.irq_override {
+            return (line == 0).then_some(16 + irq);
+        }
         if let Some(irqs) = self.irq_override_4 {
             return irqs.get(line as usize).map(|&n| 16 + n);
         }

@@ -89,6 +89,7 @@ mod l4_audit_p0b;
 mod l4_audit_p1_p2;
 mod l5_audit_p0a;
 mod l5_audit_p0b;
+mod l5_audit_p1;
 mod m33_boards;
 mod m3_cycle;
 mod micropython_repl;

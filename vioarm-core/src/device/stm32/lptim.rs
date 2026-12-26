@@ -240,6 +240,7 @@ impl Behavior for LptimBehavior {
 #[derive(Debug)]
 pub struct Lptim {
     inner: RegisterFile<LptimBehavior>,
+    irq_override: Option<u8>,
 }
 
 impl Lptim {
@@ -269,7 +270,16 @@ impl Lptim {
                     ..LptimBehavior::default()
                 },
             ),
+            irq_override: None,
         }
+    }
+
+    /// Override the NVIC IRQ number when the SVD lists another instance's IRQ first
+    /// (e.g. STM32L5 `LPTIM2` lists `[67: LPTIM1, 68: LPTIM2]`).
+    #[must_use]
+    pub const fn with_irq(mut self, irq: u8) -> Self {
+        self.irq_override = Some(irq);
+        self
     }
 }
 
@@ -305,7 +315,9 @@ impl Peripheral for Lptim {
 
 impl InterruptSource for Lptim {
     fn exception_number(&self) -> Option<u8> {
-        self.inner.exception_number()
+        self.irq_override
+            .map(|irq| irq + 16)
+            .or_else(|| self.inner.exception_number())
     }
 
     fn pending(&self) -> u32 {
