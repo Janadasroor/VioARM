@@ -714,7 +714,7 @@ impl DmaF1 {
     /// Cap the active channel count (e.g., 5 channels on STM32F030/F031/F042).
     #[must_use]
     pub fn with_channels(mut self, channels: u8) -> Self {
-        self.inner.behavior_mut().channels = channels.clamp(1, 7);
+        self.inner.behavior_mut().channels = channels.clamp(1, 8);
         self
     }
 

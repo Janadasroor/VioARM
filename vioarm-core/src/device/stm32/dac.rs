@@ -116,6 +116,15 @@ impl DacBehavior {
             if let Some(f) = cr.fields.iter().find(|f| f.name == "TSEL1") {
                 b.tsel1_shift = u32::from(f.offset);
                 b.tsel1_mask = (1u32 << f.width.min(8)) - 1;
+            } else if let Some(f0) = cr.fields.iter().find(|f| f.name == "TSEL10") {
+                let width = cr
+                    .fields
+                    .iter()
+                    .filter(|f| matches!(f.name, "TSEL10" | "TSEL11" | "TSEL12" | "TSEL13"))
+                    .count()
+                    .clamp(1, 8);
+                b.tsel1_shift = u32::from(f0.offset);
+                b.tsel1_mask = (1u32 << width) - 1;
             }
             if let Some(f) = cr.fields.iter().find(|f| f.name == "TEN2") {
                 b.ten2_bit = 1u32 << f.offset;
@@ -123,6 +132,15 @@ impl DacBehavior {
             if let Some(f) = cr.fields.iter().find(|f| f.name == "TSEL2") {
                 b.tsel2_shift = u32::from(f.offset);
                 b.tsel2_mask = (1u32 << f.width.min(8)) - 1;
+            } else if let Some(f0) = cr.fields.iter().find(|f| f.name == "TSEL20") {
+                let width = cr
+                    .fields
+                    .iter()
+                    .filter(|f| matches!(f.name, "TSEL20" | "TSEL21" | "TSEL22" | "TSEL23"))
+                    .count()
+                    .clamp(1, 8);
+                b.tsel2_shift = u32::from(f0.offset);
+                b.tsel2_mask = (1u32 << width) - 1;
             }
         }
         b

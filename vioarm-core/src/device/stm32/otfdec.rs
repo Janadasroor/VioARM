@@ -24,7 +24,9 @@ impl Behavior for OtfdecBehavior {
         let word = view.merged(offset, val, shift);
         if offset == 0x00 && word & 1 != 0 {
             self.enabled = true;
-            view.set(0x10, view.get(0x10) | 1);
+            if let Some(v) = view.try_get(0x10) {
+                view.try_set(0x10, v | 1);
+            }
         }
         word
     }
@@ -42,8 +44,9 @@ impl Otfdec {
     #[must_use]
     pub fn new_for<D: crate::device::svd::Device>() -> Self {
         let def = D::peripheral("OTFDEC")
+            .or_else(|| D::peripheral("OTFDEC1"))
             .or_else(|| D::peripheral("OCTOSPIM"))
-            .unwrap_or_else(|| panic!("generated tables contain OTFDEC/OCTOSPIM"));
+            .unwrap_or_else(|| panic!("generated tables contain OTFDEC/OTFDEC1/OCTOSPIM"));
         Self {
             inner: RegisterFile::new(def, OtfdecBehavior { enabled: false }),
             name: "otfdec",

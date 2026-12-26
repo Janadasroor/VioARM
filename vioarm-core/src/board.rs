@@ -2231,20 +2231,27 @@ fn m33_full_board<D: crate::device::svd::Device>(
     // Shared GPDMA/LPDMA request bus (wired to peripherals on H5 below).
     let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
     // USART/UART/LPUART (including H5 unnumbered `USART`/`LPUART` and H563 `UART7..12`).
-    for (periph, alias, label, h5_rx, h5_tx) in [
-        ("USART1", Some("USART"), "usart1", 21u8, 22u8),
-        ("USART2", None, "usart2", 23, 24),
-        ("USART3", None, "usart3", 25, 26),
-        ("UART4", None, "uart4", 27, 28),
-        ("UART5", None, "uart5", 29, 30),
-        ("USART6", None, "usart6", 31, 32),
-        ("UART7", None, "uart7", 33, 34),
-        ("UART8", None, "uart8", 35, 36),
-        ("UART9", None, "uart9", 37, 38),
-        ("USART10", None, "usart10", 39, 40),
-        ("USART11", None, "usart11", 41, 42),
-        ("UART12", None, "uart12", 43, 44),
-        ("LPUART1", Some("LPUART"), "lpuart1", 45, 46),
+    for (periph, alias, label, h5_rx, h5_tx, l5_rx_tx) in [
+        (
+            "USART1",
+            Some("USART"),
+            "usart1",
+            21u8,
+            22u8,
+            Some((24u8, 25u8)),
+        ),
+        ("USART2", None, "usart2", 23, 24, Some((26, 27))),
+        ("USART3", None, "usart3", 25, 26, Some((28, 29))),
+        ("UART4", None, "uart4", 27, 28, Some((30, 31))),
+        ("UART5", None, "uart5", 29, 30, Some((32, 33))),
+        ("USART6", None, "usart6", 31, 32, None),
+        ("UART7", None, "uart7", 33, 34, None),
+        ("UART8", None, "uart8", 35, 36, None),
+        ("UART9", None, "uart9", 37, 38, None),
+        ("USART10", None, "usart10", 39, 40, None),
+        ("USART11", None, "usart11", 41, 42, None),
+        ("UART12", None, "uart12", 43, 44, None),
+        ("LPUART1", Some("LPUART"), "lpuart1", 45, 46, Some((34, 35))),
     ] {
         let chosen = if live(periph) {
             Some(periph)
@@ -2255,38 +2262,49 @@ fn m33_full_board<D: crate::device::svd::Device>(
             let mut u = Usart::for_name::<D>(p, label);
             if is_h5_rcc {
                 u = u.with_dma_routed(dma_requests.clone(), DmaRequests::DMAMUX_BUS, h5_tx, h5_rx);
+            } else if is_l5_rcc {
+                if let Some((l5_rx, l5_tx)) = l5_rx_tx {
+                    u = u.with_dma_routed(
+                        dma_requests.clone(),
+                        DmaRequests::DMAMUX_BUS,
+                        l5_tx,
+                        l5_rx,
+                    );
+                }
             }
             mem.attach(Box::new(u));
         }
     }
-    for (name, h5_upd_req) in [
-        ("TIM1", Some(64u8)),
-        ("TIM2", Some(74)),
-        ("TIM3", Some(79)),
-        ("TIM4", Some(85)),
-        ("TIM5", Some(90)),
-        ("TIM6", Some(92)),
-        ("TIM7", Some(93)),
-        ("TIM8", Some(98)),
-        ("TIM12", None),
-        ("TIM13", None),
-        ("TIM14", None),
-        ("TIM15", Some(105)),
-        ("TIM16", Some(109)),
-        ("TIM17", Some(111)),
+    for (name, h5_upd_req, l5_upd_req) in [
+        ("TIM1", Some(64u8), Some(51u8)),
+        ("TIM2", Some(74), Some(56)),
+        ("TIM3", Some(79), Some(61)),
+        ("TIM4", Some(85), Some(66)),
+        ("TIM5", Some(90), Some(71)),
+        ("TIM6", Some(92), Some(8)),
+        ("TIM7", Some(93), Some(9)),
+        ("TIM8", Some(98), Some(76)),
+        ("TIM12", None, None),
+        ("TIM13", None, None),
+        ("TIM14", None, None),
+        ("TIM15", Some(105), Some(78)),
+        ("TIM16", Some(109), Some(82)),
+        ("TIM17", Some(111), Some(84)),
     ] {
         if live(name) {
             if let Some(def) = D::peripheral(name) {
                 if !mem.window_claimed(def.base) {
                     let mut tim = crate::device::stm32::timer::Timer::new_for_name::<D>(name);
-                    if is_h5_rcc {
-                        if let Some(req) = h5_upd_req {
-                            tim = tim.with_dma_update(
-                                dma_requests.clone(),
-                                DmaRequests::DMAMUX_BUS,
-                                req,
-                            );
-                        }
+                    let upd_req = if is_h5_rcc {
+                        h5_upd_req
+                    } else if is_l5_rcc {
+                        l5_upd_req
+                    } else {
+                        None
+                    };
+                    if let Some(req) = upd_req {
+                        tim =
+                            tim.with_dma_update(dma_requests.clone(), DmaRequests::DMAMUX_BUS, req);
                     }
                     mem.attach(Box::new(tim));
                 }
@@ -2337,14 +2355,15 @@ fn m33_full_board<D: crate::device::svd::Device>(
     if live("FDCAN1") || live("FDCAN") || live("FDCAN2") || live("FDCAN3") {
         let fdcan = std::sync::Arc::new(std::sync::Mutex::new(FdcanMailbox::default()));
         mem.set_fdcan_mailbox(fdcan.clone());
-        if is_h5_rcc && !mem.window_claimed(0x4000_AC00) {
-            mem.attach(Box::new(FdcanRam::at(0x4000_AC00, 0x0800)));
+        if (is_h5_rcc || is_l5_rcc) && !mem.window_claimed(0x4000_AC00) {
+            let len = if is_l5_rcc { 0x0400 } else { 0x0800 };
+            mem.attach(Box::new(FdcanRam::at(0x4000_AC00, len)));
         }
         let ram_base = |n: u32| {
             D::peripheral(if n == 1 { "FDCAN1_RAM" } else { "FDCAN2_RAM" })
                 .map(|ram| ram.base)
                 .or_else(|| {
-                    if is_h5_rcc {
+                    if is_h5_rcc || (is_l5_rcc && n == 1) {
                         Some(if n == 1 { 0x4000_AC00 } else { 0x4000_AF50 })
                     } else {
                         None
@@ -2378,19 +2397,20 @@ fn m33_full_board<D: crate::device::svd::Device>(
             }
         }
     }
-    for (ctor, peripheral, alias, h5_rx, h5_tx) in [
+    for (ctor, peripheral, alias, h5_rx, h5_tx, l5_rx_tx) in [
         (
             Spi::spi1_for::<D> as fn() -> Spi,
             "SPI1",
             Some("SPI"),
             6u8,
             7u8,
+            Some((10u8, 11u8)),
         ),
-        (Spi::spi2_for::<D>, "SPI2", None, 8, 9),
-        (Spi::spi3_for::<D>, "SPI3", None, 10, 11),
-        (Spi::spi4_for::<D>, "SPI4", None, 47, 48),
-        (Spi::spi5_for::<D>, "SPI5", None, 49, 50),
-        (Spi::spi6_for::<D>, "SPI6", None, 51, 52),
+        (Spi::spi2_for::<D>, "SPI2", None, 8, 9, Some((12, 13))),
+        (Spi::spi3_for::<D>, "SPI3", None, 10, 11, Some((14, 15))),
+        (Spi::spi4_for::<D>, "SPI4", None, 47, 48, None),
+        (Spi::spi5_for::<D>, "SPI5", None, 49, 50, None),
+        (Spi::spi6_for::<D>, "SPI6", None, 51, 52, None),
     ] {
         if live(peripheral) || alias.is_some_and(live) {
             let mut spi = ctor();
@@ -2399,6 +2419,13 @@ fn m33_full_board<D: crate::device::svd::Device>(
                     Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, h5_tx)),
                     Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, h5_rx)),
                 );
+            } else if is_l5_rcc {
+                if let Some((l5_rx, l5_tx)) = l5_rx_tx {
+                    spi = spi.with_dma(
+                        Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, l5_tx)),
+                        Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, l5_rx)),
+                    );
+                }
             }
             mem.attach(Box::new(spi));
         }
@@ -2431,6 +2458,12 @@ fn m33_full_board<D: crate::device::svd::Device>(
         // RM0481/RM0492: USB_DRD_FS at 0x4001_6000 with 2 KB PMA at 0x4001_6400..0x4001_6C00.
         if !mem.window_claimed(0x4001_6400) {
             mem.attach(Box::new(FdcanRam::at(0x4001_6400, 0x0800)));
+        }
+        mem.attach(Box::new(UsbFs::new_for::<D>()));
+    } else if is_l5_rcc && live("USB") {
+        // RM0438 §48.4: USB_FS at 0x4000_D400 with 1 KB PMA at 0x4000_D800..0x4000_DC00.
+        if !mem.window_claimed(0x4000_D800) {
+            mem.attach(Box::new(FdcanRam::at(0x4000_D800, 0x0400)));
         }
         mem.attach(Box::new(UsbFs::new_for::<D>()));
     }
@@ -2482,9 +2515,16 @@ fn m33_full_board<D: crate::device::svd::Device>(
     if live("DCMI") {
         mem.attach(Box::new(crate::device::stm32::dcmi::Dcmi::new_for::<D>()));
     }
+    if live("DFSDM1") {
+        mem.attach(Box::new(Dfsdm::new_for_name::<D>("DFSDM1")));
+    }
     let adc_common_state = if live("ADCC") {
         let state = Arc::new(Mutex::new(AdcCommonState::default()));
         mem.attach(Box::new(AdcCommon::adcc_for::<D>(state.clone())));
+        Some(state)
+    } else if live("ADC_Common") {
+        let state = Arc::new(Mutex::new(AdcCommonState::default()));
+        mem.attach(Box::new(AdcCommon::adc_common_for::<D>(state.clone())));
         Some(state)
     } else {
         None
@@ -2508,6 +2548,10 @@ fn m33_full_board<D: crate::device::svd::Device>(
             }
             if is_h5_rcc {
                 adc = adc.with_dma(dma_requests.clone(), DmaRequests::DMAMUX_BUS, 0);
+            } else if is_l5_rcc {
+                adc = adc
+                    .with_irq(37)
+                    .with_dma(dma_requests.clone(), DmaRequests::DMAMUX_BUS, 5);
             }
             mem.attach(Box::new(adc));
         }
@@ -2525,6 +2569,8 @@ fn m33_full_board<D: crate::device::svd::Device>(
         }
         if is_h5_rcc {
             adc = adc.with_dma(dma_requests.clone(), DmaRequests::DMAMUX_BUS, 1);
+        } else if is_l5_rcc {
+            adc = adc.with_irq(37);
         }
         mem.attach(Box::new(adc));
     }
@@ -2548,6 +2594,12 @@ fn m33_full_board<D: crate::device::svd::Device>(
                 &[(DmaRequests::DMAMUX_BUS, 2)],
                 &[(DmaRequests::DMAMUX_BUS, 3)],
             );
+        } else if is_l5_rcc {
+            dac = dac.with_dma_routes(
+                dma_requests.clone(),
+                &[(DmaRequests::DMAMUX_BUS, 6)],
+                &[(DmaRequests::DMAMUX_BUS, 7)],
+            );
         }
         mem.attach(Box::new(dac));
     }
@@ -2559,13 +2611,13 @@ fn m33_full_board<D: crate::device::svd::Device>(
     if live("CRS") {
         mem.attach(Box::new(crate::device::stm32::crs::Crs::new_for::<D>()));
     }
-    if is_h5_rcc && live("AES") {
+    if (is_h5_rcc || is_l5_rcc) && live("AES") {
         mem.attach(Box::new(crate::device::stm32::aes::Aes::new_for::<D>()));
     }
     if is_h5_rcc && live("SAES") {
         mem.attach(Box::new(crate::device::stm32::aes::Aes::saes_for::<D>()));
     }
-    if is_h5_rcc && live("OTFDEC") {
+    if (is_h5_rcc || is_l5_rcc) && (live("OTFDEC") || live("OTFDEC1")) {
         mem.attach(Box::new(
             crate::device::stm32::otfdec::Otfdec::new_for::<D>(),
         ));
@@ -2632,6 +2684,26 @@ fn m33_full_board<D: crate::device::svd::Device>(
                     lli,
                     dma_requests,
                 ),
+            ));
+        }
+    } else if live("DMA1") || live("DMA2") {
+        let dmamux_routes = Arc::new(Mutex::new(DmamuxRoutes::default()));
+        if live("DMAMUX1") || live("DMAMUX") {
+            mem.attach(Box::new(
+                Dmamux::new_for::<D>().with_routes(dmamux_routes.clone()),
+            ));
+        }
+        let dma = Arc::new(Mutex::new(Vec::new()));
+        mem.set_dma_mailbox(dma.clone());
+        if live("DMA1") {
+            mem.attach(Box::new(
+                DmaF1::dma_for::<D>("DMA1", dma.clone(), dma_requests.clone())
+                    .with_dmamux(dmamux_routes.clone()),
+            ));
+        }
+        if live("DMA2") {
+            mem.attach(Box::new(
+                DmaF1::dma_for::<D>("DMA2", dma, dma_requests).with_dmamux(dmamux_routes),
             ));
         }
     }
