@@ -68,6 +68,8 @@ struct ExtiBehavior {
     is_g0: bool,
     /// STM32U5/L5 EXTI with 16 individual `EXTI0`..`EXTI15` IRQs.
     has_16_irqs: bool,
+    /// STM32F0 Cortex-M0 shared EXTI IRQs (`EXTI0_1`=5, `EXTI2_3`=6, `EXTI4_15`=7, `PVD`=1).
+    is_f0_shared: bool,
     has_bank2: bool,
     /// STM32F3 SVD erratum: Bank 2 registers are at `0x18..0x2C` in the SVD
     /// instead of RM0316 `0x20..0x34`; remap addresses in `Exti::read/write`.
@@ -189,6 +191,22 @@ impl Behavior for ExtiBehavior {
             } else {
                 u32::from(active & 0x3 != 0)
             }
+        } else if self.is_f0_shared {
+            let active = view.get(PR) & view.get(IMR);
+            let mut mask = 0u32;
+            if active & 0x0003 != 0 {
+                mask |= 1 << 0; // lines 0..=1 -> EXTI0_1 (IRQ 5)
+            }
+            if active & 0x000C != 0 {
+                mask |= 1 << 1; // lines 2..=3 -> EXTI2_3 (IRQ 6)
+            }
+            if active & 0xFFF0 != 0 {
+                mask |= 1 << 2; // lines 4..=15 -> EXTI4_15 (IRQ 7)
+            }
+            if active & (1 << 16) != 0 {
+                mask |= 1 << 3; // line 16 -> PVD (IRQ 1)
+            }
+            mask
         } else {
             let active = view.get(PR) & view.get(IMR);
             let mut mask = active & 0x1F; // lines 0..=4 -> EXTI0..EXTI4
@@ -277,6 +295,7 @@ impl Exti {
             .iter()
             .any(|r| r.name == "RPR1" || r.name == "EXTI_RPR1");
         behavior.has_16_irqs = def.irqs.iter().any(|i| i.name == "EXTI15");
+        behavior.is_f0_shared = !behavior.is_g0 && def.irqs.iter().any(|i| i.name == "EXTI0_1");
         behavior.has_bank2 =
             !behavior.is_h7 && !behavior.is_g0 && def.registers.iter().any(|r| r.name == "PR2");
         behavior.f3_bank2_remap = behavior.has_bank2
@@ -293,6 +312,14 @@ impl Exti {
         Self {
             inner: RegisterFile::new(def, behavior),
         }
+    }
+
+    /// Force STM32F0 Cortex-M0 shared EXTI IRQs (`EXTI0_1`=5, `EXTI2_3`=6,
+    /// `EXTI4_15`=7, `PVD`=1) when the SVD IRQ list is scrambled (e.g. `stm32f030`).
+    #[must_use]
+    pub fn with_f0_irqs(mut self) -> Self {
+        self.inner.behavior_mut().is_f0_shared = true;
+        self
     }
 
     /// Share the analog bus: line levels derive from its millivolts through
@@ -360,12 +387,18 @@ impl Peripheral for Exti {
 
 impl InterruptSource for Exti {
     fn exception_number(&self) -> Option<u8> {
-        self.inner.irq_exception("EXTI0")
+        if self.inner.behavior().is_f0_shared {
+            self.exception_for_line(0)
+        } else {
+            self.inner.irq_exception("EXTI0")
+        }
     }
 
     fn lines(&self) -> u32 {
         if self.inner.behavior().has_16_irqs {
             0xFFFF
+        } else if self.inner.behavior().is_f0_shared {
+            0x0F
         } else {
             0x7F
         }
@@ -380,6 +413,19 @@ impl InterruptSource for Exti {
             return NAMES
                 .get(line as usize)
                 .and_then(|n| self.inner.irq_exception(n));
+        }
+        if self.inner.behavior().is_f0_shared {
+            return match line {
+                0 => self.inner.irq_exception("EXTI0_1").or(Some(16 + 5)),
+                1 => self.inner.irq_exception("EXTI2_3").or(Some(16 + 6)),
+                2 => self.inner.irq_exception("EXTI4_15").or(Some(16 + 7)),
+                3 => self
+                    .inner
+                    .irq_exception("PVD")
+                    .or_else(|| self.inner.irq_exception("PVD_VDDIO2"))
+                    .or(Some(16 + 1)),
+                _ => None,
+            };
         }
         if line == 2 {
             return self

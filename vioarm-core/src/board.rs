@@ -1854,9 +1854,10 @@ fn f0_full_board(flash_len: u32, ram_len: u32) -> BoardMemory {
         &[FLASH, STM32_MAIN_FLASH, RAM],
         &[flash_len, flash_len, ram_len],
     );
+    // RM0091 Table 3: STM32F072/F091 use 2 KiB flash pages.
     let gate = std::sync::Arc::new(std::sync::Mutex::new(FlashGate::new(
         Region::new(STM32_MAIN_FLASH, flash_len),
-        1024,
+        2048,
     )));
     let mut mem = SystemMemory::new(backing);
     mem.set_flash_gate(gate.clone());
@@ -1964,6 +1965,12 @@ fn f0_full_board(flash_len: u32, ram_len: u32) -> BoardMemory {
     }
     if <Stm32f072 as crate::device::svd::Device>::peripheral("WWDG").is_some() {
         mem.attach(Box::new(Wwdg::for_device::<Stm32f072>(wdg)));
+    }
+    if <Stm32f072 as crate::device::svd::Device>::peripheral("RTC").is_some() {
+        mem.attach(Box::new(Rtc::new_for::<Stm32f072>()));
+    }
+    if <Stm32f072 as crate::device::svd::Device>::peripheral("DBGMCU").is_some() {
+        mem.attach(Box::new(Dbgmcu::new_for::<Stm32f072>(0x1000_0448)));
     }
     for p in crate::device::svd::stm32f072::PERIPHERALS {
         if p.base >= 0xE000_0000 {
@@ -2198,9 +2205,10 @@ pub fn stm32f072() -> BoardMemory {
             STM32_F072_RAM_LEN,
         ],
     );
+    // RM0091 Table 3: STM32F072 uses 2 KiB flash pages.
     let gate = Arc::new(Mutex::new(FlashGate::new(
         Region::new(STM32_MAIN_FLASH, STM32_F072_FLASH_LEN),
-        1024,
+        2048,
     )));
     let mut mem = SystemMemory::new(backing);
     mem.set_flash_gate(gate.clone());
@@ -2438,7 +2446,7 @@ pub fn stm32f030() -> BoardMemory {
         }
     }
     if <Stm32f030 as crate::device::svd::Device>::peripheral("EXTI").is_some() {
-        mem.attach(Box::new(Exti::for_device::<Stm32f030>()));
+        mem.attach(Box::new(Exti::for_device::<Stm32f030>().with_f0_irqs()));
     }
     if <Stm32f030 as crate::device::svd::Device>::peripheral("SYSCFG").is_some() {
         mem.attach(Box::new(Syscfg::for_device::<Stm32f030>()));
@@ -2930,9 +2938,6 @@ pub fn stm32f0x0() -> BoardMemory {
     if <Stm32f0x0 as crate::device::svd::Device>::peripheral("SYSCFG").is_some() {
         mem.attach(Box::new(Syscfg::for_device::<Stm32f0x0>()));
     }
-    if <Stm32f0x0 as crate::device::svd::Device>::peripheral("EXTI").is_some() {
-        mem.attach(Box::new(Exti::for_device::<Stm32f0x0>()));
-    }
     if crate::device::svd::stm32f0x0::peripheral("ADC")
         .or(crate::device::svd::stm32f0x0::peripheral("ADC1"))
         .is_some()
@@ -3021,9 +3026,10 @@ pub fn stm32f091() -> BoardMemory {
             STM32_F091_RAM_LEN,
         ],
     );
+    // RM0091 Table 3: STM32F091 uses 2 KiB flash pages.
     let gate = Arc::new(Mutex::new(FlashGate::new(
         Region::new(STM32_MAIN_FLASH, STM32_F091_FLASH_LEN),
-        1024,
+        2048,
     )));
     let mut mem = SystemMemory::new(backing);
     mem.set_flash_gate(gate.clone());

@@ -436,6 +436,12 @@ struct RccBehavior {
     has_cfgr2: bool,
     /// `CFGR2.PREDIV[3:0] + 1` divider (`1..=16`, default `1`).
     prediv_f3: u32,
+    /// STM32F0 `CR2@0x34` (`HSI14ON@0`/`HSI14RDY@1`, 2-bit `CFGR.PLLSRC[16:15]`).
+    has_cr2_f0: bool,
+    /// STM32F0 `CR2.HSI48ON@16`/`HSI48RDY@17` + `CFGR.SW=3` (48 MHz `HSI48`).
+    has_hsi48_f0: bool,
+    /// Cached STM32F0 2-bit `CFGR.PLLSRC[16:15]`.
+    pllsrc_f0: u32,
     /// F4-family PLL inputs: `PLLM`, `PLLN`, `PLLP` divider, `PLLSRC`.
     pll_f4: (u32, u32, u32, bool),
     /// H7 PLL1 inputs: `PLLSRC`, `DIVM1`, `DIVN1`, `DIVP1`.
@@ -482,6 +488,9 @@ impl Default for RccBehavior {
             pll_f1: (false, false, 0),
             has_cfgr2: false,
             prediv_f3: 1,
+            has_cr2_f0: false,
+            has_hsi48_f0: false,
+            pllsrc_f0: 0,
             pll_f4: (16, 192, 2, false),
             pll_h7: (0, 32, 128, 1),
             pll2_h7: (32, 128, 1, 1, 1),
@@ -528,18 +537,31 @@ impl RccBehavior {
         let sysclk = match self.family {
             RccFamily::F1 => {
                 let (pllsrc, pllxtpre, pllmul) = self.pll_f1;
+                let prediv = self.prediv_f3.max(1);
                 let hse_div = if self.has_cfgr2 {
-                    hse / self.prediv_f3.max(1)
+                    hse / prediv
                 } else {
                     hse >> u32::from(pllxtpre)
                 };
                 match self.sw {
-                    // F0 PREDIV is assumed /1, so its output is the HSE rate.
                     1 => hse,
                     2 => {
-                        let src = if pllsrc { hse_div } else { HSI_F1_HZ / 2 };
+                        let src = if self.has_cr2_f0 {
+                            // RM0091 §6.4.2: PLLSRC[16:15]: 00=HSI/2, 01=HSI/PREDIV, 10=HSE/PREDIV, 11=HSI48/PREDIV.
+                            match self.pllsrc_f0 {
+                                0 => HSI_F1_HZ / 2,
+                                1 => HSI_F1_HZ / prediv,
+                                2 => hse_div,
+                                _ => 48_000_000 / prediv,
+                            }
+                        } else if pllsrc {
+                            hse_div
+                        } else {
+                            HSI_F1_HZ / 2
+                        };
                         src.saturating_mul(decode_pllmul(pllmul))
                     }
+                    3 if self.has_hsi48_f0 => 48_000_000,
                     _ => HSI_F1_HZ,
                 }
             }
@@ -725,6 +747,7 @@ impl RccBehavior {
     /// F1-family `CFGR` at `0x04`: SW/HPRE/PPRE1/PPRE2 + PLL inputs.
     fn note_cfgr_f1(&mut self, word: u32) {
         self.sw = word & 0x3;
+        self.pllsrc_f0 = (word >> 15) & 0x3;
         let pll = (
             (word >> 16) & 1 != 0,
             (word >> 17) & 1 != 0,
@@ -1043,6 +1066,15 @@ impl Behavior for RccBehavior {
             } else {
                 value & !LSERDY
             }
+        } else if offset == 0x34 && self.has_cr2_f0 {
+            // RM0091 §6.4.14: CR2.HSI14ON@0 -> HSI14RDY@1; HSI48ON@16 -> HSI48RDY@17 (F072/F042/F091).
+            let hsi14 = if value & (1 << 0) != 0 { 1 << 1 } else { 0 };
+            let hsi48 = if self.has_hsi48_f0 && value & (1 << 16) != 0 {
+                1 << 17
+            } else {
+                0
+            };
+            (value & !((1 << 1) | (1 << 17))) | hsi14 | hsi48
         } else if offset == self.cfgr_offset() {
             // SW selects SYSCLK; SWS reports it on the next read.
             match self.family {
@@ -1302,6 +1334,12 @@ impl Rcc {
         } else {
             RccFamily::F1
         };
+        let has_cr2_f0 = family == RccFamily::F1 && has("CR2");
+        let has_hsi48_f0 = has_cr2_f0
+            && def
+                .registers
+                .iter()
+                .any(|r| r.name == "CR2" && r.fields.iter().any(|f| f.name == "HSI48ON"));
         Self {
             inner: RegisterFile::new(
                 def,
@@ -1314,6 +1352,8 @@ impl Rcc {
                             .registers
                             .iter()
                             .any(|r| r.name == "CFGR2" && r.offset == 0x2C),
+                    has_cr2_f0,
+                    has_hsi48_f0,
                     hse_hz: if h7 { HSE_H7_HZ } else { HSE_HZ },
                     ..RccBehavior::default()
                 },
