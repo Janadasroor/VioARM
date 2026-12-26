@@ -18,7 +18,7 @@ use crate::mem::bus::Region;
 use std::sync::{Arc, Mutex};
 
 const CSR_OUT1: u32 = 1 << 14;
-const CSR_OUT2: u32 = 1 << 30; // F0 uses 14, H7 uses 30; we set both for coverage
+const CSR_OUT2: u32 = 1 << 30; // F0 COMP2OUT@30 (and G0/F3 per-COMP CSR VALUE/OUT@30)
 const CSR_EN1: u32 = 1 << 0;
 const CSR_EN2: u32 = 1 << 16;
 const H7_SR_C1VAL: u32 = 1 << 0;
@@ -121,7 +121,7 @@ impl CompBehavior {
         };
         let mut csr = view.get(0x00) & !(CSR_OUT1 | CSR_OUT2);
         if n1 {
-            csr |= CSR_OUT1 | CSR_OUT2;
+            csr |= CSR_OUT1;
         }
         if n2 {
             csr |= CSR_OUT2;
@@ -251,7 +251,7 @@ impl Behavior for CompBehavior {
             if self.is_h7 {
                 view.set(0x00, cur | H7_SR_C1VAL | H7_SR_C1IF);
             } else {
-                view.set(0x00, cur | CSR_OUT1 | CSR_OUT2);
+                view.set(0x00, cur | CSR_OUT1);
             }
             self.pending_out1 = false;
         }

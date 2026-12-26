@@ -7,6 +7,7 @@ use crate::device::{InterruptSource, Peripheral};
 use crate::error::BusError;
 use crate::mem::bus::Region;
 
+const CR_SYNCOKIE: u32 = 1 << 0;
 const CR_CEN: u32 = 1 << 5;
 const ISR_SYNCOKF: u32 = 1 << 0;
 
@@ -66,8 +67,7 @@ impl Behavior for CrsBehavior {
     fn pending(&self, view: &Registers<&[u32]>) -> u32 {
         let isr = view.get(0x08);
         let cr = view.get(0x00);
-        // SYNCOKIE is in CR? Actually not, but we use CEN as enable for test
-        u32::from(isr & ISR_SYNCOKF != 0 && cr & CR_CEN != 0)
+        u32::from(isr & ISR_SYNCOKF != 0 && cr & CR_SYNCOKIE != 0)
     }
     fn reset(&mut self) {
         self.pending = false;

@@ -1879,9 +1879,15 @@ fn f0_full_board(flash_len: u32, ram_len: u32) -> BoardMemory {
     if <Stm32f072 as crate::device::svd::Device>::peripheral("CRC").is_some() {
         mem.attach(Box::new(Crc::new_for::<Stm32f072>()));
     }
+    let dma_requests = std::sync::Arc::new(std::sync::Mutex::new(DmaRequests::new()));
+    let dma = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    mem.set_dma_mailbox(dma.clone());
     if <Stm32f072 as crate::device::svd::Device>::peripheral("DAC").is_some() {
+        // RM0091 Table 31: DAC_CH1 -> DMA1 Ch3, DAC_CH2 -> DMA1 Ch4.
         mem.attach(Box::new(
-            Dac::new_for::<Stm32f072>().with_analog_bus(mem.analog_handle()),
+            Dac::new_for::<Stm32f072>()
+                .with_analog_bus(mem.analog_handle())
+                .with_dma_routes(dma_requests.clone(), &[(0, 3)], &[(0, 4)]),
         ));
     }
     for (base, name) in [
@@ -1896,9 +1902,6 @@ fn f0_full_board(flash_len: u32, ram_len: u32) -> BoardMemory {
             mem.attach(Box::new(GpioF4::at_in::<Stm32f072>(base, name)));
         }
     }
-    let dma_requests = std::sync::Arc::new(std::sync::Mutex::new(DmaRequests::new()));
-    let dma = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    mem.set_dma_mailbox(dma.clone());
     if <Stm32f072 as crate::device::svd::Device>::peripheral("USART1").is_some() {
         mem.attach(Box::new(Usart::for_device::<Stm32f072>().with_dma_routed(
             dma_requests.clone(),
@@ -1989,6 +1992,27 @@ fn f0_full_board(flash_len: u32, ram_len: u32) -> BoardMemory {
             0x4000_6000,
             0x400,
         )));
+    }
+    if <Stm32f072 as crate::device::svd::Device>::peripheral("TSC").is_some() {
+        mem.attach(Box::new(
+            crate::device::stm32::tsc::Tsc::new_for::<Stm32f072>(),
+        ));
+    }
+    if <Stm32f072 as crate::device::svd::Device>::peripheral("CEC").is_some() {
+        mem.attach(Box::new(
+            crate::device::stm32::cec::Cec::new_for::<Stm32f072>(),
+        ));
+    }
+    if <Stm32f072 as crate::device::svd::Device>::peripheral("COMP").is_some() {
+        mem.attach(Box::new(
+            crate::device::stm32::comp::Comp::new_for::<Stm32f072>()
+                .with_analog_bus(mem.analog_handle()),
+        ));
+    }
+    if <Stm32f072 as crate::device::svd::Device>::peripheral("CRS").is_some() {
+        mem.attach(Box::new(
+            crate::device::stm32::crs::Crs::new_for::<Stm32f072>(),
+        ));
     }
     if <Stm32f072 as crate::device::svd::Device>::peripheral("DMA").is_some() {
         mem.attach(Box::new(DmaF1::dma_for::<Stm32f072>(
@@ -2269,9 +2293,15 @@ pub fn stm32f072() -> BoardMemory {
     if <Stm32f072 as crate::device::svd::Device>::peripheral("CRC").is_some() {
         mem.attach(Box::new(Crc::new_for::<Stm32f072>()));
     }
+    let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
+    let dma = Arc::new(Mutex::new(Vec::new()));
+    mem.set_dma_mailbox(dma.clone());
     if <Stm32f072 as crate::device::svd::Device>::peripheral("DAC").is_some() {
+        // RM0091 Table 31: DAC_CH1 -> DMA1 Ch3, DAC_CH2 -> DMA1 Ch4.
         mem.attach(Box::new(
-            Dac::new_for::<Stm32f072>().with_analog_bus(mem.analog_handle()),
+            Dac::new_for::<Stm32f072>()
+                .with_analog_bus(mem.analog_handle())
+                .with_dma_routes(dma_requests.clone(), &[(0, 3)], &[(0, 4)]),
         ));
     }
     // F0 RTC is the new RTC (TR/DR/CR); the new-gen engine covers it.
@@ -2290,9 +2320,6 @@ pub fn stm32f072() -> BoardMemory {
             mem.attach(Box::new(GpioF4::at_in::<Stm32f072>(base, name)));
         }
     }
-    let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
-    let dma = Arc::new(Mutex::new(Vec::new()));
-    mem.set_dma_mailbox(dma.clone());
     if <Stm32f072 as crate::device::svd::Device>::peripheral("USART1").is_some() {
         mem.attach(Box::new(Usart::for_device::<Stm32f072>().with_dma_routed(
             dma_requests.clone(),
@@ -2396,9 +2423,10 @@ pub fn stm32f072() -> BoardMemory {
         ));
     }
     if <Stm32f072 as crate::device::svd::Device>::peripheral("COMP").is_some() {
-        mem.attach(Box::new(crate::device::stm32::comp::Comp::new_for::<
-            Stm32f072,
-        >()));
+        mem.attach(Box::new(
+            crate::device::stm32::comp::Comp::new_for::<Stm32f072>()
+                .with_analog_bus(mem.analog_handle()),
+        ));
     }
     if <Stm32f072 as crate::device::svd::Device>::peripheral("CRS").is_some() {
         mem.attach(Box::new(
@@ -3206,9 +3234,15 @@ pub fn stm32f091() -> BoardMemory {
     if <Stm32f091 as crate::device::svd::Device>::peripheral("CRC").is_some() {
         mem.attach(Box::new(Crc::new_for::<Stm32f091>()));
     }
+    let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
+    let dma = Arc::new(Mutex::new(Vec::new()));
+    mem.set_dma_mailbox(dma.clone());
     if <Stm32f091 as crate::device::svd::Device>::peripheral("DAC").is_some() {
+        // RM0091 Table 31: DAC_CH1 -> DMA1 Ch3, DAC_CH2 -> DMA1 Ch4.
         mem.attach(Box::new(
-            Dac::new_for::<Stm32f091>().with_analog_bus(mem.analog_handle()),
+            Dac::new_for::<Stm32f091>()
+                .with_analog_bus(mem.analog_handle())
+                .with_dma_routes(dma_requests.clone(), &[(0, 3)], &[(0, 4)]),
         ));
     }
     for (base, name) in [
@@ -3223,9 +3257,6 @@ pub fn stm32f091() -> BoardMemory {
             mem.attach(Box::new(GpioF4::at_in::<Stm32f091>(base, name)));
         }
     }
-    let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
-    let dma = Arc::new(Mutex::new(Vec::new()));
-    mem.set_dma_mailbox(dma.clone());
     if <Stm32f091 as crate::device::svd::Device>::peripheral("USART1").is_some() {
         mem.attach(Box::new(Usart::for_device::<Stm32f091>().with_dma_routed(
             dma_requests.clone(),
@@ -3326,9 +3357,10 @@ pub fn stm32f091() -> BoardMemory {
         ));
     }
     if <Stm32f091 as crate::device::svd::Device>::peripheral("COMP").is_some() {
-        mem.attach(Box::new(crate::device::stm32::comp::Comp::new_for::<
-            Stm32f091,
-        >()));
+        mem.attach(Box::new(
+            crate::device::stm32::comp::Comp::new_for::<Stm32f091>()
+                .with_analog_bus(mem.analog_handle()),
+        ));
     }
     if <Stm32f091 as crate::device::svd::Device>::peripheral("CAN").is_some()
         || <Stm32f091 as crate::device::svd::Device>::peripheral("CAN1").is_some()

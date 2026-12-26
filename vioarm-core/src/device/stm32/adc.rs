@@ -211,13 +211,26 @@ impl AdcBehavior {
     fn channel_at(&self, view: &Registers<&mut [u32]>, index: u32) -> u8 {
         if self.config.has_chselr {
             let bits = view.get(self.config.chselr_off);
+            // RM0091 §13.12.4 / RM0444 §15.12.4: CFGR1.SCANDIR@2 selects downward scan.
+            let scandir = view.try_get(0x0C).unwrap_or(0) & (1 << 2) != 0;
             let mut seen = 0;
-            for ch in 0..32 {
-                if bits & (1 << ch) != 0 {
-                    if seen == index {
-                        return ch as u8;
+            if scandir {
+                for ch in (0..32).rev() {
+                    if bits & (1 << ch) != 0 {
+                        if seen == index {
+                            return ch as u8;
+                        }
+                        seen += 1;
                     }
-                    seen += 1;
+                }
+            } else {
+                for ch in 0..32 {
+                    if bits & (1 << ch) != 0 {
+                        if seen == index {
+                            return ch as u8;
+                        }
+                        seen += 1;
+                    }
                 }
             }
             return 0;
@@ -316,6 +329,7 @@ impl AdcBehavior {
         let aligned = if left_align { value << 4 } else { value };
         let sr = view.get(self.config.sr_off);
         let eoc = self.config.eoc_bit;
+        let mut preserve_dr = false;
         if self.config.is_v3 || self.config.has_chselr {
             // ADC v3 (G4/H7) & F0/G0: bit 4 is OVR (never F1 STRT); bit 3 is EOS.
             let ovr = if self.config.has_ovr && sr & eoc != 0 {
@@ -323,6 +337,10 @@ impl AdcBehavior {
             } else {
                 0
             };
+            // RM0091 §13.12.4 / RM0351 §18.6.4: CFGR(1).OVRMOD@12 = 0 preserves DR on overrun.
+            if ovr != 0 && (view.try_get(0x0C).unwrap_or(0) & (1 << 12) == 0) {
+                preserve_dr = true;
+            }
             let len = self.sequence_len(view);
             let eos = if self.sq_index + 1 >= len { 1 << 3 } else { 0 };
             view.set(self.config.sr_off, sr | eoc | eos | ovr);
@@ -331,7 +349,9 @@ impl AdcBehavior {
         } else {
             view.set(self.config.sr_off, sr | eoc | STRT);
         }
-        view.set(self.config.dr_off, aligned);
+        if !preserve_dr {
+            view.set(self.config.dr_off, aligned);
+        }
         // Dual-mode bookkeeping: mirror result into common CDR staging (R2).
         if let Some(common) = self.common.as_ref() {
             if let Ok(mut c) = common.lock() {
@@ -397,8 +417,8 @@ impl AdcBehavior {
     /// `AWDEN` set, the watched channel (all channels when `AWDSGL` is
     /// clear) outside `[LTR, HTR]` latches `SR.AWD`.
     fn run_watchdog(&self, view: &mut Registers<&mut [u32]>, channel: u8, value: u32) {
-        if self.config.is_v3 {
-            // RM0351 §18.6.4/§18.6.9: CFGR.AWD1EN@23, AWD1SGL@22, AWD1CH[30:26], TR1@0x20.
+        if self.config.is_v3 || self.config.has_chselr {
+            // RM0351 §18.6.4/§18.6.9 & RM0091 §13.12.4/§13.12.8: CFGR(1).AWD(1)EN@23, AWD(1)SGL@22, AWD(1)CH[30:26], TR(1)@0x20.
             let cfgr = view.try_get(0x0C).unwrap_or(0);
             if cfgr & (1 << 23) == 0 {
                 return;
@@ -581,8 +601,8 @@ impl Behavior for AdcBehavior {
             return value;
         }
         if offset == self.config.dr_off {
-            // Reading DR clears EOC (and F1/F4 STRT; never touch v3 OVR@4).
-            let clear = if self.config.is_v3 {
+            // Reading DR clears EOC (and F1/F4 STRT; never touch v3/F0/G0 OVR@4).
+            let clear = if self.config.is_v3 || self.config.has_chselr {
                 self.config.eoc_bit
             } else {
                 self.config.eoc_bit | STRT

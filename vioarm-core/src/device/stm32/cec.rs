@@ -80,7 +80,7 @@ impl Behavior for CecBehavior {
             // CR
             if word & CR_CECEN == 0 {
                 self.pending_txend = false;
-                view.set(0x10, view.get(0x10) & !ISR_TXEND); // ISR at 0x10
+                view.set(0x10, view.get(0x10) & !(ISR_TXEND | ISR_TXBR)); // ISR at 0x10
             }
         }
         if offset == 0x08 {
@@ -90,14 +90,12 @@ impl Behavior for CecBehavior {
             }
         }
         if offset == 0x10 {
-            // ISR at 0x10: W1C
-            if word & ISR_TXEND != 0 {
-                // Write 1 to clear TXEND
-                let cur = view.get(0x10) & !ISR_TXEND;
-                view.set(0x10, cur);
+            // ISR at 0x10: W1C across all status bits (0..=12, RM0091 §29.7.5)
+            let clr = (u32::from(val) << shift) & 0x1FFF;
+            if clr & ISR_TXEND != 0 {
                 self.pending_txend = false;
-                return cur;
             }
+            return view.get(0x10) & !clr;
         }
         word
     }
@@ -126,8 +124,8 @@ impl Behavior for CecBehavior {
             return u32::from(cfgr & F1_IE != 0 && csr & (F1_TEOM | F1_REOM | F1_ERRS) != 0);
         }
         let isr = view.get(0x10);
-        let ier = view.get(0x14); // IER at 0x14, TXENDIE at 9, TXBRIE at 8
-        u32::from(isr & ISR_TXEND != 0 && ier & (1 << 9) != 0)
+        let ier = view.get(0x14); // IER at 0x14: bits 0..=12 mask matching ISR bits
+        u32::from((isr & ier & 0x1FFF) != 0)
     }
     fn reset(&mut self) {
         self.pending_txend = false;
