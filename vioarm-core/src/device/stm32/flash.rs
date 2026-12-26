@@ -357,6 +357,7 @@ impl Behavior for FlashBehavior {
 #[derive(Debug)]
 pub struct FlashF1 {
     inner: RegisterFile<FlashBehavior>,
+    irq_override: Option<u8>,
 }
 
 impl FlashF1 {
@@ -382,7 +383,15 @@ impl FlashF1 {
             .expect("generated tables contain FLASH");
         Self {
             inner: RegisterFile::new(def, FlashBehavior::new(gate)),
+            irq_override: None,
         }
+    }
+
+    /// Override the NVIC IRQ number when the SVD IRQ is scrambled (e.g. STM32F030 `FLASH` = IRQ 3).
+    #[must_use]
+    pub fn with_irq(mut self, irq: u8) -> Self {
+        self.irq_override = Some(irq);
+        self
     }
 }
 
@@ -421,7 +430,9 @@ impl Peripheral for FlashF1 {
 
 impl InterruptSource for FlashF1 {
     fn exception_number(&self) -> Option<u8> {
-        self.inner.exception_number()
+        self.irq_override
+            .map(|n| 16 + n)
+            .or_else(|| self.inner.exception_number())
     }
 
     fn pending(&self) -> u32 {

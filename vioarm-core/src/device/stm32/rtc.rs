@@ -459,6 +459,7 @@ impl Behavior for RtcBehavior {
 #[derive(Debug)]
 pub struct Rtc {
     inner: RegisterFile<RtcBehavior>,
+    irq_override: Option<u8>,
 }
 impl Rtc {
     /// A new `Rtc` on another chip's device tables.
@@ -500,7 +501,15 @@ impl Rtc {
             .map(|r| r.offset);
         Self {
             inner: RegisterFile::new(def, b),
+            irq_override: None,
         }
+    }
+
+    /// Override the NVIC IRQ number when the SVD IRQ is scrambled (e.g. STM32F030 `RTC` = IRQ 2).
+    #[must_use]
+    pub fn with_irq(mut self, irq: u8) -> Self {
+        self.irq_override = Some(irq);
+        self
     }
 }
 impl Peripheral for Rtc {
@@ -542,7 +551,9 @@ impl Rtc {
 
 impl InterruptSource for Rtc {
     fn exception_number(&self) -> Option<u8> {
-        self.ng_alarm_exception()
+        self.irq_override
+            .map(|n| 16 + n)
+            .or_else(|| self.ng_alarm_exception())
             .or_else(|| self.inner.exception_number())
     }
     fn pending(&self) -> u32 {
@@ -556,6 +567,9 @@ impl InterruptSource for Rtc {
     }
     fn exception_for_line(&self, line: u32) -> Option<u8> {
         if line == 0 {
+            if let Some(n) = self.irq_override {
+                return Some(16 + n);
+            }
             if let Some(exc) = self.ng_alarm_exception() {
                 return Some(exc);
             }

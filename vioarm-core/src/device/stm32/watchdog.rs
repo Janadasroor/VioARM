@@ -289,6 +289,7 @@ impl Iwdg {
 #[derive(Debug)]
 pub struct Wwdg {
     inner: RegisterFile<WwdgBehavior>,
+    irq_override: Option<u8>,
 }
 
 impl Wwdg {
@@ -322,7 +323,15 @@ impl Wwdg {
             .unwrap_or((7, 0x3));
         Self {
             inner: RegisterFile::new(def, WwdgBehavior::new(reset, wdgtb_shift, wdgtb_mask)),
+            irq_override: None,
         }
+    }
+
+    /// Override the NVIC IRQ number when the SVD IRQ is missing (e.g. STM32F030 `WWDG` = IRQ 0).
+    #[must_use]
+    pub fn with_irq(mut self, irq: u8) -> Self {
+        self.irq_override = Some(irq);
+        self
     }
 }
 
@@ -379,7 +388,61 @@ macro_rules! delegate {
 }
 
 delegate!(Iwdg);
-delegate!(Wwdg);
+
+impl Peripheral for Wwdg {
+    fn ranges(&self) -> &[Region] {
+        self.inner.ranges()
+    }
+
+    fn read(&mut self, addr: u32) -> Result<u8, BusError> {
+        self.inner.read(addr)
+    }
+
+    fn write(&mut self, addr: u32, val: u8) -> Result<(), BusError> {
+        self.inner.write(addr, val)
+    }
+
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+
+    fn tick(&mut self, delta: u64) {
+        self.inner.tick(delta);
+    }
+
+    fn name(&self) -> &'static str {
+        self.inner.name()
+    }
+}
+
+impl InterruptSource for Wwdg {
+    fn exception_number(&self) -> Option<u8> {
+        self.irq_override
+            .map(|n| 16 + n)
+            .or_else(|| self.inner.exception_number())
+    }
+
+    fn pending(&self) -> u32 {
+        self.inner.pending()
+    }
+
+    fn acknowledge(&mut self, lines: u32) {
+        self.inner.acknowledge(lines);
+    }
+
+    fn lines(&self) -> u32 {
+        self.inner.lines()
+    }
+
+    fn exception_for_line(&self, line: u32) -> Option<u8> {
+        if line == 0 {
+            if let Some(n) = self.irq_override {
+                return Some(16 + n);
+            }
+        }
+        self.inner.exception_for_line(line)
+    }
+}
 
 #[cfg(test)]
 mod tests {

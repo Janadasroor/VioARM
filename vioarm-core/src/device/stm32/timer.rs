@@ -126,6 +126,8 @@ struct TimerBehavior {
     rcr_mask: u32,
     /// True when the timer exposes 4 separate IRQs (`BRK`, `UP`, `TRG_COM`, `CC`).
     multi_irq: bool,
+    /// True when the timer exposes 2 separate IRQs (`BRK_UP_TRG_COM`, `CC` on STM32F0/G0 `TIM1`).
+    multi_irq_2: bool,
 }
 
 impl TimerBehavior {
@@ -144,6 +146,7 @@ impl TimerBehavior {
             rep_cnt: 0,
             rcr_mask: 0xFF,
             multi_irq: false,
+            multi_irq_2: false,
         }
     }
 
@@ -711,6 +714,16 @@ impl Behavior for TimerBehavior {
             }
             return mask;
         }
+        if self.multi_irq_2 {
+            let mut mask = 0u32;
+            if uie || brk || trg_com {
+                mask |= 1 << 0; // TIM1_BRK_UP_TRG_COM
+            }
+            if cc {
+                mask |= 1 << 1; // TIM1_CC
+            }
+            return mask;
+        }
         u32::from(uie || brk || trg_com || cc)
     }
 
@@ -767,6 +780,7 @@ pub struct Timer {
     /// Optional 4-line IRQ override `[BRK, UP, TRG_COM, CC]` for SVD errata
     /// (e.g. STM32F303xE `TIM1` `[24, 25, 26, 27]` and `TIM20` `[77, 78, 79, 80]`).
     irq_override_4: Option<[u8; 4]>,
+    irq_override_2: Option<[u8; 2]>,
 }
 
 impl Timer {
@@ -1099,12 +1113,15 @@ impl Timer {
         let mut beh = TimerBehavior::new(width_mask);
         beh.rcr_mask = if rcr_is_16bit { 0xFFFF } else { 0xFF };
         beh.multi_irq = def.irqs.len() == 4;
+        beh.multi_irq_2 = def.irqs.len() == 2;
+        let irq_line = if beh.multi_irq_2 { 0 } else { irq_line };
         Self {
             inner: RegisterFile::new(def, beh),
             name,
             irq_line,
             irq_override: None,
             irq_override_4: None,
+            irq_override_2: None,
         }
     }
     /// Generic `TIMx` by name (e.g. `TIM15`) — 32-bit for `TIM2`/`TIM5` or any
@@ -1186,9 +1203,24 @@ impl Timer {
     /// Override all 4 advanced-timer IRQ numbers `[BRK, UP, TRG_COM, CC]`.
     #[must_use]
     pub fn with_4_irqs(mut self, irqs: [u8; 4]) -> Self {
-        self.inner.behavior_mut().multi_irq = true;
+        let beh = self.inner.behavior_mut();
+        beh.multi_irq = true;
+        beh.multi_irq_2 = false;
         self.irq_line = 1;
         self.irq_override_4 = Some(irqs);
+        self.irq_override_2 = None;
+        self
+    }
+
+    /// Override 2-IRQ split `[BRK_UP_TRG_COM, CC]` (e.g. STM32F030 `TIM1` `[13, 14]`).
+    #[must_use]
+    pub fn with_2_irqs(mut self, irqs: [u8; 2]) -> Self {
+        let beh = self.inner.behavior_mut();
+        beh.multi_irq = false;
+        beh.multi_irq_2 = true;
+        self.irq_line = 0;
+        self.irq_override_2 = Some(irqs);
+        self.irq_override_4 = None;
         self
     }
 
@@ -1252,17 +1284,22 @@ impl InterruptSource for Timer {
         if let Some(irqs) = self.irq_override_4 {
             return Some(16 + irqs[self.irq_line.min(3) as usize]);
         }
+        if let Some(irqs) = self.irq_override_2 {
+            return Some(16 + irqs[0]);
+        }
         if let Some(irq) = self.irq_override {
             return Some(16 + irq);
         }
         // The advanced TIM1's first table line is the break interrupt; the
-        // update event belongs to the line the constructor stored (1 = UP).
+        // update event belongs to the line the constructor stored (1 = UP on 4-IRQ, 0 on 2-IRQ).
         self.inner.exception_for_line(self.irq_line)
     }
 
     fn lines(&self) -> u32 {
         if self.irq_override_4.is_some() || self.inner.def().irqs.len() == 4 {
             0b1111
+        } else if self.irq_override_2.is_some() || self.inner.def().irqs.len() == 2 {
+            0b11
         } else {
             1
         }
@@ -1272,7 +1309,10 @@ impl InterruptSource for Timer {
         if let Some(irqs) = self.irq_override_4 {
             return irqs.get(line as usize).map(|&n| 16 + n);
         }
-        if self.inner.def().irqs.len() == 4 {
+        if let Some(irqs) = self.irq_override_2 {
+            return irqs.get(line as usize).map(|&n| 16 + n);
+        }
+        if self.inner.def().irqs.len() == 4 || self.inner.def().irqs.len() == 2 {
             self.inner.exception_for_line(line)
         } else if line == 0 {
             self.exception_number()

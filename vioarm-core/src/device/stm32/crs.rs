@@ -78,6 +78,7 @@ impl Behavior for CrsBehavior {
 #[derive(Debug)]
 pub struct Crs {
     inner: RegisterFile<CrsBehavior>,
+    irq_override: Option<u8>,
 }
 impl Crs {
     /// A new `Crs` on another chip's device tables.
@@ -105,7 +106,15 @@ impl Crs {
                     ..Default::default()
                 },
             ),
+            irq_override: None,
         }
+    }
+
+    /// Override the NVIC IRQ number (e.g. STM32F042 `RCC_CRS` = IRQ 4).
+    #[must_use]
+    pub fn with_irq(mut self, irq: u8) -> Self {
+        self.irq_override = Some(irq);
+        self
     }
 }
 impl Peripheral for Crs {
@@ -130,7 +139,9 @@ impl Peripheral for Crs {
 }
 impl InterruptSource for Crs {
     fn exception_number(&self) -> Option<u8> {
-        self.inner.exception_number()
+        self.irq_override
+            .map(|n| 16 + n)
+            .or_else(|| self.inner.exception_number())
     }
     fn pending(&self) -> u32 {
         self.inner.pending()

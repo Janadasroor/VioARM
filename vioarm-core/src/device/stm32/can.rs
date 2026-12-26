@@ -749,6 +749,7 @@ impl Behavior for CanBehavior {
 pub struct Can {
     inner: RegisterFile<CanBehavior>,
     name: &'static str,
+    irq_override: Option<u8>,
 }
 
 impl Can {
@@ -794,7 +795,15 @@ impl Can {
         Self {
             inner: RegisterFile::new(def, beh),
             name,
+            irq_override: None,
         }
+    }
+
+    /// Override the combined NVIC IRQ number (e.g. STM32F042 `CEC_CAN` = IRQ 30).
+    #[must_use]
+    pub fn with_irq(mut self, irq: u8) -> Self {
+        self.irq_override = Some(irq);
+        self
     }
 
     /// Inject a bus error: `lec` 1-6 (stuff, form, ack, bit recessive, bit
@@ -868,7 +877,9 @@ impl Peripheral for Can {
 
 impl InterruptSource for Can {
     fn exception_number(&self) -> Option<u8> {
-        self.inner.exception_number()
+        self.irq_override
+            .map(|n| 16 + n)
+            .or_else(|| self.inner.exception_number())
     }
 
     fn pending(&self) -> u32 {
@@ -884,6 +895,14 @@ impl InterruptSource for Can {
     }
 
     fn exception_for_line(&self, line: u32) -> Option<u8> {
+        if let Some(n) = self.irq_override {
+            return (line < 4).then_some(16 + n);
+        }
+        let irqs = self.inner.def().irqs;
+        if irqs.len() == 1 && line < 4 {
+            // RM0091 Table 32 (STM32F0): all bxCAN lines share CEC_CAN IRQ 30.
+            return Some(16 + irqs[0].number);
+        }
         self.inner.exception_for_line(line)
     }
 }

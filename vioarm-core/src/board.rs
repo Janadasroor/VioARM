@@ -1896,10 +1896,27 @@ fn f0_full_board(flash_len: u32, ram_len: u32) -> BoardMemory {
             mem.attach(Box::new(GpioF4::at_in::<Stm32f072>(base, name)));
         }
     }
+    let dma_requests = std::sync::Arc::new(std::sync::Mutex::new(DmaRequests::new()));
+    let dma = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    mem.set_dma_mailbox(dma.clone());
+    if <Stm32f072 as crate::device::svd::Device>::peripheral("USART1").is_some() {
+        mem.attach(Box::new(Usart::for_device::<Stm32f072>().with_dma_routed(
+            dma_requests.clone(),
+            0,
+            2,
+            3,
+        )));
+    }
+    if <Stm32f072 as crate::device::svd::Device>::peripheral("USART2").is_some() {
+        mem.attach(Box::new(Usart::usart2_for::<Stm32f072>().with_dma_routed(
+            dma_requests.clone(),
+            0,
+            4,
+            5,
+        )));
+    }
     for ctor in [
-        Usart::for_device::<Stm32f072> as fn() -> Usart,
-        Usart::usart2_for::<Stm32f072>,
-        Usart::usart3_for::<Stm32f072>,
+        Usart::usart3_for::<Stm32f072> as fn() -> Usart,
         Usart::usart4_for::<Stm32f072>,
     ] {
         let base = ctor().ranges()[0].base;
@@ -1907,20 +1924,24 @@ fn f0_full_board(flash_len: u32, ram_len: u32) -> BoardMemory {
             mem.attach(Box::new(ctor()));
         }
     }
-    for ctor in [
-        Timer::tim1_for::<Stm32f072>,
-        Timer::tim2_for::<Stm32f072>,
-        Timer::tim3_for::<Stm32f072>,
-        Timer::tim6_for::<Stm32f072>,
-        Timer::tim7_for::<Stm32f072>,
-        Timer::tim14_for::<Stm32f072>,
-        Timer::tim15_for::<Stm32f072>,
-        Timer::tim16_for::<Stm32f072>,
-        Timer::tim17_for::<Stm32f072>,
+    for (ctor, dma_ch) in [
+        (Timer::tim1_for::<Stm32f072> as fn() -> Timer, Some(5u8)),
+        (Timer::tim2_for::<Stm32f072>, Some(2)),
+        (Timer::tim3_for::<Stm32f072>, Some(3)),
+        (Timer::tim6_for::<Stm32f072>, Some(3)),
+        (Timer::tim7_for::<Stm32f072>, Some(4)),
+        (Timer::tim14_for::<Stm32f072>, None),
+        (Timer::tim15_for::<Stm32f072>, None),
+        (Timer::tim16_for::<Stm32f072>, None),
+        (Timer::tim17_for::<Stm32f072>, None),
     ] {
-        let base = ctor().ranges()[0].base;
+        let mut t = ctor();
+        let base = t.ranges()[0].base;
         if <Stm32f072 as crate::device::svd::Device>::by_base(base).is_some() {
-            mem.attach(Box::new(ctor()));
+            if let Some(ch) = dma_ch {
+                t = t.with_dma_update(dma_requests.clone(), 0, ch);
+            }
+            mem.attach(Box::new(t));
         }
     }
     if <Stm32f072 as crate::device::svd::Device>::peripheral("EXTI").is_some() {
@@ -1933,13 +1954,23 @@ fn f0_full_board(flash_len: u32, ram_len: u32) -> BoardMemory {
         .or(crate::device::svd::stm32f072::peripheral("ADC1"))
         .is_some()
     {
-        mem.attach(Box::new(Adc::new_for::<Stm32f072>()));
+        mem.attach(Box::new(
+            Adc::new_for::<Stm32f072>()
+                .with_analog_bus(mem.analog_handle())
+                .with_dma(dma_requests.clone(), 0, 1),
+        ));
     }
     if <Stm32f072 as crate::device::svd::Device>::peripheral("SPI1").is_some() {
-        mem.attach(Box::new(Spi::spi1_for::<Stm32f072>()));
+        mem.attach(Box::new(Spi::spi1_for::<Stm32f072>().with_dma(
+            Some((dma_requests.clone(), 0, 3)),
+            Some((dma_requests.clone(), 0, 2)),
+        )));
     }
     if <Stm32f072 as crate::device::svd::Device>::peripheral("SPI2").is_some() {
-        mem.attach(Box::new(Spi::spi2_for::<Stm32f072>()));
+        mem.attach(Box::new(Spi::spi2_for::<Stm32f072>().with_dma(
+            Some((dma_requests.clone(), 0, 5)),
+            Some((dma_requests.clone(), 0, 4)),
+        )));
     }
     if <Stm32f072 as crate::device::svd::Device>::peripheral("I2C1").is_some() {
         mem.attach(Box::new(I2c::for_device::<Stm32f072>()));
@@ -1952,11 +1983,19 @@ fn f0_full_board(flash_len: u32, ram_len: u32) -> BoardMemory {
     {
         mem.attach(Box::new(Can::new_for::<Stm32f072>()));
     }
+    if <Stm32f072 as crate::device::svd::Device>::peripheral("USB").is_some() {
+        mem.attach(Box::new(UsbFs::new_for::<Stm32f072>()));
+        mem.attach(Box::new(crate::device::stm32::fdcan::FdcanRam::at(
+            0x4000_6000,
+            0x400,
+        )));
+    }
     if <Stm32f072 as crate::device::svd::Device>::peripheral("DMA").is_some() {
-        let req = std::sync::Arc::new(std::sync::Mutex::new(DmaRequests::new()));
-        let dma = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        mem.set_dma_mailbox(dma.clone());
-        mem.attach(Box::new(DmaF1::dma_for::<Stm32f072>("DMA", dma, req)));
+        mem.attach(Box::new(DmaF1::dma_for::<Stm32f072>(
+            "DMA",
+            dma,
+            dma_requests,
+        )));
     }
     let wdg = std::sync::Arc::new(std::sync::Mutex::new(false));
     mem.set_watchdog_reset(wdg.clone());
@@ -2251,10 +2290,27 @@ pub fn stm32f072() -> BoardMemory {
             mem.attach(Box::new(GpioF4::at_in::<Stm32f072>(base, name)));
         }
     }
+    let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
+    let dma = Arc::new(Mutex::new(Vec::new()));
+    mem.set_dma_mailbox(dma.clone());
+    if <Stm32f072 as crate::device::svd::Device>::peripheral("USART1").is_some() {
+        mem.attach(Box::new(Usart::for_device::<Stm32f072>().with_dma_routed(
+            dma_requests.clone(),
+            0,
+            2,
+            3,
+        )));
+    }
+    if <Stm32f072 as crate::device::svd::Device>::peripheral("USART2").is_some() {
+        mem.attach(Box::new(Usart::usart2_for::<Stm32f072>().with_dma_routed(
+            dma_requests.clone(),
+            0,
+            4,
+            5,
+        )));
+    }
     for ctor in [
-        Usart::for_device::<Stm32f072> as fn() -> Usart,
-        Usart::usart2_for::<Stm32f072>,
-        Usart::usart3_for::<Stm32f072>,
+        Usart::usart3_for::<Stm32f072> as fn() -> Usart,
         Usart::usart4_for::<Stm32f072>,
     ] {
         let base = ctor().ranges()[0].base;
@@ -2262,20 +2318,24 @@ pub fn stm32f072() -> BoardMemory {
             mem.attach(Box::new(ctor()));
         }
     }
-    for ctor in [
-        Timer::tim1_for::<Stm32f072>,
-        Timer::tim2_for::<Stm32f072>,
-        Timer::tim3_for::<Stm32f072>,
-        Timer::tim6_for::<Stm32f072>,
-        Timer::tim7_for::<Stm32f072>,
-        Timer::tim14_for::<Stm32f072>,
-        Timer::tim15_for::<Stm32f072>,
-        Timer::tim16_for::<Stm32f072>,
-        Timer::tim17_for::<Stm32f072>,
+    for (ctor, dma_ch) in [
+        (Timer::tim1_for::<Stm32f072> as fn() -> Timer, Some(5u8)),
+        (Timer::tim2_for::<Stm32f072>, Some(2)),
+        (Timer::tim3_for::<Stm32f072>, Some(3)),
+        (Timer::tim6_for::<Stm32f072>, Some(3)),
+        (Timer::tim7_for::<Stm32f072>, Some(4)),
+        (Timer::tim14_for::<Stm32f072>, None),
+        (Timer::tim15_for::<Stm32f072>, None),
+        (Timer::tim16_for::<Stm32f072>, None),
+        (Timer::tim17_for::<Stm32f072>, None),
     ] {
-        let base = ctor().ranges()[0].base;
+        let mut t = ctor();
+        let base = t.ranges()[0].base;
         if <Stm32f072 as crate::device::svd::Device>::by_base(base).is_some() {
-            mem.attach(Box::new(ctor()));
+            if let Some(ch) = dma_ch {
+                t = t.with_dma_update(dma_requests.clone(), 0, ch);
+            }
+            mem.attach(Box::new(t));
         }
     }
     if <Stm32f072 as crate::device::svd::Device>::peripheral("EXTI").is_some() {
@@ -2288,13 +2348,23 @@ pub fn stm32f072() -> BoardMemory {
         .or(crate::device::svd::stm32f072::peripheral("ADC1"))
         .is_some()
     {
-        mem.attach(Box::new(Adc::new_for::<Stm32f072>()));
+        mem.attach(Box::new(
+            Adc::new_for::<Stm32f072>()
+                .with_analog_bus(mem.analog_handle())
+                .with_dma(dma_requests.clone(), 0, 1),
+        ));
     }
     if <Stm32f072 as crate::device::svd::Device>::peripheral("SPI1").is_some() {
-        mem.attach(Box::new(Spi::spi1_for::<Stm32f072>()));
+        mem.attach(Box::new(Spi::spi1_for::<Stm32f072>().with_dma(
+            Some((dma_requests.clone(), 0, 3)),
+            Some((dma_requests.clone(), 0, 2)),
+        )));
     }
     if <Stm32f072 as crate::device::svd::Device>::peripheral("SPI2").is_some() {
-        mem.attach(Box::new(Spi::spi2_for::<Stm32f072>()));
+        mem.attach(Box::new(Spi::spi2_for::<Stm32f072>().with_dma(
+            Some((dma_requests.clone(), 0, 5)),
+            Some((dma_requests.clone(), 0, 4)),
+        )));
     }
     if <Stm32f072 as crate::device::svd::Device>::peripheral("I2C1").is_some() {
         mem.attach(Box::new(I2c::for_device::<Stm32f072>()));
@@ -2314,6 +2384,11 @@ pub fn stm32f072() -> BoardMemory {
     }
     if <Stm32f072 as crate::device::svd::Device>::peripheral("USB").is_some() {
         mem.attach(Box::new(UsbFs::new_for::<Stm32f072>()));
+        // RM0091 §30.6: 1 KiB contiguous USB packet buffer memory at 0x4000_6000.
+        mem.attach(Box::new(crate::device::stm32::fdcan::FdcanRam::at(
+            0x4000_6000,
+            0x400,
+        )));
     }
     if <Stm32f072 as crate::device::svd::Device>::peripheral("CEC").is_some() {
         mem.attach(Box::new(
@@ -2339,9 +2414,6 @@ pub fn stm32f072() -> BoardMemory {
         mem.attach(Box::new(Usb::otg_fs_for::<Stm32f072>()));
     }
     if <Stm32f072 as crate::device::svd::Device>::peripheral("DMA").is_some() {
-        let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
-        let dma = Arc::new(Mutex::new(Vec::new()));
-        mem.set_dma_mailbox(dma.clone());
         mem.attach(Box::new(DmaF1::dma_for::<Stm32f072>(
             "DMA",
             dma,
@@ -2401,7 +2473,7 @@ pub fn stm32f030() -> BoardMemory {
     if <Stm32f030 as crate::device::svd::Device>::peripheral("FLASH").is_some()
         || <Stm32f030 as crate::device::svd::Device>::peripheral("Flash").is_some()
     {
-        mem.attach(Box::new(FlashF1::for_device::<Stm32f030>(gate)));
+        mem.attach(Box::new(FlashF1::for_device::<Stm32f030>(gate).with_irq(3)));
     }
     mem.attach(Box::new(
         Rcc::for_device::<Stm32f030>().with_clock(clock.clone()),
@@ -2425,24 +2497,49 @@ pub fn stm32f030() -> BoardMemory {
             mem.attach(Box::new(GpioF4::at_in::<Stm32f030>(base, name)));
         }
     }
+    let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
+    let dma = Arc::new(Mutex::new(Vec::new()));
+    mem.set_dma_mailbox(dma.clone());
     if <Stm32f030 as crate::device::svd::Device>::peripheral("USART1").is_some() {
-        mem.attach(Box::new(Usart::for_device::<Stm32f030>()));
+        mem.attach(Box::new(
+            Usart::for_device::<Stm32f030>()
+                .with_dma_routed(dma_requests.clone(), 0, 2, 3)
+                .with_irq(27),
+        ));
     }
     if <Stm32f030 as crate::device::svd::Device>::peripheral("USART2").is_some() {
-        mem.attach(Box::new(Usart::usart2_for::<Stm32f030>()));
+        mem.attach(Box::new(
+            Usart::usart2_for::<Stm32f030>()
+                .with_dma_routed(dma_requests.clone(), 0, 4, 5)
+                .with_irq(28),
+        ));
     }
-    for ctor in [
-        Timer::tim1_for::<Stm32f030>,
-        Timer::tim3_for::<Stm32f030>,
-        Timer::tim6_for::<Stm32f030>,
-        Timer::tim14_for::<Stm32f030>,
-        Timer::tim15_for::<Stm32f030>,
-        Timer::tim16_for::<Stm32f030>,
-        Timer::tim17_for::<Stm32f030>,
+    if <Stm32f030 as crate::device::svd::Device>::peripheral("TIM1").is_some() {
+        mem.attach(Box::new(
+            Timer::tim1_for::<Stm32f030>()
+                .with_dma_update(dma_requests.clone(), 0, 5)
+                .with_2_irqs([13, 14]),
+        ));
+    }
+    for (ctor, dma_ch, irq) in [
+        (
+            Timer::tim3_for::<Stm32f030> as fn() -> Timer,
+            Some(3u8),
+            16u8,
+        ),
+        (Timer::tim6_for::<Stm32f030>, Some(3), 17),
+        (Timer::tim14_for::<Stm32f030>, None, 19),
+        (Timer::tim15_for::<Stm32f030>, None, 20),
+        (Timer::tim16_for::<Stm32f030>, None, 21),
+        (Timer::tim17_for::<Stm32f030>, None, 22),
     ] {
-        let base = ctor().ranges()[0].base;
+        let mut t = ctor().with_irq(irq);
+        let base = t.ranges()[0].base;
         if <Stm32f030 as crate::device::svd::Device>::by_base(base).is_some() {
-            mem.attach(Box::new(ctor()));
+            if let Some(ch) = dma_ch {
+                t = t.with_dma_update(dma_requests.clone(), 0, ch);
+            }
+            mem.attach(Box::new(t));
         }
     }
     if <Stm32f030 as crate::device::svd::Device>::peripheral("EXTI").is_some() {
@@ -2465,22 +2562,41 @@ pub fn stm32f030() -> BoardMemory {
         .or(crate::device::svd::stm32f030::peripheral("ADC1"))
         .is_some()
     {
-        mem.attach(Box::new(Adc::new_for::<Stm32f030>()));
+        mem.attach(Box::new(
+            Adc::new_for::<Stm32f030>()
+                .with_analog_bus(mem.analog_handle())
+                .with_dma(dma_requests.clone(), 0, 1)
+                .with_irq(12),
+        ));
     }
     if <Stm32f030 as crate::device::svd::Device>::peripheral("SPI1").is_some() {
-        mem.attach(Box::new(Spi::spi1_for::<Stm32f030>()));
+        mem.attach(Box::new(
+            Spi::spi1_for::<Stm32f030>()
+                .with_dma(
+                    Some((dma_requests.clone(), 0, 3)),
+                    Some((dma_requests.clone(), 0, 2)),
+                )
+                .with_irq(25),
+        ));
     }
     if <Stm32f030 as crate::device::svd::Device>::peripheral("SPI2").is_some() {
-        mem.attach(Box::new(Spi::spi2_for::<Stm32f030>()));
+        mem.attach(Box::new(
+            Spi::spi2_for::<Stm32f030>()
+                .with_dma(
+                    Some((dma_requests.clone(), 0, 5)),
+                    Some((dma_requests.clone(), 0, 4)),
+                )
+                .with_irq(26),
+        ));
     }
     if <Stm32f030 as crate::device::svd::Device>::peripheral("I2C1").is_some() {
-        mem.attach(Box::new(I2c::for_device::<Stm32f030>()));
+        mem.attach(Box::new(I2c::for_device::<Stm32f030>().with_irqs(23, 23)));
     }
     if <Stm32f030 as crate::device::svd::Device>::peripheral("I2C2").is_some() {
-        mem.attach(Box::new(I2c::i2c2_for::<Stm32f030>()));
+        mem.attach(Box::new(I2c::i2c2_for::<Stm32f030>().with_irqs(24, 24)));
     }
     if <Stm32f030 as crate::device::svd::Device>::peripheral("RTC").is_some() {
-        mem.attach(Box::new(Rtc::new_for::<Stm32f030>()));
+        mem.attach(Box::new(Rtc::new_for::<Stm32f030>().with_irq(2)));
     }
     if <Stm32f030 as crate::device::svd::Device>::peripheral("DBGMCU").is_some() {
         // RM0360 §26.4.1: DEV_ID 0x444 for STM32F030x6 (32K/4K, this
@@ -2497,15 +2613,11 @@ pub fn stm32f030() -> BoardMemory {
             "DMA1"
         };
         if let Some(def) = crate::device::svd::stm32f030::peripheral(name) {
-            let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
-            let dma = Arc::new(Mutex::new(Vec::new()));
-            mem.set_dma_mailbox(dma.clone());
-            mem.attach(Box::new(DmaF1::dma_for::<Stm32f030>(
-                name,
-                dma,
-                dma_requests,
-            )));
-            // Keep def used to avoid warning
+            mem.attach(Box::new(
+                DmaF1::dma_for::<Stm32f030>(name, dma, dma_requests)
+                    .with_f0_irqs()
+                    .with_channels(5),
+            ));
             let _ = def.base;
         }
     }
@@ -2515,7 +2627,9 @@ pub fn stm32f030() -> BoardMemory {
         mem.attach(Box::new(Iwdg::for_device::<Stm32f030>(watchdog.clone())));
     }
     if <Stm32f030 as crate::device::svd::Device>::peripheral("WWDG").is_some() {
-        mem.attach(Box::new(Wwdg::for_device::<Stm32f030>(watchdog)));
+        mem.attach(Box::new(
+            Wwdg::for_device::<Stm32f030>(watchdog).with_irq(0),
+        ));
     }
     for p in crate::device::svd::stm32f030::PERIPHERALS {
         if p.base >= 0xE000_0000 {
@@ -2585,20 +2699,32 @@ pub fn stm32f031() -> BoardMemory {
             mem.attach(Box::new(GpioF4::at_in::<Stm32f031>(base, name)));
         }
     }
+    let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
+    let dma = Arc::new(Mutex::new(Vec::new()));
+    mem.set_dma_mailbox(dma.clone());
     if <Stm32f031 as crate::device::svd::Device>::peripheral("USART1").is_some() {
-        mem.attach(Box::new(Usart::for_device::<Stm32f031>()));
+        mem.attach(Box::new(Usart::for_device::<Stm32f031>().with_dma_routed(
+            dma_requests.clone(),
+            0,
+            2,
+            3,
+        )));
     }
-    for ctor in [
-        Timer::tim1_for::<Stm32f031>,
-        Timer::tim2_for::<Stm32f031>,
-        Timer::tim3_for::<Stm32f031>,
-        Timer::tim14_for::<Stm32f031>,
-        Timer::tim16_for::<Stm32f031>,
-        Timer::tim17_for::<Stm32f031>,
+    for (ctor, dma_ch) in [
+        (Timer::tim1_for::<Stm32f031> as fn() -> Timer, Some(5u8)),
+        (Timer::tim2_for::<Stm32f031>, Some(2)),
+        (Timer::tim3_for::<Stm32f031>, Some(3)),
+        (Timer::tim14_for::<Stm32f031>, None),
+        (Timer::tim16_for::<Stm32f031>, None),
+        (Timer::tim17_for::<Stm32f031>, None),
     ] {
-        let base = ctor().ranges()[0].base;
+        let mut t = ctor();
+        let base = t.ranges()[0].base;
         if <Stm32f031 as crate::device::svd::Device>::by_base(base).is_some() {
-            mem.attach(Box::new(ctor()));
+            if let Some(ch) = dma_ch {
+                t = t.with_dma_update(dma_requests.clone(), 0, ch);
+            }
+            mem.attach(Box::new(t));
         }
     }
     if <Stm32f031 as crate::device::svd::Device>::peripheral("EXTI").is_some() {
@@ -2611,10 +2737,17 @@ pub fn stm32f031() -> BoardMemory {
         .or(crate::device::svd::stm32f031::peripheral("ADC1"))
         .is_some()
     {
-        mem.attach(Box::new(Adc::new_for::<Stm32f031>()));
+        mem.attach(Box::new(
+            Adc::new_for::<Stm32f031>()
+                .with_analog_bus(mem.analog_handle())
+                .with_dma(dma_requests.clone(), 0, 1),
+        ));
     }
     if <Stm32f031 as crate::device::svd::Device>::peripheral("SPI1").is_some() {
-        mem.attach(Box::new(Spi::spi1_for::<Stm32f031>()));
+        mem.attach(Box::new(Spi::spi1_for::<Stm32f031>().with_dma(
+            Some((dma_requests.clone(), 0, 3)),
+            Some((dma_requests.clone(), 0, 2)),
+        )));
     }
     if <Stm32f031 as crate::device::svd::Device>::peripheral("I2C1").is_some() {
         mem.attach(Box::new(I2c::for_device::<Stm32f031>()));
@@ -2646,14 +2779,9 @@ pub fn stm32f031() -> BoardMemory {
             "DMA"
         };
         if let Some(def) = crate::device::svd::stm32f031::peripheral(name) {
-            let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
-            let dma = Arc::new(Mutex::new(Vec::new()));
-            mem.set_dma_mailbox(dma.clone());
-            mem.attach(Box::new(DmaF1::dma_for::<Stm32f031>(
-                name,
-                dma,
-                dma_requests,
-            )));
+            mem.attach(Box::new(
+                DmaF1::dma_for::<Stm32f031>(name, dma, dma_requests).with_channels(5),
+            ));
             let _ = def.base;
         }
     }
@@ -2730,7 +2858,7 @@ pub fn stm32f042() -> BoardMemory {
     }
     if <Stm32f042 as crate::device::svd::Device>::peripheral("CRS").is_some() {
         mem.attach(Box::new(
-            crate::device::stm32::crs::Crs::new_for::<Stm32f042>(),
+            crate::device::stm32::crs::Crs::new_for::<Stm32f042>().with_irq(4),
         ));
     }
     for (base, name) in [
@@ -2743,23 +2871,40 @@ pub fn stm32f042() -> BoardMemory {
             mem.attach(Box::new(GpioF4::at_in::<Stm32f042>(base, name)));
         }
     }
+    let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
+    let dma = Arc::new(Mutex::new(Vec::new()));
+    mem.set_dma_mailbox(dma.clone());
     if <Stm32f042 as crate::device::svd::Device>::peripheral("USART1").is_some() {
-        mem.attach(Box::new(Usart::for_device::<Stm32f042>()));
+        mem.attach(Box::new(Usart::for_device::<Stm32f042>().with_dma_routed(
+            dma_requests.clone(),
+            0,
+            2,
+            3,
+        )));
     }
     if <Stm32f042 as crate::device::svd::Device>::peripheral("USART2").is_some() {
-        mem.attach(Box::new(Usart::usart2_for::<Stm32f042>()));
+        mem.attach(Box::new(Usart::usart2_for::<Stm32f042>().with_dma_routed(
+            dma_requests.clone(),
+            0,
+            4,
+            5,
+        )));
     }
-    for ctor in [
-        Timer::tim1_for::<Stm32f042>,
-        Timer::tim2_for::<Stm32f042>,
-        Timer::tim3_for::<Stm32f042>,
-        Timer::tim14_for::<Stm32f042>,
-        Timer::tim16_for::<Stm32f042>,
-        Timer::tim17_for::<Stm32f042>,
+    for (ctor, dma_ch) in [
+        (Timer::tim1_for::<Stm32f042> as fn() -> Timer, Some(5u8)),
+        (Timer::tim2_for::<Stm32f042>, Some(2)),
+        (Timer::tim3_for::<Stm32f042>, Some(3)),
+        (Timer::tim14_for::<Stm32f042>, None),
+        (Timer::tim16_for::<Stm32f042>, None),
+        (Timer::tim17_for::<Stm32f042>, None),
     ] {
-        let base = ctor().ranges()[0].base;
+        let mut t = ctor();
+        let base = t.ranges()[0].base;
         if <Stm32f042 as crate::device::svd::Device>::by_base(base).is_some() {
-            mem.attach(Box::new(ctor()));
+            if let Some(ch) = dma_ch {
+                t = t.with_dma_update(dma_requests.clone(), 0, ch);
+            }
+            mem.attach(Box::new(t));
         }
     }
     if <Stm32f042 as crate::device::svd::Device>::peripheral("EXTI").is_some() {
@@ -2769,10 +2914,16 @@ pub fn stm32f042() -> BoardMemory {
         mem.attach(Box::new(Syscfg::for_device::<Stm32f042>()));
     }
     if <Stm32f042 as crate::device::svd::Device>::peripheral("SPI1").is_some() {
-        mem.attach(Box::new(Spi::spi1_for::<Stm32f042>()));
+        mem.attach(Box::new(Spi::spi1_for::<Stm32f042>().with_dma(
+            Some((dma_requests.clone(), 0, 3)),
+            Some((dma_requests.clone(), 0, 2)),
+        )));
     }
     if <Stm32f042 as crate::device::svd::Device>::peripheral("SPI2").is_some() {
-        mem.attach(Box::new(Spi::spi2_for::<Stm32f042>()));
+        mem.attach(Box::new(Spi::spi2_for::<Stm32f042>().with_dma(
+            Some((dma_requests.clone(), 0, 5)),
+            Some((dma_requests.clone(), 0, 4)),
+        )));
     }
     if <Stm32f042 as crate::device::svd::Device>::peripheral("I2C1").is_some() {
         mem.attach(Box::new(I2c::for_device::<Stm32f042>()));
@@ -2781,7 +2932,11 @@ pub fn stm32f042() -> BoardMemory {
         .or(crate::device::svd::stm32f042::peripheral("ADC1"))
         .is_some()
     {
-        mem.attach(Box::new(Adc::new_for::<Stm32f042>()));
+        mem.attach(Box::new(
+            Adc::new_for::<Stm32f042>()
+                .with_analog_bus(mem.analog_handle())
+                .with_dma(dma_requests.clone(), 0, 1),
+        ));
     }
     if <Stm32f042 as crate::device::svd::Device>::peripheral("DMA").is_some()
         || <Stm32f042 as crate::device::svd::Device>::peripheral("DMA1").is_some()
@@ -2791,14 +2946,9 @@ pub fn stm32f042() -> BoardMemory {
         } else {
             "DMA1"
         };
-        let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
-        let dma = Arc::new(Mutex::new(Vec::new()));
-        mem.set_dma_mailbox(dma.clone());
-        mem.attach(Box::new(DmaF1::dma_for::<Stm32f042>(
-            name,
-            dma,
-            dma_requests,
-        )));
+        mem.attach(Box::new(
+            DmaF1::dma_for::<Stm32f042>(name, dma, dma_requests).with_channels(5),
+        ));
     }
     if <Stm32f042 as crate::device::svd::Device>::peripheral("RTC").is_some() {
         mem.attach(Box::new(Rtc::new_for::<Stm32f042>()));
@@ -2816,7 +2966,7 @@ pub fn stm32f042() -> BoardMemory {
     if <Stm32f042 as crate::device::svd::Device>::peripheral("CAN").is_some()
         || <Stm32f042 as crate::device::svd::Device>::peripheral("CAN1").is_some()
     {
-        mem.attach(Box::new(Can::new_for::<Stm32f042>()));
+        mem.attach(Box::new(Can::new_for::<Stm32f042>().with_irq(30)));
     }
     if <Stm32f042 as crate::device::svd::Device>::peripheral("DBGMCU").is_some() {
         // DEV_ID 0x445 for F042 (stm32flash/AN2606 list, OpenOCD table);
@@ -2824,7 +2974,12 @@ pub fn stm32f042() -> BoardMemory {
         mem.attach(Box::new(Dbgmcu::new_for::<Stm32f042>(0x1000_0445)));
     }
     if <Stm32f042 as crate::device::svd::Device>::peripheral("USB").is_some() {
-        mem.attach(Box::new(UsbFs::new_for::<Stm32f042>()));
+        mem.attach(Box::new(UsbFs::new_for::<Stm32f042>().with_irq(31)));
+        // RM0091 §30.6: 1 KiB contiguous USB packet buffer memory at 0x4000_6000.
+        mem.attach(Box::new(crate::device::stm32::fdcan::FdcanRam::at(
+            0x4000_6000,
+            0x400,
+        )));
     }
     let wdg = Arc::new(Mutex::new(false));
     mem.set_watchdog_reset(wdg.clone());
@@ -3068,38 +3223,59 @@ pub fn stm32f091() -> BoardMemory {
             mem.attach(Box::new(GpioF4::at_in::<Stm32f091>(base, name)));
         }
     }
+    let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
+    let dma = Arc::new(Mutex::new(Vec::new()));
+    mem.set_dma_mailbox(dma.clone());
     if <Stm32f091 as crate::device::svd::Device>::peripheral("USART1").is_some() {
-        mem.attach(Box::new(Usart::for_device::<Stm32f091>()));
+        mem.attach(Box::new(Usart::for_device::<Stm32f091>().with_dma_routed(
+            dma_requests.clone(),
+            0,
+            2,
+            3,
+        )));
     }
     if <Stm32f091 as crate::device::svd::Device>::peripheral("USART2").is_some() {
-        mem.attach(Box::new(Usart::usart2_for::<Stm32f091>()));
+        mem.attach(Box::new(Usart::usart2_for::<Stm32f091>().with_dma_routed(
+            dma_requests.clone(),
+            0,
+            4,
+            5,
+        )));
     }
-    for ctor in [
-        Usart::usart3_for::<Stm32f091> as fn() -> Usart,
-        Usart::usart4_for::<Stm32f091>,
-        Usart::usart6_for::<Stm32f091>,
-        Usart::usart7_for::<Stm32f091>,
-        Usart::usart8_for::<Stm32f091>,
+    for (ctor, irq_override) in [
+        (Usart::usart3_for::<Stm32f091> as fn() -> Usart, None),
+        (Usart::usart4_for::<Stm32f091>, None),
+        (Usart::usart6_for::<Stm32f091>, Some(29u8)),
+        (Usart::usart7_for::<Stm32f091>, Some(29)),
+        (Usart::usart8_for::<Stm32f091>, Some(29)),
     ] {
-        let base = ctor().ranges()[0].base;
+        let mut u = ctor();
+        let base = u.ranges()[0].base;
         if <Stm32f091 as crate::device::svd::Device>::by_base(base).is_some() {
-            mem.attach(Box::new(ctor()));
+            if let Some(irq) = irq_override {
+                u = u.with_irq(irq);
+            }
+            mem.attach(Box::new(u));
         }
     }
-    for ctor in [
-        Timer::tim1_for::<Stm32f091>,
-        Timer::tim2_for::<Stm32f091>,
-        Timer::tim3_for::<Stm32f091>,
-        Timer::tim6_for::<Stm32f091>,
-        Timer::tim7_for::<Stm32f091>,
-        Timer::tim14_for::<Stm32f091>,
-        Timer::tim15_for::<Stm32f091>,
-        Timer::tim16_for::<Stm32f091>,
-        Timer::tim17_for::<Stm32f091>,
+    for (ctor, dma_ch) in [
+        (Timer::tim1_for::<Stm32f091> as fn() -> Timer, Some(5u8)),
+        (Timer::tim2_for::<Stm32f091>, Some(2)),
+        (Timer::tim3_for::<Stm32f091>, Some(3)),
+        (Timer::tim6_for::<Stm32f091>, Some(3)),
+        (Timer::tim7_for::<Stm32f091>, Some(4)),
+        (Timer::tim14_for::<Stm32f091>, None),
+        (Timer::tim15_for::<Stm32f091>, None),
+        (Timer::tim16_for::<Stm32f091>, None),
+        (Timer::tim17_for::<Stm32f091>, None),
     ] {
-        let base = ctor().ranges()[0].base;
+        let mut t = ctor();
+        let base = t.ranges()[0].base;
         if <Stm32f091 as crate::device::svd::Device>::by_base(base).is_some() {
-            mem.attach(Box::new(ctor()));
+            if let Some(ch) = dma_ch {
+                t = t.with_dma_update(dma_requests.clone(), 0, ch);
+            }
+            mem.attach(Box::new(t));
         }
     }
     if <Stm32f091 as crate::device::svd::Device>::peripheral("EXTI").is_some() {
@@ -3114,10 +3290,16 @@ pub fn stm32f091() -> BoardMemory {
         ));
     }
     if <Stm32f091 as crate::device::svd::Device>::peripheral("SPI1").is_some() {
-        mem.attach(Box::new(Spi::spi1_for::<Stm32f091>()));
+        mem.attach(Box::new(Spi::spi1_for::<Stm32f091>().with_dma(
+            Some((dma_requests.clone(), 0, 3)),
+            Some((dma_requests.clone(), 0, 2)),
+        )));
     }
     if <Stm32f091 as crate::device::svd::Device>::peripheral("SPI2").is_some() {
-        mem.attach(Box::new(Spi::spi2_for::<Stm32f091>()));
+        mem.attach(Box::new(Spi::spi2_for::<Stm32f091>().with_dma(
+            Some((dma_requests.clone(), 0, 5)),
+            Some((dma_requests.clone(), 0, 4)),
+        )));
     }
     if <Stm32f091 as crate::device::svd::Device>::peripheral("I2C1").is_some() {
         mem.attach(Box::new(I2c::for_device::<Stm32f091>()));
@@ -3129,7 +3311,11 @@ pub fn stm32f091() -> BoardMemory {
         .or(crate::device::svd::stm32f091::peripheral("ADC1"))
         .is_some()
     {
-        mem.attach(Box::new(Adc::new_for::<Stm32f091>()));
+        mem.attach(Box::new(
+            Adc::new_for::<Stm32f091>()
+                .with_analog_bus(mem.analog_handle())
+                .with_dma(dma_requests.clone(), 0, 1),
+        ));
     }
     if <Stm32f091 as crate::device::svd::Device>::peripheral("RTC").is_some() {
         mem.attach(Box::new(Rtc::new_for::<Stm32f091>()));
@@ -3165,17 +3351,12 @@ pub fn stm32f091() -> BoardMemory {
     // DMA1/DMA2
     for name in ["DMA", "DMA1", "DMA2"] {
         if let Some(def) = crate::device::svd::stm32f091::peripheral(name) {
-            let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
-            let dma = Arc::new(Mutex::new(Vec::new()));
-            // Only set once
-            mem.set_dma_mailbox(dma.clone());
             mem.attach(Box::new(DmaF1::dma_for::<Stm32f091>(
                 name,
-                dma,
-                dma_requests,
+                dma.clone(),
+                dma_requests.clone(),
             )));
             let _ = def.base;
-            break;
         }
     }
     let wdg = Arc::new(Mutex::new(false));

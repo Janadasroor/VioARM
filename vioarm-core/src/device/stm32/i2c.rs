@@ -875,6 +875,10 @@ impl crate::device::InterruptSource for I2c {
             };
         }
         let irqs = self.inner.def().irqs;
+        if irqs.len() == 1 && line <= 1 {
+            // RM0091 Table 32 (STM32F0/G0): single combined EV+ER IRQ per I2C instance.
+            return Some(16 + irqs[0].number);
+        }
         if irqs.len() >= 2 {
             let tag = match line {
                 0 => "_EV",

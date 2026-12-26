@@ -655,6 +655,8 @@ impl Behavior for DmaBehavior {
 #[derive(Debug)]
 pub struct DmaF1 {
     inner: RegisterFile<DmaBehavior>,
+    /// STM32F0 shared Cortex-M0 DMA IRQs (`DMA1`: ch1=9, ch2-3=10, ch4-7=11; `DMA2`: ch1-2=10, ch3-5=11).
+    f0_shared_irqs: bool,
 }
 
 impl DmaF1 {
@@ -694,9 +696,26 @@ impl DmaF1 {
         }
         let mut beh = DmaBehavior::new(mailbox, requests, controller, channels);
         beh.has_cselr = def.registers.iter().any(|r| r.name == "CSELR");
+        let f0_shared_irqs = def.irqs.len() == 3;
         Self {
             inner: RegisterFile::new(def, beh),
+            f0_shared_irqs,
         }
+    }
+
+    /// Force STM32F0 shared Cortex-M0 DMA IRQs (`CH1=9`, `CH2_3=10`, `CH4_7=11`)
+    /// when the SVD IRQ list is scrambled (e.g. `stm32f030`).
+    #[must_use]
+    pub fn with_f0_irqs(mut self) -> Self {
+        self.f0_shared_irqs = true;
+        self
+    }
+
+    /// Cap the active channel count (e.g., 5 channels on STM32F030/F031/F042).
+    #[must_use]
+    pub fn with_channels(mut self, channels: u8) -> Self {
+        self.inner.behavior_mut().channels = channels.clamp(1, 7);
+        self
     }
 
     /// Attach a shared `DMAMUX1` routing table so channels consume requests
@@ -756,11 +775,34 @@ impl Peripheral for DmaF1 {
 
 impl InterruptSource for DmaF1 {
     fn exception_number(&self) -> Option<u8> {
-        self.inner.exception_number()
+        if self.f0_shared_irqs {
+            self.exception_for_line(0)
+        } else {
+            self.inner.exception_number()
+        }
     }
 
     fn exception_for_line(&self, line: u32) -> Option<u8> {
         let def = self.inner.def();
+        if self.f0_shared_irqs {
+            // RM0091 Table 32: DMA1 CH1=9, CH2-3=10, CH4-7=11; DMA2 (F091) CH1-2=10, CH3-5=11.
+            let ctrl = self.inner.behavior().controller;
+            let irq = if ctrl == 1 {
+                match line {
+                    0 | 1 => 10,
+                    2..=4 => 11,
+                    _ => return None,
+                }
+            } else {
+                match line {
+                    0 => 9,
+                    1 | 2 => 10,
+                    3..=6 => 11,
+                    _ => return None,
+                }
+            };
+            return Some(16 + irq);
+        }
         // RM0008 Table 63: DMA2_Channel4_5 shares IRQ 59 (4th IRQ entry, line 4 -> index 3).
         if def.name == "DMA2" && def.irqs.len() == 4 && line == 4 {
             return Some(16 + def.irqs[3].number);
