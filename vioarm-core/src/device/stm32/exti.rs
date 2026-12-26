@@ -46,6 +46,11 @@ const G0_FTSR1: u32 = 0x04;
 const G0_SWIER1: u32 = 0x08;
 const G0_RPR1: u32 = 0x0C;
 const G0_FPR1: u32 = 0x10;
+const G0_RTSR2: u32 = 0x20;
+const G0_FTSR2: u32 = 0x24;
+const G0_SWIER2: u32 = 0x28;
+const G0_RPR2: u32 = 0x2C;
+const G0_FPR2: u32 = 0x30;
 const G0_IMR1: u32 = 0x80;
 
 /// The edge-detection logic the SVD cannot express.
@@ -156,7 +161,30 @@ impl Behavior for ExtiBehavior {
                     }
                     return 0;
                 }
-                G0_RPR1 | G0_FPR1 => return view.get(offset) & !bits,
+                G0_SWIER2 => {
+                    let rtsr = view.try_get(G0_RTSR2).unwrap_or(0);
+                    let ftsr = view.try_get(G0_FTSR2).unwrap_or(0);
+                    let r = bits & rtsr;
+                    let f = bits & ftsr;
+                    if r != 0 {
+                        if let Some(rpr2) = view.try_get(G0_RPR2) {
+                            view.try_set(G0_RPR2, rpr2 | r);
+                        }
+                    }
+                    if f != 0 {
+                        if let Some(fpr2) = view.try_get(G0_FPR2) {
+                            view.try_set(G0_FPR2, fpr2 | f);
+                        }
+                    }
+                    let neither = bits & !(rtsr | ftsr);
+                    if neither != 0 {
+                        if let Some(rpr2) = view.try_get(G0_RPR2) {
+                            view.try_set(G0_RPR2, rpr2 | neither);
+                        }
+                    }
+                    return 0;
+                }
+                G0_RPR1 | G0_FPR1 | G0_RPR2 | G0_FPR2 => return view.get(offset) & !bits,
                 _ => return view.merged(offset, val, shift),
             }
         }

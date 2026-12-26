@@ -2061,6 +2061,10 @@ fn m33_full_board<D: crate::device::svd::Device>(
             d.registers.iter().any(|r| r.name == "RCC_PLL1CFGR")
                 && d.registers.iter().any(|r| r.name == "RCC_CFGR1")
         });
+    let is_l5_rcc = !is_h5_rcc
+        && !is_u5_rcc
+        && D::peripheral("RCC")
+            .is_some_and(|d| d.registers.iter().any(|r| r.name == "PLLSAI1CFGR"));
     let is_h5_flash = D::peripheral("FLASH").is_some_and(|d| {
         d.registers
             .iter()
@@ -2070,7 +2074,7 @@ fn m33_full_board<D: crate::device::svd::Device>(
         && D::peripheral("FLASH").is_some_and(|d| {
             d.registers
                 .iter()
-                .any(|r| r.name == "FLASH_NSCR" && r.offset == 0x28)
+                .any(|r| matches!(r.name, "FLASH_NSCR" | "NSCR") && r.offset == 0x28)
         });
     let h5_has_tz = is_h5_rcc
         && (D::peripheral("SEC_RCC").is_some()
@@ -2112,13 +2116,20 @@ fn m33_full_board<D: crate::device::svd::Device>(
             ],
             &[flash_len, flash_len, flash_len, ram_len, 0x4000, 0x800],
         )
+    } else if is_l5_rcc {
+        // RM0438 §2.2.2: 512 KB Flash + Secure alias (0x0C00_0000),
+        // 256 KB contiguous SRAM1+SRAM2 + Secure alias (0x3000_0000).
+        FlatMemory::with_layout(
+            &[FLASH, STM32_MAIN_FLASH, 0x0C00_0000, RAM, 0x3000_0000],
+            &[flash_len, flash_len, flash_len, ram_len, ram_len],
+        )
     } else {
         FlatMemory::with_layout(
             &[FLASH, STM32_MAIN_FLASH, RAM],
             &[flash_len, flash_len, ram_len],
         )
     };
-    let page_size = if is_u5_flash || is_h5_flash {
+    let page_size = if (is_u5_flash && !is_l5_rcc) || is_h5_flash {
         8192
     } else {
         2048
@@ -2135,18 +2146,21 @@ fn m33_full_board<D: crate::device::svd::Device>(
     let live = |name: &str| !skip.contains(&name) && D::peripheral(name).is_some();
     if is_h5_flash && live("FLASH") {
         mem.attach(Box::new(FlashL4::for_h5::<D>(gate)));
+    } else if is_l5_rcc && is_u5_flash && live("FLASH") {
+        mem.attach(Box::new(FlashL4::for_l5::<D>(gate)));
     } else if is_u5_flash && live("FLASH") {
         mem.attach(Box::new(FlashL4::for_u5::<D>(gate)));
     }
-    if (is_u5_rcc || is_h5_rcc) && live("RCC") {
+    if (is_u5_rcc || is_h5_rcc || is_l5_rcc) && live("RCC") {
         mem.attach(Box::new(Rcc::for_device::<D>().with_clock(clock.clone())));
     }
     if live("PWR")
-        && D::peripheral("PWR").is_some_and(|d| {
-            d.registers
-                .iter()
-                .any(|r| matches!(r.name, "PWR_VOSR" | "VOSR" | "PWR_VOSCR" | "VOSCR"))
-        })
+        && (is_l5_rcc
+            || D::peripheral("PWR").is_some_and(|d| {
+                d.registers
+                    .iter()
+                    .any(|r| matches!(r.name, "PWR_VOSR" | "VOSR" | "PWR_VOSCR" | "VOSCR"))
+            }))
     {
         mem.attach(Box::new(Pwr::new_for::<D>().with_vdd(mem.vdd_handle())));
     }
@@ -2169,11 +2183,18 @@ fn m33_full_board<D: crate::device::svd::Device>(
                 _ => 0,
             };
             idcode |= dev_id;
+        } else if is_l5_rcc && (idcode & 0xFFF) == 0 {
+            // RM0438 §52.12.1: STM32L552/L562 DEV_ID = 0x472.
+            idcode = 0x2000_6472;
         }
         mem.attach(Box::new(Dbgmcu::new_for::<D>(idcode)));
     }
     if live("TAMP") {
-        mem.attach(Box::new(Tamp::new_for::<D>()));
+        let mut tamp = Tamp::new_for::<D>();
+        if is_l5_rcc {
+            tamp = tamp.with_irq(4);
+        }
+        mem.attach(Box::new(tamp));
     }
     if live("SYSCFG") || live("SBS") {
         mem.attach(Box::new(Syscfg::for_device::<D>()));
@@ -2181,6 +2202,10 @@ fn m33_full_board<D: crate::device::svd::Device>(
     if live("ICACHE") {
         mem.attach(Box::new(crate::device::stm32::cache::Cache::new_for::<D>(
             "ICACHE", "icache",
+        )));
+    } else if live("ICache") {
+        mem.attach(Box::new(crate::device::stm32::cache::Cache::new_for::<D>(
+            "ICache", "icache",
         )));
     }
     if live("DCACHE") {

@@ -1109,7 +1109,7 @@ impl Behavior for RccBehavior {
             || (offset == BDCR_F4_OFFSET && self.family == RccFamily::F4)
             || (offset == BDCR_G0_OFFSET && self.family == RccFamily::G0)
             || (offset == BDCR_G4_OFFSET && matches!(self.family, RccFamily::G4 | RccFamily::L4))
-            || (offset == CRRCR_G4_OFFSET && self.family == RccFamily::G4)
+            || (offset == CRRCR_G4_OFFSET && matches!(self.family, RccFamily::G4 | RccFamily::L4))
             || (offset == 0x70 && self.family == RccFamily::H7)
         {
             // LSE ready follows LSEON on F4 BDCR so HAL_RCC_OscConfig exits.
@@ -1224,8 +1224,9 @@ impl Behavior for RccBehavior {
                 self.push_sysclk();
             }
             (RccFamily::L4, PLLSYSCFGR_OFFSET) => {
-                // RM0351 §6.4.4: PLLM[6:4] (M-1), PLLN[14:8], PLLR[26:25] (/2,/4,/6,/8).
-                let pllm = ((word >> 4) & 0x7) + 1;
+                // RM0351 §6.4.4 / RM0438 §9.8.4: PLLM[7:4] (4-bit on L5, bit 7 reserved 0 on L4),
+                // PLLN[14:8], PLLR[26:25] (/2,/4,/6,/8).
+                let pllm = ((word >> 4) & 0xF) + 1;
                 let plln = (word >> 8) & 0x7F;
                 let pllr = (((word >> 25) & 0x3) + 1) * 2;
                 self.pllsrc_l4 = word & 0x3;

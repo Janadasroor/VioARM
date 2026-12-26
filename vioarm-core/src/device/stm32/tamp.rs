@@ -114,6 +114,7 @@ impl Behavior for TampBehavior {
 #[derive(Debug)]
 pub struct Tamp {
     inner: RegisterFile<TampBehavior>,
+    irq_override: Option<u8>,
 }
 
 impl Tamp {
@@ -127,7 +128,16 @@ impl Tamp {
         let def = D::peripheral("TAMP").expect("generated tables contain TAMP");
         Self {
             inner: RegisterFile::new(def, TampBehavior::default()),
+            irq_override: None,
         }
+    }
+
+    /// Override the NVIC IRQ number when the SVD attaches the `TAMP` interrupt
+    /// to another peripheral (e.g. STM32L5 `stm32l562.rs` attaches IRQ 4 to `EXTI`).
+    #[must_use]
+    pub const fn with_irq(mut self, irq: u8) -> Self {
+        self.irq_override = Some(irq);
+        self
     }
 }
 
@@ -178,7 +188,9 @@ impl Peripheral for Tamp {
 
 impl InterruptSource for Tamp {
     fn exception_number(&self) -> Option<u8> {
-        self.inner.exception_number()
+        self.irq_override
+            .map(|irq| irq + 16)
+            .or_else(|| self.inner.exception_number())
     }
 
     fn pending(&self) -> u32 {
