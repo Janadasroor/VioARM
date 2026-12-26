@@ -31,6 +31,9 @@ struct PwrBehavior {
     has_flash_rdy: bool,
     /// STM32U5 PWR (`PWR_VOSR@0x0C`, `PWR_SVMCR@0x10`, `PWR_SR@0x38`, `PWR_SVMSR@0x3C`).
     is_u5: bool,
+    /// F7 layout (`CR1@0x00`/`CSR1@0x04`/`CR2@0x08`/`CSR2@0x0C`): CR1 bit 2 is reserved,
+    /// and `CR2[5:0]` (`CWUPF1..6`) W1C-clears `CSR2[5:0]` (`WUPF1..6`).
+    is_f7: bool,
 }
 
 impl PwrBehavior {
@@ -108,11 +111,22 @@ impl Behavior for PwrBehavior {
             }
             return view.merged(offset, val, shift);
         }
+        if self.is_f7 && offset == 0x08 {
+            // RM0385/RM0410 §4.4.3–4.4.4: CR2.CWUPF1..6 (bits 5:0) W1C-clear CSR2.WUPF1..6.
+            let word = view.merged(offset, val, shift);
+            let clr = word & 0x3F;
+            if clr != 0 {
+                if let Some(csr2) = view.try_get(0x0C) {
+                    view.try_set(0x0C, csr2 & !clr);
+                }
+            }
+            return word & !0x3F;
+        }
         // CWUF (CR bit 2) write-1 clears WUF (CSR bit 0) — handle generically
         // by inspecting the tables: CR at offset 0x00, CSR at 0x04 on F1.
         if offset == 0x00 {
             let word = view.merged(offset, val, shift);
-            if word & (1 << 2) != 0 {
+            if !self.is_f7 && word & (1 << 2) != 0 {
                 if let Some(csr) = view.try_get(0x04) {
                     view.try_set(0x04, csr & !(1 << 0));
                 }
@@ -122,8 +136,13 @@ impl Behavior for PwrBehavior {
                     view.try_set(0x04, csr & !(1 << 1));
                 }
             }
-            // CWUF@2 and CSBF@3 are write-only clear bits and always read 0.
-            return word & !((1 << 2) | (1 << 3));
+            // CWUF@2 (non-F7) and CSBF@3 are write-only clear bits and always read 0.
+            let clear_mask = if self.is_f7 {
+                1 << 3
+            } else {
+                (1 << 2) | (1 << 3)
+            };
+            return word & !clear_mask;
         }
         view.merged(offset, val, shift)
     }
@@ -290,6 +309,17 @@ impl Pwr {
             .iter()
             .find(|r| r.name == "SR2" || r.name == "PWR_SR2");
         behavior.is_sr2 = !behavior.is_u5 && !behavior.is_h7 && sr2.is_some();
+        behavior.is_f7 = !behavior.is_u5
+            && !behavior.is_h7
+            && !behavior.is_sr2
+            && def
+                .registers
+                .iter()
+                .any(|r| r.name == "CR1" && r.offset == 0x00)
+            && def
+                .registers
+                .iter()
+                .any(|r| r.name == "CSR2" && r.offset == 0x0C);
         behavior.has_flash_rdy = sr2.is_some_and(|r| {
             r.fields.iter().any(|f| f.name == "FLASH_RDY")
                 || def

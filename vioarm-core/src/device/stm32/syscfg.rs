@@ -23,6 +23,10 @@ pub struct Syscfg {
     /// the first claimant — so the latch must not advertise address space
     /// beyond its registers.
     window: [Region; 1],
+    /// True when the SVD declares `CMPCR@0x20` as `ReadOnly` (STM32F7); we latch
+    /// `CMP_PD@0` and mirror it to `READY@8` (RM0385/RM0410 §8.2.7).
+    has_ro_cmpcr: bool,
+    cmp_pd: bool,
 }
 
 impl Syscfg {
@@ -59,9 +63,16 @@ impl Syscfg {
         } else {
             [Region::new(def.base, def.window)]
         };
+        let has_ro_cmpcr = def.registers.iter().any(|r| {
+            r.name == "CMPCR"
+                && r.offset == 0x20
+                && matches!(r.access, crate::device::svd::Access::ReadOnly)
+        });
         Self {
             inner: RegisterFile::new(def, NoBehavior),
             window,
+            has_ro_cmpcr,
+            cmp_pd: false,
         }
     }
 }
@@ -78,23 +89,38 @@ impl Peripheral for Syscfg {
     }
 
     fn read(&mut self, addr: u32) -> Result<u8, BusError> {
-        if self.window[0].contains(addr) {
-            self.inner.read(addr)
-        } else {
-            Err(BusError::Reserved)
+        if !self.window[0].contains(addr) {
+            return Err(BusError::Reserved);
         }
+        if self.has_ro_cmpcr {
+            let off = addr.wrapping_sub(self.inner.ranges()[0].base);
+            if (0x20..0x24).contains(&off) {
+                let word: u32 = if self.cmp_pd { (1 << 0) | (1 << 8) } else { 0 };
+                return Ok(((word >> ((off - 0x20) * 8)) & 0xFF) as u8);
+            }
+        }
+        self.inner.read(addr)
     }
 
     fn write(&mut self, addr: u32, val: u8) -> Result<(), BusError> {
-        if self.window[0].contains(addr) {
-            self.inner.write(addr, val)
-        } else {
-            Err(BusError::Reserved)
+        if !self.window[0].contains(addr) {
+            return Err(BusError::Reserved);
         }
+        if self.has_ro_cmpcr {
+            let off = addr.wrapping_sub(self.inner.ranges()[0].base);
+            if (0x20..0x24).contains(&off) {
+                if off == 0x20 {
+                    self.cmp_pd = (val & 1) != 0;
+                }
+                return Ok(());
+            }
+        }
+        self.inner.write(addr, val)
     }
 
     fn reset(&mut self) {
         self.inner.reset();
+        self.cmp_pd = false;
     }
 
     fn name(&self) -> &'static str {

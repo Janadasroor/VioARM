@@ -743,6 +743,7 @@ impl HashBehavior {
 #[derive(Debug)]
 pub struct Hash {
     inner: RegisterFile<HashBehavior>,
+    irq_override: Option<u8>,
 }
 
 impl Hash {
@@ -805,6 +806,7 @@ impl Hash {
                     ..HashBehavior::default()
                 },
             ),
+            irq_override: None,
         })
     }
 
@@ -815,6 +817,13 @@ impl Hash {
     #[must_use]
     pub fn new_for<D: Device>() -> Self {
         Self::new_for_opt::<D>().expect("supported HASH tables")
+    }
+
+    /// Override the NVIC IRQ number (e.g. STM32F7 `HASH_RNG` = IRQ 80).
+    #[must_use]
+    pub const fn with_irq(mut self, irq: u8) -> Self {
+        self.irq_override = Some(irq);
+        self
     }
 }
 
@@ -838,7 +847,9 @@ impl Peripheral for Hash {
 
 impl InterruptSource for Hash {
     fn exception_number(&self) -> Option<u8> {
-        self.inner.exception_number()
+        self.irq_override
+            .map(|n| 16 + n)
+            .or_else(|| self.inner.exception_number())
     }
     fn pending(&self) -> u32 {
         self.inner.pending()

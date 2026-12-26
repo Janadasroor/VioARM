@@ -281,6 +281,8 @@ impl Behavior for CrcBehavior {
 #[derive(Debug)]
 pub struct Crc {
     inner: RegisterFile<CrcBehavior>,
+    /// True when the SVD puts `INIT@0x0C`/`POL@0x10` instead of RM0410 `0x10`/`0x14` (STM32F767).
+    f767_offset_shift: bool,
 }
 
 impl Crc {
@@ -302,19 +304,25 @@ impl Crc {
                 .find_map(|n| def.registers.iter().find(|r| r.name == *n))
                 .map(|r| r.offset)
         };
+        let pol_off = maybe(&["POL", "CRC_POL"]);
+        let init_off = maybe(&["INIT", "CRC_INIT"]);
+        let f767_offset_shift = init_off == Some(0x0C) && pol_off == Some(0x10);
         let behavior = CrcBehavior {
             crc: 0xFFFF_FFFF,
             init: 0xFFFF_FFFF,
             dr_off: off(&["DR", "CRC_DR"], 0x00),
             cr_off: off(&["CR", "CRC_CR"], 0x08),
-            pol_off: maybe(&["POL", "CRC_POL"]),
-            init_off: maybe(&["INIT", "CRC_INIT"]),
+            pol_off,
+            init_off,
             group_mask: 0,
         };
         let mut rf = RegisterFile::new(def, behavior);
         // Reset value `0xFFFF_FFFF` in `DR`.
         rf.reset();
-        Self { inner: rf }
+        Self {
+            inner: rf,
+            f767_offset_shift,
+        }
     }
 }
 
@@ -323,9 +331,29 @@ impl Peripheral for Crc {
         self.inner.ranges()
     }
     fn read(&mut self, addr: u32) -> Result<u8, BusError> {
+        if self.f767_offset_shift {
+            let base = self.inner.ranges()[0].base;
+            let off = addr.wrapping_sub(base);
+            if (0x0C..0x10).contains(&off) {
+                return Err(BusError::Reserved);
+            }
+            if (0x10..0x18).contains(&off) {
+                return self.inner.read(addr - 4);
+            }
+        }
         self.inner.read(addr)
     }
     fn write(&mut self, addr: u32, val: u8) -> Result<(), BusError> {
+        if self.f767_offset_shift {
+            let base = self.inner.ranges()[0].base;
+            let off = addr.wrapping_sub(base);
+            if (0x0C..0x10).contains(&off) {
+                return Err(BusError::Reserved);
+            }
+            if (0x10..0x18).contains(&off) {
+                return self.inner.write(addr - 4, val);
+            }
+        }
         self.inner.write(addr, val)
     }
     fn reset(&mut self) {

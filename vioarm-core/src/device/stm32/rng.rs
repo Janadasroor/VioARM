@@ -216,6 +216,7 @@ impl RngBehavior {
 #[derive(Debug)]
 pub struct Rng {
     inner: RegisterFile<RngBehavior>,
+    irq_override: Option<u8>,
 }
 impl Rng {
     /// A new `Rng` on another chip's device tables.
@@ -224,7 +225,15 @@ impl Rng {
         let def = D::peripheral("RNG").expect("RNG");
         Self {
             inner: RegisterFile::new(def, Self::behavior_for(def)),
+            irq_override: None,
         }
+    }
+
+    /// Override the NVIC IRQ number (e.g. STM32F722 `RNG` = IRQ 80).
+    #[must_use]
+    pub const fn with_irq(mut self, irq: u8) -> Self {
+        self.irq_override = Some(irq);
+        self
     }
 
     /// Resolve offsets and bits from the SVD table (plain `CR`/`SR`/`DR`
@@ -293,6 +302,7 @@ impl Rng {
         };
         Self {
             inner: RegisterFile::new(&DEF, Self::behavior_for(&DEF)),
+            irq_override: None,
         }
     }
 }
@@ -321,7 +331,9 @@ impl Peripheral for Rng {
 }
 impl InterruptSource for Rng {
     fn exception_number(&self) -> Option<u8> {
-        self.inner.exception_number()
+        self.irq_override
+            .map(|n| 16 + n)
+            .or_else(|| self.inner.exception_number())
     }
     fn pending(&self) -> u32 {
         self.inner.pending()

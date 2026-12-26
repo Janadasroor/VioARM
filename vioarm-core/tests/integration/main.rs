@@ -57,6 +57,7 @@ mod f4_validation;
 mod f5_all_chips;
 mod f7_audit_p0a;
 mod f7_audit_p0b;
+mod f7_audit_p1_p2;
 mod fabric_spi_pair;
 mod fabric_uart_can;
 mod fast_mode;

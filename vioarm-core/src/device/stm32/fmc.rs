@@ -668,7 +668,9 @@ impl Ltdc {
     /// A new `Ltdc` on another chip's device tables.
     #[must_use]
     pub fn new_for<D: Device>() -> Self {
-        let def = D::peripheral("LTDC").expect("generated tables contain LTDC");
+        let def = D::peripheral("LTDC")
+            .or_else(|| D::peripheral("LTCD"))
+            .expect("generated tables contain LTDC/LTCD");
         Self {
             inner: RegisterFile::new(def, LtdcBehavior::default()),
         }

@@ -1182,8 +1182,15 @@ fn f7_full_board<D: crate::device::svd::Device>(
         mem.attach(Box::new(Crc::new_for::<D>()));
     }
     if live("DAC") {
+        // RM0385 Table 27 / RM0410 Table 28: DAC1 -> DMA1 S5 Ch7, DAC2 -> DMA1 S6 Ch7.
         mem.attach(Box::new(
-            Dac::new_for::<D>().with_analog_bus(mem.analog_handle()),
+            Dac::new_for::<D>()
+                .with_analog_bus(mem.analog_handle())
+                .with_dma_routes(
+                    dma_requests.clone(),
+                    &[(0, DmaRequests::f4_slot(5, 7))],
+                    &[(0, DmaRequests::f4_slot(6, 7))],
+                ),
         ));
     }
     if live("RTC") {
@@ -1411,20 +1418,31 @@ fn f7_full_board<D: crate::device::svd::Device>(
     if live("SYSCFG") {
         mem.attach(Box::new(Syscfg::for_device::<D>()));
     }
-    if D::peripheral("ADC_Common").is_some() {
+    if live("ADC_Common") || live("C_ADC") || live("ADC1") {
         let adc_common = std::sync::Arc::new(std::sync::Mutex::new(AdcCommonState::default()));
-        mem.attach(Box::new(AdcCommon::adc_common_for::<D>(adc_common.clone())));
-        for (ctor, peripheral) in [
-            (Adc::adc1_for::<D> as fn() -> Adc, "ADC1"),
-            (Adc::adc2_for::<D>, "ADC2"),
-            (Adc::adc3_for::<D>, "ADC3"),
+        if live("ADC_Common") {
+            mem.attach(Box::new(AdcCommon::adc_common_for::<D>(adc_common.clone())));
+        } else if live("C_ADC") {
+            mem.attach(Box::new(AdcCommon::c_adc_for::<D>(adc_common.clone())));
+        }
+        // RM0385 Table 28 / RM0410 Table 29: ADC1->DMA2 S0 Ch0, ADC2->DMA2 S2 Ch1, ADC3->DMA2 S1 Ch2.
+        for (ctor, slot, peripheral) in [
+            (
+                Adc::adc1_for::<D> as fn() -> Adc,
+                DmaRequests::f4_slot(0, 0),
+                "ADC1",
+            ),
+            (Adc::adc2_for::<D>, DmaRequests::f4_slot(2, 1), "ADC2"),
+            (Adc::adc3_for::<D>, DmaRequests::f4_slot(1, 2), "ADC3"),
         ] {
             if live(peripheral) {
-                mem.attach(Box::new(ctor().with_common(adc_common.clone()).with_dma(
-                    dma_requests.clone(),
-                    0,
-                    7,
-                )));
+                mem.attach(Box::new(
+                    ctor()
+                        .with_common(adc_common.clone())
+                        .with_analog_bus(mem.analog_handle())
+                        .with_dma(dma_requests.clone(), 1, slot)
+                        .with_irq(18),
+                ));
             }
         }
     }
@@ -1527,6 +1545,38 @@ fn f7_full_board<D: crate::device::svd::Device>(
     }
     if live("WWDG") {
         mem.attach(Box::new(Wwdg::for_device::<D>(watchdog)));
+    }
+    if live("LTDC") || live("LTCD") {
+        mem.attach(Box::new(crate::device::stm32::fmc::Ltdc::new_for::<D>()));
+    }
+    if live("DMA2D") {
+        let dma2d_mailbox = std::sync::Arc::new(std::sync::Mutex::new(
+            crate::device::stm32::fmc::Dma2dMailbox::default(),
+        ));
+        mem.set_dma2d_mailbox(dma2d_mailbox.clone());
+        mem.attach(Box::new(
+            crate::device::stm32::fmc::Dma2d::new_for::<D>().with_mailbox(dma2d_mailbox),
+        ));
+    }
+    if live("DCMI") {
+        mem.attach(Box::new(crate::device::stm32::dcmi::Dcmi::new_for::<D>()));
+    }
+    if live("JPEG") {
+        mem.attach(Box::new(crate::device::stm32::jpeg::Jpeg::new_for::<D>()));
+    }
+    if live("CRYP") {
+        mem.attach(Box::new(crate::device::stm32::cryp::Cryp::new_for::<D>()));
+    }
+    if live("HASH") {
+        if let Some(h) = crate::device::stm32::hash::Hash::new_for_opt::<D>() {
+            mem.attach(Box::new(h.with_irq(80)));
+        }
+    }
+    if live("RNG") {
+        // RM0385/RM0410/RM0431: HASH_RNG = IRQ 80 (stm32f722 SVD attaches spurious EXTI IRQs).
+        mem.attach(Box::new(
+            crate::device::stm32::rng::Rng::new_for::<D>().with_irq(80),
+        ));
     }
     if live("DBGMCU") || live("DBG") {
         mem.attach(Box::new(Dbgmcu::new_for::<D>(idcode)));
@@ -10819,7 +10869,7 @@ pub fn stm32f769() -> BoardMemory {
         STM32_F769_RAM_LEN,
         0x1000_6451,
         true,
-        &["LTCD"],
+        &[],
         crate::device::svd::stm32f767::PERIPHERALS,
     )
 }
