@@ -10219,12 +10219,18 @@ pub fn stm32f303xe() -> BoardMemory {
     if <Stm32f303xe as crate::device::svd::Device>::peripheral("CRC").is_some() {
         mem.attach(Box::new(Crc::new_for::<Stm32f303xe>()));
     }
-    // F3 names the window `DAC1` on some dies, `DAC` on others.
+    // Shared DMA1/DMA2 request bus + transfer mailbox (RM0316 Tables 78-79).
+    let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
+    let dma = Arc::new(Mutex::new(Vec::new()));
+    mem.set_dma_mailbox(dma.clone());
+    // F3 names the window `DAC1` on some dies, `DAC` on others (DMA2_CH3 / CH4).
     if <Stm32f303xe as crate::device::svd::Device>::peripheral("DAC1").is_some()
         || <Stm32f303xe as crate::device::svd::Device>::peripheral("DAC").is_some()
     {
         mem.attach(Box::new(
-            Dac::new_for::<Stm32f303xe>().with_analog_bus(mem.analog_handle()),
+            Dac::new_for::<Stm32f303xe>()
+                .with_analog_bus(mem.analog_handle())
+                .with_dma_routes(dma_requests.clone(), &[(1, 3)], &[(1, 4)]),
         ));
     }
     // F3 GPIO is F4-style (MODER); input and alternate pins follow the
@@ -10245,41 +10251,71 @@ pub fn stm32f303xe() -> BoardMemory {
             ));
         }
     }
-    // USART family
-    for ctor in [
-        Usart::for_device::<Stm32f303xe> as fn() -> Usart,
-        Usart::usart2_for::<Stm32f303xe>,
-        Usart::usart3_for::<Stm32f303xe>,
-        Usart::uart4_for::<Stm32f303xe>,
-        Usart::uart5_for::<Stm32f303xe>,
+    // USART family (RM0316 Tables 78-79 DMA request lines).
+    for (ctor, dma_cfg) in [
+        (
+            Usart::for_device::<Stm32f303xe> as fn() -> Usart,
+            Some((0u8, 4u8, 5u8)),
+        ), // USART1: DMA1 CH4/CH5
+        (Usart::usart2_for::<Stm32f303xe>, Some((0, 7, 6))), // USART2: DMA1 CH7/CH6
+        (Usart::usart3_for::<Stm32f303xe>, Some((0, 2, 3))), // USART3: DMA1 CH2/CH3
+        (Usart::uart4_for::<Stm32f303xe>, Some((1, 5, 3))),  // UART4:  DMA2 CH5/CH3
+        (Usart::uart5_for::<Stm32f303xe>, None),
     ] {
-        let base = ctor().ranges()[0].base;
+        let mut dev = ctor();
+        let base = dev.ranges()[0].base;
         if <Stm32f303xe as crate::device::svd::Device>::by_base(base).is_some() {
-            mem.attach(Box::new(ctor()));
+            if let Some((ctrl, tx, rx)) = dma_cfg {
+                dev = dev.with_dma_routed(dma_requests.clone(), ctrl, tx, rx);
+            }
+            mem.attach(Box::new(dev));
         }
     }
-    // TIM family (F3 has TIM1/2/3/4/6/7/8/15/16/17/20)
-    for ctor in [
-        Timer::tim1_for::<Stm32f303xe>,
-        Timer::tim2_for::<Stm32f303xe>,
-        Timer::tim3_for::<Stm32f303xe>,
-        Timer::tim6_for::<Stm32f303xe>,
-        Timer::tim7_for::<Stm32f303xe>,
+    // TIM family (F3 has TIM1/2/3/4/6/7/8/15/16/17/20; RM0316 Tables 78-79 & 82).
+    for (ctor, dma_up, irqs4) in [
+        (
+            Timer::tim1_for::<Stm32f303xe> as fn() -> Timer,
+            Some((0u8, 5u8)),
+            Some([24u8, 25, 26, 27]),
+        ),
+        (Timer::tim2_for::<Stm32f303xe>, Some((0, 2)), None),
+        (Timer::tim3_for::<Stm32f303xe>, Some((0, 3)), None),
+        (Timer::tim6_for::<Stm32f303xe>, Some((1, 3)), None),
+        (Timer::tim7_for::<Stm32f303xe>, Some((1, 4)), None),
     ] {
-        let timer = ctor();
+        let mut timer = ctor().with_analog_bus(mem.analog_handle());
+        if let Some((ctrl, ch)) = dma_up {
+            timer = timer.with_dma_update(dma_requests.clone(), ctrl, ch);
+        }
+        if let Some(irqs) = irqs4 {
+            timer = timer.with_4_irqs(irqs);
+        }
         let base = timer.ranges()[0].base;
         if <Stm32f303xe as crate::device::svd::Device>::by_base(base).is_some() {
-            mem.attach(Box::new(timer.with_analog_bus(mem.analog_handle())));
+            mem.attach(Box::new(timer));
         }
     }
-    for name in ["TIM4", "TIM8", "TIM15", "TIM16", "TIM17", "TIM20"] {
+    for (name, dma_up, irqs4) in [
+        ("TIM4", Some((0u8, 7u8)), None),
+        ("TIM8", Some((1, 1)), None),
+        ("TIM15", None, None),
+        ("TIM16", None, None),
+        ("TIM17", None, None),
+        ("TIM20", None, Some([77u8, 78, 79, 80])),
+    ] {
         if <Stm32f303xe as crate::device::svd::Device>::peripheral(name).is_some() {
             if let Some(def) = crate::device::svd::stm32f303xe::peripheral(name) {
                 if !mem.window_claimed(def.base) {
-                    mem.attach(Box::new(
+                    let mut timer =
                         crate::device::stm32::timer::Timer::new_for_name::<Stm32f303xe>(name)
-                            .with_analog_bus(mem.analog_handle()),
-                    ));
+                            .with_analog_bus(mem.analog_handle());
+                    if let Some((ctrl, ch)) = dma_up {
+                        timer = timer.with_dma_update(dma_requests.clone(), ctrl, ch);
+                    }
+                    if let Some(irqs) = irqs4 {
+                        timer = timer.with_4_irqs(irqs);
+                    }
+                    mem.attach(Box::new(timer));
                     let _ = def.base;
                 }
             }
@@ -10304,14 +10340,16 @@ pub fn stm32f303xe() -> BoardMemory {
         mem.attach(Box::new(
             Adc::new_for::<Stm32f303xe>()
                 .with_common(adc12_state.clone())
-                .with_analog_bus(mem.analog_handle()),
+                .with_analog_bus(mem.analog_handle())
+                .with_dma(dma_requests.clone(), 0, 1), // DMA1_CH1
         ));
     }
     if <Stm32f303xe as crate::device::svd::Device>::peripheral("ADC2").is_some() {
         mem.attach(Box::new(
             Adc::adc2_for::<Stm32f303xe>()
                 .with_common(adc12_state.clone())
-                .with_analog_bus(mem.analog_handle()),
+                .with_analog_bus(mem.analog_handle())
+                .with_dma(dma_requests.clone(), 1, 1), // DMA2_CH1
         ));
     }
     let adc34_state = std::sync::Arc::new(std::sync::Mutex::new(AdcCommonState::default()));
@@ -10319,14 +10357,16 @@ pub fn stm32f303xe() -> BoardMemory {
         mem.attach(Box::new(
             Adc::adc3_for::<Stm32f303xe>()
                 .with_common(adc34_state.clone())
-                .with_analog_bus(mem.analog_handle()),
+                .with_analog_bus(mem.analog_handle())
+                .with_dma(dma_requests.clone(), 1, 5), // DMA2_CH5
         ));
     }
     if <Stm32f303xe as crate::device::svd::Device>::peripheral("ADC4").is_some() {
         mem.attach(Box::new(
             Adc::adc4_for::<Stm32f303xe>()
                 .with_common(adc34_state.clone())
-                .with_analog_bus(mem.analog_handle()),
+                .with_analog_bus(mem.analog_handle())
+                .with_dma(dma_requests.clone(), 1, 2), // DMA2_CH2
         ));
     }
     if <Stm32f303xe as crate::device::svd::Device>::peripheral("ADC3_4").is_some()
@@ -10354,24 +10394,37 @@ pub fn stm32f303xe() -> BoardMemory {
         >()));
     }
     if <Stm32f303xe as crate::device::svd::Device>::peripheral("SPI1").is_some() {
-        mem.attach(Box::new(Spi::spi1_for::<Stm32f303xe>()));
+        mem.attach(Box::new(Spi::spi1_for::<Stm32f303xe>().with_dma(
+            Some((dma_requests.clone(), 0, 3)), // DMA1_CH3 TX
+            Some((dma_requests.clone(), 0, 2)), // DMA1_CH2 RX
+        )));
     }
     if <Stm32f303xe as crate::device::svd::Device>::peripheral("SPI2").is_some() {
-        mem.attach(Box::new(Spi::spi2_for::<Stm32f303xe>()));
+        mem.attach(Box::new(Spi::spi2_for::<Stm32f303xe>().with_dma(
+            Some((dma_requests.clone(), 0, 5)), // DMA1_CH5 TX
+            Some((dma_requests.clone(), 0, 4)), // DMA1_CH4 RX
+        )));
     }
     if <Stm32f303xe as crate::device::svd::Device>::peripheral("SPI3").is_some() {
-        mem.attach(Box::new(Spi::spi3_for::<Stm32f303xe>()));
+        mem.attach(Box::new(Spi::spi3_for::<Stm32f303xe>().with_dma(
+            Some((dma_requests.clone(), 1, 2)), // DMA2_CH2 TX
+            Some((dma_requests.clone(), 1, 1)), // DMA2_CH1 RX
+        )));
     }
     if <Stm32f303xe as crate::device::svd::Device>::peripheral("SPI4").is_some() {
-        mem.attach(Box::new(Spi::spi4_for::<Stm32f303xe>()));
+        // RM0316 Table 82: SPI4 = IRQ 84 (SVD erratum lists SPI3=51).
+        mem.attach(Box::new(Spi::spi4_for::<Stm32f303xe>().with_irq(84)));
     }
-    // I2S full-duplex extensions decode the SPI register set; I2S
-    // protocol itself stays unmodeled.
+    // I2S full-duplex extensions share SPI2=36 / SPI3=51 IRQs (SVD erratum lists SPI1=35).
     if <Stm32f303xe as crate::device::svd::Device>::peripheral("I2S2ext").is_some() {
-        mem.attach(Box::new(Spi::spi_for::<Stm32f303xe>("I2S2ext", "i2s2ext")));
+        mem.attach(Box::new(
+            Spi::spi_for::<Stm32f303xe>("I2S2ext", "i2s2ext").with_irq(36),
+        ));
     }
     if <Stm32f303xe as crate::device::svd::Device>::peripheral("I2S3ext").is_some() {
-        mem.attach(Box::new(Spi::spi_for::<Stm32f303xe>("I2S3ext", "i2s3ext")));
+        mem.attach(Box::new(
+            Spi::spi_for::<Stm32f303xe>("I2S3ext", "i2s3ext").with_irq(51),
+        ));
     }
     if <Stm32f303xe as crate::device::svd::Device>::peripheral("RTC").is_some() {
         mem.attach(Box::new(Rtc::new_for::<Stm32f303xe>()));
@@ -10383,7 +10436,8 @@ pub fn stm32f303xe() -> BoardMemory {
         mem.attach(Box::new(I2c::i2c2_for::<Stm32f303xe>()));
     }
     if <Stm32f303xe as crate::device::svd::Device>::peripheral("I2C3").is_some() {
-        mem.attach(Box::new(I2c::i2c3_for::<Stm32f303xe>()));
+        // RM0316 Table 82: I2C3_EV = 72, I2C3_ER = 73 (SVD erratum lists I2C2 33/34).
+        mem.attach(Box::new(I2c::i2c3_for::<Stm32f303xe>().with_irqs(72, 73)));
     }
     if <Stm32f303xe as crate::device::svd::Device>::peripheral("CAN").is_some()
         || <Stm32f303xe as crate::device::svd::Device>::peripheral("CAN1").is_some()
@@ -10393,15 +10447,14 @@ pub fn stm32f303xe() -> BoardMemory {
     if <Stm32f303xe as crate::device::svd::Device>::peripheral("USB").is_some()
         || <Stm32f303xe as crate::device::svd::Device>::peripheral("USB_FS").is_some()
     {
+        // RM0316 §32.6.2: STM32F303xD/E 1024 B contiguous USB/CAN PMA at 0x4000_6000.
+        mem.attach(Box::new(FdcanRam::at(0x4000_6000, 0x400)));
         mem.attach(Box::new(crate::device::stm32::usb_fs::UsbFs::new_for::<
             Stm32f303xe,
         >()));
     }
-    // DMA1/DMA2 – F3 has DMA1 (7 ch) and DMA2 (5 ch) like F1
+    // DMA1 (7 ch, IRQs 11..17) and DMA2 (5 ch, IRQs 56..60).
     if <Stm32f303xe as crate::device::svd::Device>::peripheral("DMA1").is_some() {
-        let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
-        let dma = Arc::new(Mutex::new(Vec::new()));
-        mem.set_dma_mailbox(dma.clone());
         mem.attach(Box::new(DmaF1::dma_for::<Stm32f303xe>(
             "DMA1",
             dma.clone(),

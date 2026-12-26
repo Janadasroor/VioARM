@@ -702,6 +702,7 @@ impl Behavior for I2cBehavior {
 #[derive(Debug)]
 pub struct I2c {
     inner: RegisterFile<I2cBehavior>,
+    irq_override: Option<(u8, u8)>,
 }
 
 impl I2c {
@@ -732,6 +733,7 @@ impl I2c {
                     ..Default::default()
                 },
             ),
+            irq_override: None,
         }
     }
 
@@ -752,6 +754,7 @@ impl I2c {
                     ..Default::default()
                 },
             ),
+            irq_override: None,
         }
     }
 
@@ -772,6 +775,7 @@ impl I2c {
                     ..Default::default()
                 },
             ),
+            irq_override: None,
         }
     }
 
@@ -788,6 +792,7 @@ impl I2c {
                     ..Default::default()
                 },
             ),
+            irq_override: None,
         }
     }
 }
@@ -832,8 +837,20 @@ impl Peripheral for I2c {
     }
 }
 
+impl I2c {
+    /// Override `(EV, ER)` NVIC IRQ numbers (for SVD errata like STM32F303xE `I2C3` = `72`/`73`).
+    #[must_use]
+    pub fn with_irqs(mut self, ev: u8, er: u8) -> Self {
+        self.irq_override = Some((ev, er));
+        self
+    }
+}
+
 impl crate::device::InterruptSource for I2c {
     fn exception_number(&self) -> Option<u8> {
+        if let Some((ev, _)) = self.irq_override {
+            return Some(16 + ev);
+        }
         self.inner.exception_number()
     }
 
@@ -850,14 +867,21 @@ impl crate::device::InterruptSource for I2c {
     }
 
     fn exception_for_line(&self, line: u32) -> Option<u8> {
+        if let Some((ev, er)) = self.irq_override {
+            return match line {
+                0 => Some(16 + ev),
+                1 => Some(16 + er),
+                _ => None,
+            };
+        }
         let irqs = self.inner.def().irqs;
         if irqs.len() >= 2 {
-            let suffix = match line {
+            let tag = match line {
                 0 => "_EV",
                 1 => "_ER",
                 _ => return None,
             };
-            if let Some(irq) = irqs.iter().find(|i| i.name.ends_with(suffix)) {
+            if let Some(irq) = irqs.iter().find(|i| i.name.contains(tag)) {
                 return Some(16 + irq.number);
             }
         }

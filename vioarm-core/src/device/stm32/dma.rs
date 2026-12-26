@@ -689,7 +689,7 @@ impl DmaF1 {
         .expect("channel count fits u8");
         let controller = if name == "DMA2" { 1 } else { 0 };
         // RM0008 Table 61/79: F1 DMA2 has 5 channels with CH4/CH5 sharing IRQ 59 (4 IRQ entries).
-        if controller == 1 && def.irqs.len() == 4 {
+        if controller == 1 && def.irqs.len() <= 5 {
             channels = channels.min(5);
         }
         let mut beh = DmaBehavior::new(mailbox, requests, controller, channels);

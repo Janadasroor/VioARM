@@ -92,7 +92,9 @@ impl UsbFs {
             .or_else(|| D::peripheral("USB_FS"))
             .or_else(|| D::peripheral("USB_FS_device"))
             .expect("USB");
-        let irq_override = if def.irqs.len() == 1 && def.irqs[0].number == 42 {
+        // F103 (`[42]`) and F303xE (`[42, 74, 75]`) both list USB_WKUP=42 first;
+        // default USB_LP_CAN_RX0 before SYSCFG_CFGR1.USB_IT_RMP is IRQ 20.
+        let irq_override = if def.irqs.first().is_some_and(|i| i.number == 42) {
             Some(16 + 20)
         } else {
             None
@@ -101,6 +103,13 @@ impl UsbFs {
             inner: RegisterFile::new(def, UsbFsBehavior),
             irq_override,
         }
+    }
+
+    /// Override the USB NVIC IRQ number (e.g. `75` for F303 remapped `USB_LP`).
+    #[must_use]
+    pub fn with_irq(mut self, irq: u8) -> Self {
+        self.irq_override = Some(16 + irq);
+        self
     }
 }
 impl Peripheral for UsbFs {

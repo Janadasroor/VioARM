@@ -761,6 +761,9 @@ pub struct Timer {
     /// Optional NVIC IRQ override for timers whose shared IRQ lives on another
     /// peripheral's SVD entry (e.g., STM32L4 TIM15/16/17 sharing TIM1 IRQs 24–26).
     irq_override: Option<u8>,
+    /// Optional 4-line IRQ override `[BRK, UP, TRG_COM, CC]` for SVD errata
+    /// (e.g. STM32F303xE `TIM1` `[24, 25, 26, 27]` and `TIM20` `[77, 78, 79, 80]`).
+    irq_override_4: Option<[u8; 4]>,
 }
 
 impl Timer {
@@ -1092,6 +1095,7 @@ impl Timer {
             name,
             irq_line,
             irq_override: None,
+            irq_override_4: None,
         }
     }
     /// Generic `TIMx` by name (e.g. `TIM15`) — 32-bit for `TIM2`/`TIM5` or any
@@ -1109,7 +1113,7 @@ impl Timer {
         } else {
             0xFFFF
         };
-        let irq_line = if matches!(name, "TIM1" | "TIM8") {
+        let irq_line = if matches!(name, "TIM1" | "TIM8" | "TIM20") {
             1
         } else {
             0
@@ -1170,6 +1174,15 @@ impl Timer {
         self
     }
 
+    /// Override all 4 advanced-timer IRQ numbers `[BRK, UP, TRG_COM, CC]`.
+    #[must_use]
+    pub fn with_4_irqs(mut self, irqs: [u8; 4]) -> Self {
+        self.inner.behavior_mut().multi_irq = true;
+        self.irq_line = 1;
+        self.irq_override_4 = Some(irqs);
+        self
+    }
+
     /// Share the analog bus: `SMCR.SMS=111` counts its TI2 rising edges
     /// through the Schmitt path (WP-R4). Unset bus keeps the digital path.
     #[must_use]
@@ -1227,6 +1240,9 @@ impl Peripheral for Timer {
 
 impl InterruptSource for Timer {
     fn exception_number(&self) -> Option<u8> {
+        if let Some(irqs) = self.irq_override_4 {
+            return Some(16 + irqs[self.irq_line.min(3) as usize]);
+        }
         if let Some(irq) = self.irq_override {
             return Some(16 + irq);
         }
@@ -1236,7 +1252,7 @@ impl InterruptSource for Timer {
     }
 
     fn lines(&self) -> u32 {
-        if self.inner.def().irqs.len() == 4 {
+        if self.irq_override_4.is_some() || self.inner.def().irqs.len() == 4 {
             0b1111
         } else {
             1
@@ -1244,6 +1260,9 @@ impl InterruptSource for Timer {
     }
 
     fn exception_for_line(&self, line: u32) -> Option<u8> {
+        if let Some(irqs) = self.irq_override_4 {
+            return irqs.get(line as usize).map(|&n| 16 + n);
+        }
         if self.inner.def().irqs.len() == 4 {
             self.inner.exception_for_line(line)
         } else if line == 0 {

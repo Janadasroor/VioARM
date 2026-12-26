@@ -675,6 +675,7 @@ impl Behavior for SpiBehavior {
 pub struct Spi {
     inner: RegisterFile<SpiBehavior>,
     name: &'static str,
+    irq_override: Option<u8>,
 }
 
 impl Spi {
@@ -781,6 +782,7 @@ impl Spi {
         Self {
             inner: RegisterFile::new(def, behavior),
             name,
+            irq_override: None,
         }
     }
 
@@ -793,6 +795,13 @@ impl Spi {
     ) -> Self {
         self.inner.behavior_mut().dma_tx = tx;
         self.inner.behavior_mut().dma_rx = rx;
+        self
+    }
+
+    /// Override the NVIC IRQ number (for SVD errata like STM32F303xE `SPI4` = 84).
+    #[must_use]
+    pub fn with_irq(mut self, irq: u8) -> Self {
+        self.irq_override = Some(irq);
         self
     }
 }
@@ -833,7 +842,9 @@ impl Peripheral for Spi {
 
 impl InterruptSource for Spi {
     fn exception_number(&self) -> Option<u8> {
-        self.inner.exception_number()
+        self.irq_override
+            .map(|n| 16 + n)
+            .or_else(|| self.inner.exception_number())
     }
 
     fn pending(&self) -> u32 {

@@ -132,6 +132,9 @@ impl Behavior for OpampBehavior {
 #[derive(Debug)]
 pub struct Opamp {
     inner: RegisterFile<OpampBehavior>,
+    /// STM32F3 `SYSCFG_CFGR3` lives at `0x4001_0050` (offset `0x18` inside
+    /// `OPAMP@0x4001_0038`); back it here so firmware writes don't fault.
+    f3_syscfg_cfgr3: u32,
 }
 impl Opamp {
     /// A new `Opamp` on another chip's device tables, resolving each
@@ -194,6 +197,7 @@ impl Opamp {
                     ..OpampBehavior::default()
                 },
             ),
+            f3_syscfg_cfgr3: 0,
         }
     }
 
@@ -209,12 +213,23 @@ impl Peripheral for Opamp {
         self.inner.ranges()
     }
     fn read(&mut self, a: u32) -> Result<u8, BusError> {
+        if self.inner.def().base == 0x4001_0038 && (0x4001_0050..0x4001_0054).contains(&a) {
+            let shift = (a - 0x4001_0050) * 8;
+            return Ok(((self.f3_syscfg_cfgr3 >> shift) & 0xFF) as u8);
+        }
         self.inner.read(a)
     }
     fn write(&mut self, a: u32, v: u8) -> Result<(), BusError> {
+        if self.inner.def().base == 0x4001_0038 && (0x4001_0050..0x4001_0054).contains(&a) {
+            let shift = (a - 0x4001_0050) * 8;
+            self.f3_syscfg_cfgr3 =
+                (self.f3_syscfg_cfgr3 & !(0xFF << shift)) | (u32::from(v) << shift);
+            return Ok(());
+        }
         self.inner.write(a, v)
     }
     fn reset(&mut self) {
+        self.f3_syscfg_cfgr3 = 0;
         self.inner.reset();
     }
     fn tick(&mut self, d: u64) {
