@@ -755,9 +755,11 @@ impl Hash {
     #[must_use]
     pub fn layout_matches(def: &'static PeripheralDef) -> bool {
         Self::algo_split(def).is_some()
-            && [CR, DIN, STR, IMR, SR, HR0]
+            && [CR, DIN, STR, IMR, SR]
                 .iter()
                 .all(|off| def.registers.iter().any(|r| r.offset == *off))
+            && (def.registers.iter().any(|r| r.offset == HR0)
+                || def.registers.iter().any(|r| r.offset == HRA0))
     }
 
     /// The `ALGO` encoding of a matching table: `false` contiguous (U5),
@@ -777,7 +779,7 @@ impl Hash {
         };
         if has(CR, "ALGO", ALGO_SHIFT, 2) || has(CR, "ALGO", ALGO_SHIFT, 4) {
             Some(false)
-        } else if has(CR, "ALGO0", 7, 1) && has(CR, "ALGO1", 18, 1) {
+        } else if (has(CR, "ALGO0", 7, 1) && has(CR, "ALGO1", 18, 1)) || has(CR, "ALGO", 7, 1) {
             Some(true)
         } else {
             None

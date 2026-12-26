@@ -947,7 +947,13 @@ fn f4gen_full_board<D: crate::device::svd::Device>(
     }
     if live("DAC") {
         mem.attach(Box::new(
-            Dac::new_for::<D>().with_analog_bus(mem.analog_handle()),
+            Dac::new_for::<D>()
+                .with_analog_bus(mem.analog_handle())
+                .with_dma_routes(
+                    dma_requests.clone(),
+                    &[(0, DmaRequests::f4_slot(5, 7))],
+                    &[(0, DmaRequests::f4_slot(6, 7))],
+                ),
         ));
     }
     if live("RTC") {
@@ -977,20 +983,38 @@ fn f4gen_full_board<D: crate::device::svd::Device>(
             mem.attach(Box::new(GpioF4::at_in::<D>(base, name)));
         }
     }
-    // USART request routes: USART1 (DMA2 S0/S1), USART2/USART3 (DMA1
-    // S2/S3 shared), UART4 (DMA1 S4/S5), UART5 (DMA2 S6/S7), USART6
-    // (DMA2 S2/S3). Each tuple is (controller, tx stream, rx stream).
+    // RM0033 Table 20/21 DMA1/DMA2 request routes (controller, tx_slot, rx_slot).
     for (ctor, route, peripheral) in [
         (
             Usart::for_device::<D> as fn() -> Usart,
-            (1u8, 1u8, 0u8),
+            (1u8, DmaRequests::f4_slot(7, 4), DmaRequests::f4_slot(2, 4)),
             "USART1",
         ),
-        (Usart::usart2_for::<D>, (0, 3, 2), "USART2"),
-        (Usart::usart3_for::<D>, (0, 3, 2), "USART3"),
-        (Usart::uart4_for::<D>, (0, 5, 4), "UART4"),
-        (Usart::uart5_for::<D>, (1, 7, 6), "UART5"),
-        (Usart::usart6_for::<D>, (1, 3, 2), "USART6"),
+        (
+            Usart::usart2_for::<D>,
+            (0, DmaRequests::f4_slot(6, 4), DmaRequests::f4_slot(5, 4)),
+            "USART2",
+        ),
+        (
+            Usart::usart3_for::<D>,
+            (0, DmaRequests::f4_slot(3, 4), DmaRequests::f4_slot(1, 4)),
+            "USART3",
+        ),
+        (
+            Usart::uart4_for::<D>,
+            (0, DmaRequests::f4_slot(4, 4), DmaRequests::f4_slot(2, 4)),
+            "UART4",
+        ),
+        (
+            Usart::uart5_for::<D>,
+            (0, DmaRequests::f4_slot(7, 4), DmaRequests::f4_slot(0, 4)),
+            "UART5",
+        ),
+        (
+            Usart::usart6_for::<D>,
+            (1, DmaRequests::f4_slot(6, 5), DmaRequests::f4_slot(1, 5)),
+            "USART6",
+        ),
     ] {
         if live(peripheral) {
             mem.attach(Box::new(ctor().with_dma_routed(
@@ -1001,31 +1025,83 @@ fn f4gen_full_board<D: crate::device::svd::Device>(
             )));
         }
     }
-    // TIM update routes: TIM1/TIM2/TIM4 share DMA1 S6; TIM5/6/7 stay
-    // unwired (no stream left in the board convention).
-    for (ctor, routed, peripheral) in [
-        (Timer::tim1_for::<D> as fn() -> Timer, true, "TIM1"),
-        (Timer::tim2_for::<D>, true, "TIM2"),
-        (Timer::tim4_for::<D>, true, "TIM4"),
-        (Timer::tim5_for::<D>, false, "TIM5"),
-        (Timer::tim6_for::<D>, false, "TIM6"),
-        (Timer::tim7_for::<D>, false, "TIM7"),
+    // RM0033 Table 20/21 & Table 42 TIM1..7 DMA routes and TIM1 4-IRQ override.
+    for (ctor, route, irqs_4, peripheral) in [
+        (
+            Timer::tim1_for::<D> as fn() -> Timer,
+            (1u8, DmaRequests::f4_slot(5, 6)),
+            Some([24u8, 25, 26, 27]),
+            "TIM1",
+        ),
+        (
+            Timer::tim2_for::<D>,
+            (0, DmaRequests::f4_slot(1, 3)),
+            None,
+            "TIM2",
+        ),
+        (
+            Timer::tim3_for::<D>,
+            (0, DmaRequests::f4_slot(2, 5)),
+            None,
+            "TIM3",
+        ),
+        (
+            Timer::tim4_for::<D>,
+            (0, DmaRequests::f4_slot(6, 2)),
+            None,
+            "TIM4",
+        ),
+        (
+            Timer::tim5_for::<D>,
+            (0, DmaRequests::f4_slot(0, 6)),
+            None,
+            "TIM5",
+        ),
+        (
+            Timer::tim6_for::<D>,
+            (0, DmaRequests::f4_slot(1, 7)),
+            None,
+            "TIM6",
+        ),
+        (
+            Timer::tim7_for::<D>,
+            (0, DmaRequests::f4_slot(2, 1)),
+            None,
+            "TIM7",
+        ),
     ] {
         if live(peripheral) {
-            let timer = ctor();
-            mem.attach(Box::new(if routed {
-                timer.with_dma_update(dma_requests.clone(), 0, 6)
-            } else {
-                timer
-            }));
+            let mut timer = ctor().with_dma_update(dma_requests.clone(), route.0, route.1);
+            if let Some(irqs) = irqs_4 {
+                timer = timer.with_4_irqs(irqs);
+            }
+            mem.attach(Box::new(timer));
         }
     }
-    for name in ["TIM8", "TIM9", "TIM10", "TIM11", "TIM12", "TIM13", "TIM14"] {
+    if live("TIM8") {
+        if let Some(def) = D::peripheral("TIM8") {
+            if !mem.window_claimed(def.base) {
+                mem.attach(Box::new(
+                    crate::device::stm32::timer::Timer::new_for_name::<D>("TIM8")
+                        .with_dma_update(dma_requests.clone(), 1, DmaRequests::f4_slot(1, 7))
+                        .with_4_irqs([43, 44, 45, 46]),
+                ));
+            }
+        }
+    }
+    for (name, irq) in [
+        ("TIM9", 24u8),
+        ("TIM10", 25),
+        ("TIM11", 26),
+        ("TIM12", 43),
+        ("TIM13", 44),
+        ("TIM14", 45),
+    ] {
         if live(name) {
             if let Some(def) = D::peripheral(name) {
                 if !mem.window_claimed(def.base) {
                     mem.attach(Box::new(
-                        crate::device::stm32::timer::Timer::new_for_name::<D>(name),
+                        crate::device::stm32::timer::Timer::new_for_name::<D>(name).with_irq(irq),
                     ));
                 }
             }
@@ -1040,26 +1116,41 @@ fn f4gen_full_board<D: crate::device::svd::Device>(
     if D::peripheral("ADC_Common").is_some() {
         let adc_common = std::sync::Arc::new(std::sync::Mutex::new(AdcCommonState::default()));
         mem.attach(Box::new(AdcCommon::adc_common_for::<D>(adc_common.clone())));
-        for (ctor, peripheral) in [
-            (Adc::adc1_for::<D> as fn() -> Adc, "ADC1"),
-            (Adc::adc2_for::<D>, "ADC2"),
-            (Adc::adc3_for::<D>, "ADC3"),
+        for (ctor, slot, peripheral) in [
+            (
+                Adc::adc1_for::<D> as fn() -> Adc,
+                DmaRequests::f4_slot(0, 0),
+                "ADC1",
+            ),
+            (Adc::adc2_for::<D>, DmaRequests::f4_slot(2, 1), "ADC2"),
+            (Adc::adc3_for::<D>, DmaRequests::f4_slot(1, 2), "ADC3"),
         ] {
             if live(peripheral) {
                 mem.attach(Box::new(ctor().with_common(adc_common.clone()).with_dma(
                     dma_requests.clone(),
-                    0,
-                    7,
+                    1,
+                    slot,
                 )));
             }
         }
     }
-    // SPI request routes: SPI1 (DMA1 S0/S1), SPI2/SPI3 (DMA2 S4/S5 shared).
-    // Each tuple is (controller, tx stream, rx stream).
+    // RM0033 Table 20/21 SPI DMA1/DMA2 request routes (controller, tx_slot, rx_slot).
     for (ctor, route, peripheral) in [
-        (Spi::spi1_for::<D> as fn() -> Spi, (0u8, 1u8, 0u8), "SPI1"),
-        (Spi::spi2_for::<D>, (1, 5, 4), "SPI2"),
-        (Spi::spi3_for::<D>, (1, 5, 4), "SPI3"),
+        (
+            Spi::spi1_for::<D> as fn() -> Spi,
+            (1u8, DmaRequests::f4_slot(3, 3), DmaRequests::f4_slot(0, 3)),
+            "SPI1",
+        ),
+        (
+            Spi::spi2_for::<D>,
+            (0, DmaRequests::f4_slot(4, 0), DmaRequests::f4_slot(3, 0)),
+            "SPI2",
+        ),
+        (
+            Spi::spi3_for::<D>,
+            (0, DmaRequests::f4_slot(5, 0), DmaRequests::f4_slot(0, 0)),
+            "SPI3",
+        ),
     ] {
         if live(peripheral) {
             mem.attach(Box::new(ctor().with_dma(
@@ -1113,6 +1204,28 @@ fn f4gen_full_board<D: crate::device::svd::Device>(
     }
     if live("WWDG") {
         mem.attach(Box::new(Wwdg::for_device::<D>(watchdog)));
+    }
+    if live("RNG") {
+        mem.attach(Box::new(Rng::new_for::<D>().with_irq(80)));
+    }
+    if live("CRYP") {
+        mem.attach(Box::new(crate::device::stm32::cryp::Cryp::new_for::<D>()));
+    }
+    if live("HASH") {
+        if let Some(hash) = Hash::new_for_opt::<D>() {
+            mem.attach(Box::new(hash.with_irq(80)));
+        }
+    }
+    if live("DBGMCU") || live("DBG") {
+        let idcode = D::peripheral("DBGMCU")
+            .or_else(|| D::peripheral("DBG"))
+            .and_then(|d| {
+                d.registers
+                    .iter()
+                    .find(|r| r.name == "IDCODE" || r.name == "DBGMCU_IDCODE")
+            })
+            .map_or(0, |r| r.reset);
+        mem.attach(Box::new(Dbgmcu::new_for::<D>(idcode)));
     }
     let name = "LPTIM1";
     if live(name) {

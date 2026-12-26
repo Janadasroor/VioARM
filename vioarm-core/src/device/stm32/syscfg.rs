@@ -66,11 +66,10 @@ impl Syscfg {
         } else {
             [Region::new(def.base, def.window)]
         };
-        let has_ro_cmpcr = def.registers.iter().any(|r| {
-            r.name == "CMPCR"
-                && r.offset == 0x20
-                && matches!(r.access, crate::device::svd::Access::ReadOnly)
-        });
+        let has_ro_cmpcr = def
+            .registers
+            .iter()
+            .any(|r| r.name == "CMPCR" && r.offset == 0x20);
         let has_sbs_cccsr = def
             .registers
             .iter()
