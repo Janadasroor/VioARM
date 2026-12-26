@@ -30,6 +30,7 @@ pub const KEY2: u32 = 0xCDEF_89AB;
 /// `SR.EOP`: an operation (program or erase) finished.
 const SR_EOP: u32 = 1 << 5;
 /// `SR.WRPRTERR`: a write to a write-protected flash word was rejected.
+const SR_PGERR: u32 = 1 << 2;
 const SR_WRPRTERR: u32 = 1 << 4;
 
 /// `CR.PG`: programming mode is enabled (flash words accept program writes).
@@ -42,6 +43,7 @@ const CR_MER: u32 = 1 << 2;
 const CR_STRT: u32 = 1 << 6;
 /// `CR.LOCK`: the controller is locked against writes.
 const CR_LOCK: u32 = 1 << 7;
+const CR_OPTWRE: u32 = 1 << 9;
 /// `CR.ERRIE`: interrupt enable for error flags.
 const CR_ERRIE: u32 = 1 << 10;
 /// `CR.EOPIE`: interrupt enable for `EOP`.
@@ -49,6 +51,8 @@ const CR_EOPIE: u32 = 1 << 12;
 
 /// `KEYR` lives at register offset `0x04`.
 const KEYR: u32 = 0x04;
+/// `OPTKEYR` lives at register offset `0x08`.
+const OPTKEYR: u32 = 0x08;
 /// `SR` lives at register offset `0x0c`.
 const SR: u32 = 0x0c;
 /// `CR` lives at register offset `0x10`.
@@ -160,6 +164,13 @@ struct FlashBehavior {
     key_word: u32,
     /// Which key of the unlock sequence has been seen (`0`, `1`, or `2`).
     key_step: u8,
+    /// The OPTKEYR word being assembled from byte-lane writes.
+    opt_key_word: u32,
+    opt_key_step: u8,
+    /// Option-byte programming enabled (`CR.OPTWRE@9`), unlocked via `OPTKEYR`.
+    opt_unlocked: bool,
+    /// Latched programming error flag (`SR.PGERR@2`, W1C).
+    pgerr: bool,
 }
 
 impl FlashBehavior {
@@ -168,6 +179,21 @@ impl FlashBehavior {
             gate,
             key_word: 0,
             key_step: 0,
+            opt_key_word: 0,
+            opt_key_step: 0,
+            opt_unlocked: false,
+            pgerr: false,
+        }
+    }
+
+    fn opt_unlock_write(&mut self, word: u32) {
+        match (self.opt_key_step, word) {
+            (0, KEY1) => self.opt_key_step = 1,
+            (1, KEY2) => {
+                self.opt_unlocked = true;
+                self.opt_key_step = 0;
+            }
+            _ => self.opt_key_step = 0,
         }
     }
 
@@ -206,6 +232,15 @@ impl Behavior for FlashBehavior {
                 }
                 view.merged(KEYR, val, shift)
             }
+            OPTKEYR => {
+                self.opt_key_word =
+                    (self.opt_key_word & !(0xFF << shift)) | (u32::from(val) << shift);
+                if shift == 24 {
+                    let word = self.opt_key_word;
+                    self.opt_unlock_write(word);
+                }
+                0
+            }
             SR => {
                 // Write-1-to-clear on the synthesized status flags: the stored
                 // word is the read value, and the one-shot bits drop from the
@@ -214,6 +249,9 @@ impl Behavior for FlashBehavior {
                 let mask = u32::from(val) << shift;
                 if mask & SR_EOP != 0 {
                     gate.eop = false;
+                }
+                if mask & SR_PGERR != 0 {
+                    self.pgerr = false;
                 }
                 if mask & SR_WRPRTERR != 0 {
                     gate.wrprterr = false;
@@ -233,6 +271,9 @@ impl Behavior for FlashBehavior {
                 }
                 if word & CR_LOCK != 0 {
                     gate.unlocked = false;
+                }
+                if shift == 8 && (word & CR_OPTWRE == 0) {
+                    self.opt_unlocked = false;
                 }
                 gate.program = word & CR_PG != 0;
                 if word & CR_STRT != 0 {
@@ -276,12 +317,15 @@ impl Behavior for FlashBehavior {
             SR => {
                 value
                     | if gate.eop { SR_EOP } else { 0 }
+                    | if self.pgerr { SR_PGERR } else { 0 }
                     | if gate.wrprterr { SR_WRPRTERR } else { 0 }
             }
             CR => {
-                // `LOCK` reflects the gate rather than the stored reset word,
+                // `LOCK` reflects the gate, `OPTWRE` reflects `OPTKEYR` unlock,
                 // and the self-clearing `STRT` never reads back set.
-                (value & !(CR_STRT | CR_LOCK)) | if gate.unlocked { 0 } else { CR_LOCK }
+                (value & !(CR_STRT | CR_LOCK | CR_OPTWRE))
+                    | if gate.unlocked { 0 } else { CR_LOCK }
+                    | if self.opt_unlocked { CR_OPTWRE } else { 0 }
             }
             _ => value,
         };
@@ -302,6 +346,10 @@ impl Behavior for FlashBehavior {
         self.gate.lock().unwrap_or_else(|e| e.into_inner()).reset();
         self.key_word = 0;
         self.key_step = 0;
+        self.opt_key_word = 0;
+        self.opt_key_step = 0;
+        self.opt_unlocked = false;
+        self.pgerr = false;
     }
 }
 

@@ -432,6 +432,10 @@ struct RccBehavior {
     sw: u32,
     /// F1-family PLL inputs: `PLLSRC`, `PLLXTPRE`, `PLLMUL`.
     pll_f1: (bool, bool, u32),
+    /// Whether this F1-layout table has `CFGR2@0x2C` (`PREDIV[3:0]`, e.g. F3/F0).
+    has_cfgr2: bool,
+    /// `CFGR2.PREDIV[3:0] + 1` divider (`1..=16`, default `1`).
+    prediv_f3: u32,
     /// F4-family PLL inputs: `PLLM`, `PLLN`, `PLLP` divider, `PLLSRC`.
     pll_f4: (u32, u32, u32, bool),
     /// H7 PLL1 inputs: `PLLSRC`, `DIVM1`, `DIVN1`, `DIVP1`.
@@ -476,6 +480,8 @@ impl Default for RccBehavior {
             clock: None,
             sw: 0,
             pll_f1: (false, false, 0),
+            has_cfgr2: false,
+            prediv_f3: 1,
             pll_f4: (16, 192, 2, false),
             pll_h7: (0, 32, 128, 1),
             pll2_h7: (32, 128, 1, 1, 1),
@@ -522,7 +528,11 @@ impl RccBehavior {
         let sysclk = match self.family {
             RccFamily::F1 => {
                 let (pllsrc, pllxtpre, pllmul) = self.pll_f1;
-                let hse_div = hse >> u32::from(pllxtpre);
+                let hse_div = if self.has_cfgr2 {
+                    hse / self.prediv_f3.max(1)
+                } else {
+                    hse >> u32::from(pllxtpre)
+                };
                 match self.sw {
                     // F0 PREDIV is assumed /1, so its output is the HSE rate.
                     1 => hse,
@@ -721,6 +731,14 @@ impl RccBehavior {
             (word >> 18) & 0xF,
         );
         self.pll_f1 = pll;
+        if self.has_cfgr2 {
+            // RM0316 §9.4.2: CFGR.PLLXTPRE (bit 17) aliases CFGR2.PREDIV[0].
+            if pll.1 && self.prediv_f3 == 1 {
+                self.prediv_f3 = 2;
+            } else if !pll.1 && self.prediv_f3 == 2 {
+                self.prediv_f3 = 1;
+            }
+        }
         self.push(|clock| {
             clock.hpre = decode_hpre((word >> 4) & 0xF);
             clock.ppre1 = decode_ppre((word >> 8) & 0x7);
@@ -903,6 +921,7 @@ impl Behavior for RccBehavior {
         self.hsidiv_g0 = 0;
         self.msi_range_l4 = MSI_L4_DEFAULT_RANGE;
         self.pllsrc_l4 = 0;
+        self.prediv_f3 = 1;
     }
     fn on_read(&mut self, _view: &mut Registers<&mut [u32]>, offset: u32, value: u32) -> u32 {
         if offset == CR_OFFSET {
@@ -1053,6 +1072,12 @@ impl Behavior for RccBehavior {
         // CFGR is fully writable; SW/SWS handling is in on_read.
         let word = view.merged(offset, val, shift);
         match (self.family, offset) {
+            (RccFamily::F1, 0x2C) if self.has_cfgr2 => {
+                // RM0316 §9.4.12: CFGR2.PREDIV[3:0] divides HSE by 1..=16.
+                self.prediv_f3 = (word & 0xF) + 1;
+                self.pll_f1.1 = (word & 1) != 0;
+                self.push_sysclk();
+            }
             (RccFamily::F1, CSR_F1_OFFSET) => {
                 let old = view.get(CSR_F1_OFFSET);
                 if old & LSION == 0 && word & LSION != 0 {
@@ -1284,6 +1309,11 @@ impl Rcc {
                     hsi_rdy,
                     h7,
                     family,
+                    has_cfgr2: family == RccFamily::F1
+                        && def
+                            .registers
+                            .iter()
+                            .any(|r| r.name == "CFGR2" && r.offset == 0x2C),
                     hse_hz: if h7 { HSE_H7_HZ } else { HSE_HZ },
                     ..RccBehavior::default()
                 },

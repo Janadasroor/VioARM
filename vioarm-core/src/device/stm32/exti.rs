@@ -69,6 +69,11 @@ struct ExtiBehavior {
     /// STM32U5/L5 EXTI with 16 individual `EXTI0`..`EXTI15` IRQs.
     has_16_irqs: bool,
     has_bank2: bool,
+    /// STM32F3 SVD erratum: Bank 2 registers are at `0x18..0x2C` in the SVD
+    /// instead of RM0316 `0x20..0x34`; remap addresses in `Exti::read/write`.
+    f3_bank2_remap: bool,
+    swier2_off: u32,
+    pr2_off: u32,
 }
 
 impl ExtiBehavior {
@@ -158,13 +163,13 @@ impl Behavior for ExtiBehavior {
             SWIER => view.set(PR, view.get(PR) | (u32::from(val) << shift)),
             // PR is write-1-to-clear: only the written byte's bits clear.
             PR => return view.get(PR) & !(u32::from(val) << shift),
-            SWIER2 if self.has_bank2 => {
-                if let Some(pr2) = view.try_get(PR2) {
-                    view.try_set(PR2, pr2 | (u32::from(val) << shift));
+            off if self.has_bank2 && off == self.swier2_off => {
+                if let Some(pr2) = view.try_get(self.pr2_off) {
+                    view.try_set(self.pr2_off, pr2 | (u32::from(val) << shift));
                 }
             }
-            PR2 if self.has_bank2 => {
-                if let Some(pr2) = view.try_get(PR2) {
+            off if self.has_bank2 && off == self.pr2_off => {
+                if let Some(pr2) = view.try_get(self.pr2_off) {
                     return pr2 & !(u32::from(val) << shift);
                 }
             }
@@ -274,6 +279,17 @@ impl Exti {
         behavior.has_16_irqs = def.irqs.iter().any(|i| i.name == "EXTI15");
         behavior.has_bank2 =
             !behavior.is_h7 && !behavior.is_g0 && def.registers.iter().any(|r| r.name == "PR2");
+        behavior.f3_bank2_remap = behavior.has_bank2
+            && def
+                .registers
+                .iter()
+                .any(|r| r.name == "PR2" && r.offset == 0x2C);
+        behavior.swier2_off = if behavior.f3_bank2_remap {
+            0x28
+        } else {
+            SWIER2
+        };
+        behavior.pr2_off = if behavior.f3_bank2_remap { 0x2C } else { PR2 };
         Self {
             inner: RegisterFile::new(def, behavior),
         }
@@ -300,10 +316,28 @@ impl Peripheral for Exti {
     }
 
     fn read(&mut self, addr: u32) -> Result<u8, BusError> {
+        if self.inner.behavior().f3_bank2_remap {
+            let off = addr.wrapping_sub(self.inner.def().base);
+            if (0x18..0x20).contains(&off) {
+                return Ok(0);
+            }
+            if (0x20..0x38).contains(&off) {
+                return self.inner.read(addr.wrapping_sub(8));
+            }
+        }
         self.inner.read(addr)
     }
 
     fn write(&mut self, addr: u32, val: u8) -> Result<(), BusError> {
+        if self.inner.behavior().f3_bank2_remap {
+            let off = addr.wrapping_sub(self.inner.def().base);
+            if (0x18..0x20).contains(&off) {
+                return Ok(());
+            }
+            if (0x20..0x38).contains(&off) {
+                return self.inner.write(addr.wrapping_sub(8), val);
+            }
+        }
         self.inner.write(addr, val)
     }
 
@@ -347,10 +381,16 @@ impl InterruptSource for Exti {
                 .get(line as usize)
                 .and_then(|n| self.inner.irq_exception(n));
         }
+        if line == 2 {
+            return self
+                .inner
+                .irq_exception("EXTI2")
+                .or_else(|| self.inner.irq_exception("EXTI2_TSC"))
+                .or_else(|| self.inner.irq_exception("EXTI2_TS"));
+        }
         let name = match line {
             0 => "EXTI0",
             1 => "EXTI1",
-            2 => "EXTI2",
             3 => "EXTI3",
             4 => "EXTI4",
             5 => "EXTI9_5",

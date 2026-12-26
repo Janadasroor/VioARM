@@ -10176,16 +10176,21 @@ pub fn stm32f769() -> BoardMemory {
 pub const STM32_F303XE_FLASH_LEN: u32 = 0x0008_0000;
 /// STM32F303xE RAM size in bytes (64 KiB).
 pub const STM32_F303XE_RAM_LEN: u32 = 0x0001_0000;
+/// STM32F303xE CCM SRAM base address (RM0316 §2.2).
+pub const STM32_F303XE_CCM: u32 = 0x1000_0000;
+/// STM32F303xE CCM SRAM size in bytes (16 KiB).
+pub const STM32_F303XE_CCM_LEN: u32 = 0x0000_4000;
 
 /// An STM32F303xE board: the F3 line with `Stm32f303xe` tables.
 #[must_use]
 pub fn stm32f303xe() -> BoardMemory {
     use crate::device::svd::stm32f303xe::Stm32f303xe;
     let backing = FlatMemory::with_layout(
-        &[FLASH, STM32_MAIN_FLASH, RAM],
+        &[FLASH, STM32_MAIN_FLASH, STM32_F303XE_CCM, RAM],
         &[
             STM32_F303XE_FLASH_LEN,
             STM32_F303XE_FLASH_LEN,
+            STM32_F303XE_CCM_LEN,
             STM32_F303XE_RAM_LEN,
         ],
     );
@@ -10417,6 +10422,10 @@ pub fn stm32f303xe() -> BoardMemory {
     }
     if <Stm32f303xe as crate::device::svd::Device>::peripheral("WWDG").is_some() {
         mem.attach(Box::new(Wwdg::for_device::<Stm32f303xe>(watchdog)));
+    }
+    if <Stm32f303xe as crate::device::svd::Device>::peripheral("DBGMCU").is_some() {
+        // RM0316 §34.6.1: DEV_ID = 0x446 for STM32F303xD/E, REV_ID = 0x1000.
+        mem.attach(Box::new(Dbgmcu::new_for::<Stm32f303xe>(0x1000_0446)));
     }
     for p in crate::device::svd::stm32f303xe::PERIPHERALS {
         if p.base >= 0xE000_0000 {

@@ -531,7 +531,7 @@ impl Rtc {
                 .def()
                 .irqs
                 .iter()
-                .find(|i| i.name.contains("ALARM"))
+                .find(|i| i.name.to_ascii_uppercase().contains("ALARM"))
             {
                 return Some(16 + irq.number as u8);
             }
