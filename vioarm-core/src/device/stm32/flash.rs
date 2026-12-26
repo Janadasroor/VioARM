@@ -485,6 +485,13 @@ const F407_SECTORS: [u32; 13] = [
 /// (0x100000..0x200000); we map SNB 16..=27 onto indices 12..=23 (and also accept 12..=23).
 const F429_BANK2_OFFSET: u32 = 0x10_0000;
 
+/// STM32F74x/F75x (1 MiB) and STM32F76x/F77x single-bank (2 MiB) sector boundaries
+/// (RM0385 Table 3 / RM0410 Table 4): 4×32 KiB, 1×128 KiB, 7×256 KiB (12 sectors).
+const F7_SINGLE_BANK_SECTORS: [u32; 13] = [
+    0x00000, 0x08000, 0x10000, 0x18000, 0x20000, 0x40000, 0x80000, 0xC0000, 0x100000, 0x140000,
+    0x180000, 0x1C0000, 0x200000,
+];
+
 /// The F4 flash controller's register side effects: `KEYR` unlock, the
 /// `CR`-driven program/sector/mass-erase protocol against the shared gate, and
 /// `SR` synthesis. The register layout differs from the F1 controller — `ACR`
@@ -501,6 +508,10 @@ struct FlashF4Behavior {
     optsr_prg: u32,
     optsr_cur_swap: bool,
     opt_change_err: bool,
+    /// STM32F74x/F75x/F76x/F77x 256-bit bus single-bank 32/128/256 KiB sector geometry.
+    f7_wide_sectors: bool,
+    /// True once software explicitly wrote `OPTCR@0x14` (tracks F76x/F77x `nDBANK@29` changes).
+    optcr_written: bool,
 }
 
 impl FlashF4Behavior {
@@ -512,6 +523,8 @@ impl FlashF4Behavior {
             optsr_prg: 0,
             optsr_cur_swap: false,
             opt_change_err: false,
+            f7_wide_sectors: false,
+            optcr_written: false,
         }
     }
 
@@ -595,22 +608,36 @@ impl Behavior for FlashF4Behavior {
                     } else if word & CR4_SER != 0 {
                         let region = gate.region;
                         let raw_snb = usize::from(((word >> CR4_SNB_SHIFT) & CR4_SNB_MASK) as u8);
-                        let dual_bank = region.len > F429_BANK2_OFFSET;
-                        let (bank_off, local_snb) = if dual_bank && raw_snb >= 16 {
-                            (
-                                F429_BANK2_OFFSET,
-                                (raw_snb - 16).min(F407_SECTORS.len() - 2),
-                            )
-                        } else if dual_bank && raw_snb >= 12 {
-                            (
-                                F429_BANK2_OFFSET,
-                                (raw_snb - 12).min(F407_SECTORS.len() - 2),
-                            )
+                        let f7_dual_bank = self.f7_wide_sectors
+                            && region.len > F429_BANK2_OFFSET
+                            && self.optcr_written
+                            && view
+                                .try_get(0x14)
+                                .is_some_and(|optcr| optcr & (1 << 29) == 0);
+                        let (base, len) = if self.f7_wide_sectors && !f7_dual_bank {
+                            let idx = raw_snb.min(F7_SINGLE_BANK_SECTORS.len() - 2);
+                            let off = F7_SINGLE_BANK_SECTORS[idx];
+                            let size = F7_SINGLE_BANK_SECTORS[idx + 1] - off;
+                            (region.base + off, size)
                         } else {
-                            (0, raw_snb.min(F407_SECTORS.len() - 2))
+                            let dual_bank = region.len > F429_BANK2_OFFSET;
+                            let (bank_off, local_snb) = if dual_bank && raw_snb >= 16 {
+                                (
+                                    F429_BANK2_OFFSET,
+                                    (raw_snb - 16).min(F407_SECTORS.len() - 2),
+                                )
+                            } else if dual_bank && raw_snb >= 12 {
+                                (
+                                    F429_BANK2_OFFSET,
+                                    (raw_snb - 12).min(F407_SECTORS.len() - 2),
+                                )
+                            } else {
+                                (0, raw_snb.min(F407_SECTORS.len() - 2))
+                            };
+                            let off = F407_SECTORS[local_snb];
+                            let size = F407_SECTORS[local_snb + 1] - off;
+                            (region.base + bank_off + off, size)
                         };
-                        let base = region.base + bank_off + F407_SECTORS[local_snb];
-                        let len = F407_SECTORS[local_snb + 1] - F407_SECTORS[local_snb];
                         gate.eop = true;
                         gate.erase = Some(FlashErase::Range(base, len));
                     }
@@ -622,6 +649,11 @@ impl Behavior for FlashF4Behavior {
                     drop(gate);
                     word
                 }
+            }
+            0x14 => {
+                // `OPTCR@0x14`: track explicit writes so F76x/F77x `nDBANK@29` can select dual-bank.
+                self.optcr_written = true;
+                view.merged(offset, val, shift)
             }
             WRPR => {
                 // H7 `OPTSR_PRG@0x20` shares offset with F4 `WRPR`; detect H7 by
@@ -700,6 +732,7 @@ impl Behavior for FlashF4Behavior {
         self.optsr_prg = 0;
         self.optsr_cur_swap = false;
         self.opt_change_err = false;
+        self.optcr_written = false;
     }
 }
 
@@ -716,10 +749,20 @@ impl FlashF4 {
     /// Panics if `D`'s generated tables do not contain the `FLASH` peripheral.
     #[must_use]
     pub fn for_device<D: Device>(gate: Arc<Mutex<FlashGate>>) -> Self {
-        let def = D::peripheral("FLASH").expect("generated tables contain FLASH");
+        let def = D::peripheral("FLASH")
+            .or_else(|| D::peripheral("Flash"))
+            .expect("generated tables contain FLASH");
         Self {
             inner: RegisterFile::new(def, FlashF4Behavior::new(gate)),
         }
+    }
+
+    /// Select STM32F74x/F75x/F76x/F77x 32/128/256 KiB single-bank sector geometry
+    /// (RM0385 Table 3 / RM0410 Table 4), honoring `OPTCR.nDBANK@29` on 2 MiB parts.
+    #[must_use]
+    pub fn with_f7_wide_sectors(mut self) -> Self {
+        self.inner.behavior_mut().f7_wide_sectors = true;
+        self
     }
 }
 

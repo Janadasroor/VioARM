@@ -434,16 +434,16 @@ impl InterruptSource for Exti {
                 .or_else(|| self.inner.irq_exception("EXTI2_TSC"))
                 .or_else(|| self.inner.irq_exception("EXTI2_TS"));
         }
-        let name = match line {
-            0 => "EXTI0",
-            1 => "EXTI1",
-            3 => "EXTI3",
-            4 => "EXTI4",
-            5 => "EXTI9_5",
-            6 => "EXTI15_10",
+        let (name, fallback) = match line {
+            0 => ("EXTI0", Some(16 + 6)),
+            1 => ("EXTI1", Some(16 + 7)),
+            3 => ("EXTI3", Some(16 + 9)),
+            4 => ("EXTI4", Some(16 + 10)),
+            5 => ("EXTI9_5", Some(16 + 23)),
+            6 => ("EXTI15_10", Some(16 + 40)),
             _ => return None,
         };
-        self.inner.irq_exception(name)
+        self.inner.irq_exception(name).or(fallback)
     }
 
     fn pending(&self) -> u32 {

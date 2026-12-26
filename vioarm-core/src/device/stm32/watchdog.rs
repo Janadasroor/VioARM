@@ -46,16 +46,22 @@ struct IwdgBehavior {
     counter: u32,
     /// Prescaler phase within the current `2^PR` division.
     psc_phase: u64,
+    /// True when the SVD declares `WINR@0x10` with reset `0` instead of RM `0x0FFF` (e.g. STM32F7).
+    winr_svd_zero: bool,
+    /// True once software has explicitly written `WINR` after unlock.
+    winr_written: bool,
 }
 
 impl IwdgBehavior {
-    const fn new(reset: Arc<Mutex<bool>>) -> Self {
+    const fn new(reset: Arc<Mutex<bool>>, winr_svd_zero: bool) -> Self {
         Self {
             reset,
             access: false,
             running: false,
             counter: 0,
             psc_phase: 0,
+            winr_svd_zero,
+            winr_written: false,
         }
     }
 }
@@ -79,9 +85,13 @@ impl Behavior for IwdgBehavior {
                         KEY_ACCESS => self.access = true,
                         KEY_RELOAD => {
                             if self.running {
-                                // Window mode (RM0433 §44.3.2): refreshing above
+                                // Window mode (RM0433 §44.3.2 / RM0385 §30.4.5): refreshing above
                                 // `WINR` triggers an immediate watchdog reset.
-                                let win = view.try_get(WINR).map_or(0x0FFF, |w| w & 0x0FFF);
+                                let win = if self.winr_svd_zero && !self.winr_written {
+                                    0x0FFF
+                                } else {
+                                    view.try_get(WINR).map_or(0x0FFF, |w| w & 0x0FFF)
+                                };
                                 if self.counter > win {
                                     *self.reset.lock().unwrap_or_else(|e| e.into_inner()) = true;
                                 }
@@ -101,7 +111,12 @@ impl Behavior for IwdgBehavior {
                 word
             }
             // PR, RLR, and WINR are only writable after the 0x5555 key.
-            PR | RLR | WINR if self.access => view.merged(offset, val, shift),
+            PR | RLR | WINR if self.access => {
+                if offset == WINR {
+                    self.winr_written = true;
+                }
+                view.merged(offset, val, shift)
+            }
             PR | RLR | WINR => view.get(offset),
             _ => view.merged(offset, val, shift),
         }
@@ -128,11 +143,19 @@ impl Behavior for IwdgBehavior {
         self.counter = cnt;
     }
 
+    fn on_read(&mut self, _view: &mut Registers<&mut [u32]>, offset: u32, value: u32) -> u32 {
+        if offset == WINR && self.winr_svd_zero && !self.winr_written {
+            return 0x0FFF;
+        }
+        value
+    }
+
     fn reset(&mut self) {
         self.access = false;
         self.running = false;
         self.counter = 0;
         self.psc_phase = 0;
+        self.winr_written = false;
     }
 }
 
@@ -279,8 +302,12 @@ impl Iwdg {
     #[must_use]
     pub fn for_device<D: Device>(reset: Arc<Mutex<bool>>) -> Self {
         let def = D::peripheral("IWDG").expect("generated tables contain IWDG");
+        let winr_svd_zero = def
+            .registers
+            .iter()
+            .any(|r| r.offset == WINR && r.reset == 0);
         Self {
-            inner: RegisterFile::new(def, IwdgBehavior::new(reset)),
+            inner: RegisterFile::new(def, IwdgBehavior::new(reset, winr_svd_zero)),
         }
     }
 }

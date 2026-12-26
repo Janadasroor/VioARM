@@ -935,9 +935,7 @@ fn f4gen_full_board<D: crate::device::svd::Device>(
     // DMA request routing: the same board convention as the F407 boards
     // (streams as channels; CHSEL remapping is not modeled).
     let dma_requests = std::sync::Arc::new(std::sync::Mutex::new(DmaRequests::new()));
-    // F767's SVD names the controller `Flash`: no behavior there, the window
-    // stays a latch (same standing as F0 `Flash` boards).
-    if live("FLASH") {
+    if live("FLASH") || live("Flash") {
         mem.attach(Box::new(FlashF4::for_device::<D>(gate)));
     }
     mem.attach(Box::new(Rcc::for_device::<D>().with_clock(clock.clone())));
@@ -967,7 +965,9 @@ fn f4gen_full_board<D: crate::device::svd::Device>(
         (0x4002_1400, "gpiof"),
         (0x4002_1800, "gpiog"),
         (0x4002_1c00, "gpioh"),
-        (0x4002_1e00, "gpioi"),
+        (0x4002_2000, "gpioi"),
+        (0x4002_2400, "gpioj"),
+        (0x4002_2800, "gpiok"),
     ] {
         // A skipped window (die lacks it) never mounts, even as a latch.
         let skipped_base = skip
@@ -1114,6 +1114,12 @@ fn f4gen_full_board<D: crate::device::svd::Device>(
     if live("WWDG") {
         mem.attach(Box::new(Wwdg::for_device::<D>(watchdog)));
     }
+    let name = "LPTIM1";
+    if live(name) {
+        mem.attach(Box::new(crate::device::stm32::lptim::Lptim::new_for::<D>(
+            name,
+        )));
+    }
     for p in latch {
         if p.base >= 0xE000_0000 || skip.contains(&p.name) {
             continue;
@@ -1126,11 +1132,245 @@ fn f4gen_full_board<D: crate::device::svd::Device>(
             )));
         }
     }
-    let name = "LPTIM1";
-    if live(name) {
+    mem.attach(Box::new(Dwt::new()));
+    mem.attach(Box::new(SysTick::new().with_clock(clock.clone())));
+    mem
+}
+
+/// STM32F7 full board constructor (RM0385/RM0410/RM0431): maps ITCM RAM/boot
+/// window (`0x0000_0000`), Flash ITCM alias (`0x0020_0000`), AXIM Flash
+/// (`0x0800_0000`), DTCM+SRAM1+SRAM2 (`0x2000_0000`), and 4 KiB Backup SRAM
+/// (`0x4002_4000`), with F7 Flash geometry, DBGMCU IDCODE, RTC Alarm IRQ
+/// override, GPIOA..K, and LPTIM1 mounted ahead of the fallback latch loop.
+fn f7_full_board<D: crate::device::svd::Device>(
+    flash_len: u32,
+    ram_len: u32,
+    idcode: u32,
+    wide_sectors: bool,
+    skip: &[&str],
+    latch: &'static [crate::device::svd::PeripheralDef],
+) -> BoardMemory {
+    const F7_ITCM_FLASH: u32 = 0x0020_0000;
+    const F7_BKPSRAM: u32 = 0x4002_4000;
+    const F7_BKPSRAM_LEN: u32 = 0x0000_1000;
+    let backing = FlatMemory::with_layout(
+        &[FLASH, F7_ITCM_FLASH, STM32_MAIN_FLASH, RAM, F7_BKPSRAM],
+        &[flash_len, flash_len, flash_len, ram_len, F7_BKPSRAM_LEN],
+    );
+    let gate = std::sync::Arc::new(std::sync::Mutex::new(FlashGate::new(
+        Region::new(STM32_MAIN_FLASH, flash_len),
+        if wide_sectors { 32 * 1024 } else { 16 * 1024 },
+    )));
+    let mut mem = SystemMemory::new(backing);
+    mem.set_flash_gate(gate.clone());
+    let clock = ClockState::shared();
+    mem.set_clock(clock.clone());
+    let live = |name: &str| !skip.contains(&name) && D::peripheral(name).is_some();
+    let dma_requests = std::sync::Arc::new(std::sync::Mutex::new(DmaRequests::new()));
+    if live("FLASH") || live("Flash") {
+        let mut fl = FlashF4::for_device::<D>(gate);
+        if wide_sectors {
+            fl = fl.with_f7_wide_sectors();
+        }
+        mem.attach(Box::new(fl));
+    }
+    mem.attach(Box::new(Rcc::for_device::<D>().with_clock(clock.clone())));
+    if live("PWR") {
+        mem.attach(Box::new(Pwr::new_for::<D>().with_vdd(mem.vdd_handle())));
+    }
+    if live("CRC") {
+        mem.attach(Box::new(Crc::new_for::<D>()));
+    }
+    if live("DAC") {
+        mem.attach(Box::new(
+            Dac::new_for::<D>().with_analog_bus(mem.analog_handle()),
+        ));
+    }
+    if live("RTC") {
+        let mut rtc = Rtc::new_for::<D>();
+        let has_alarm_irq = D::peripheral("RTC").is_some_and(|def| {
+            def.irqs
+                .iter()
+                .any(|i| i.name.to_ascii_uppercase().contains("ALARM"))
+        });
+        if !has_alarm_irq {
+            // RM0410 Table 46: stm32f767 SVD places RTC_ALARM (IRQ 41) on EXTI instead of RTC.
+            rtc = rtc.with_irq(41);
+        }
+        mem.attach(Box::new(rtc));
+    }
+    if live("SDIO") {
+        mem.attach(Box::new(Sdio::new_for::<D>()));
+    }
+    for (base, name) in [
+        (0x4002_0000u32, "gpioa"),
+        (0x4002_0400, "gpiob"),
+        (0x4002_0800, "gpioc"),
+        (0x4002_0c00, "gpiod"),
+        (0x4002_1000, "gpioe"),
+        (0x4002_1400, "gpiof"),
+        (0x4002_1800, "gpiog"),
+        (0x4002_1c00, "gpioh"),
+        (0x4002_2000, "gpioi"),
+        (0x4002_2400, "gpioj"),
+        (0x4002_2800, "gpiok"),
+    ] {
+        let skipped_base = skip
+            .iter()
+            .any(|s| D::peripheral(s).is_some_and(|def| def.base == base));
+        if !skipped_base && D::by_base(base).is_some() && !mem.window_claimed(base) {
+            mem.attach(Box::new(GpioF4::at_in::<D>(base, name)));
+        }
+    }
+    for (ctor, route, peripheral) in [
+        (
+            Usart::for_device::<D> as fn() -> Usart,
+            (1u8, 1u8, 0u8),
+            "USART1",
+        ),
+        (Usart::usart2_for::<D>, (0, 3, 2), "USART2"),
+        (Usart::usart3_for::<D>, (0, 3, 2), "USART3"),
+        (Usart::uart4_for::<D>, (0, 5, 4), "UART4"),
+        (Usart::uart5_for::<D>, (1, 7, 6), "UART5"),
+        (Usart::usart6_for::<D>, (1, 3, 2), "USART6"),
+    ] {
+        if live(peripheral) {
+            mem.attach(Box::new(ctor().with_dma_routed(
+                dma_requests.clone(),
+                route.0,
+                route.1,
+                route.2,
+            )));
+        }
+    }
+    for (ctor, routed, peripheral) in [
+        (Timer::tim1_for::<D> as fn() -> Timer, true, "TIM1"),
+        (Timer::tim2_for::<D>, true, "TIM2"),
+        (Timer::tim4_for::<D>, true, "TIM4"),
+        (Timer::tim5_for::<D>, false, "TIM5"),
+        (Timer::tim6_for::<D>, false, "TIM6"),
+        (Timer::tim7_for::<D>, false, "TIM7"),
+    ] {
+        if live(peripheral) {
+            let timer = ctor();
+            mem.attach(Box::new(if routed {
+                timer.with_dma_update(dma_requests.clone(), 0, 6)
+            } else {
+                timer
+            }));
+        }
+    }
+    for name in ["TIM8", "TIM9", "TIM10", "TIM11", "TIM12", "TIM13", "TIM14"] {
+        if live(name) {
+            if let Some(def) = D::peripheral(name) {
+                if !mem.window_claimed(def.base) {
+                    mem.attach(Box::new(
+                        crate::device::stm32::timer::Timer::new_for_name::<D>(name),
+                    ));
+                }
+            }
+        }
+    }
+    if live("LPTIM1") {
         mem.attach(Box::new(crate::device::stm32::lptim::Lptim::new_for::<D>(
-            name,
+            "LPTIM1",
         )));
+    }
+    if live("EXTI") {
+        mem.attach(Box::new(Exti::for_device::<D>()));
+    }
+    if live("SYSCFG") {
+        mem.attach(Box::new(Syscfg::for_device::<D>()));
+    }
+    if D::peripheral("ADC_Common").is_some() {
+        let adc_common = std::sync::Arc::new(std::sync::Mutex::new(AdcCommonState::default()));
+        mem.attach(Box::new(AdcCommon::adc_common_for::<D>(adc_common.clone())));
+        for (ctor, peripheral) in [
+            (Adc::adc1_for::<D> as fn() -> Adc, "ADC1"),
+            (Adc::adc2_for::<D>, "ADC2"),
+            (Adc::adc3_for::<D>, "ADC3"),
+        ] {
+            if live(peripheral) {
+                mem.attach(Box::new(ctor().with_common(adc_common.clone()).with_dma(
+                    dma_requests.clone(),
+                    0,
+                    7,
+                )));
+            }
+        }
+    }
+    for (ctor, route, peripheral) in [
+        (Spi::spi1_for::<D> as fn() -> Spi, (0u8, 1u8, 0u8), "SPI1"),
+        (Spi::spi2_for::<D>, (1, 5, 4), "SPI2"),
+        (Spi::spi3_for::<D>, (1, 5, 4), "SPI3"),
+    ] {
+        if live(peripheral) {
+            mem.attach(Box::new(ctor().with_dma(
+                Some((dma_requests.clone(), route.0, route.1)),
+                Some((dma_requests.clone(), route.0, route.2)),
+            )));
+        }
+    }
+    for (ctor, peripheral) in [
+        (I2c::for_device::<D> as fn() -> I2c, "I2C1"),
+        (I2c::i2c2_for::<D>, "I2C2"),
+        (I2c::i2c3_for::<D>, "I2C3"),
+    ] {
+        if live(peripheral) {
+            mem.attach(Box::new(ctor()));
+        }
+    }
+    if live("CAN1") {
+        mem.attach(Box::new(Can::can1_for::<D>()));
+    }
+    if live("CAN2") {
+        mem.attach(Box::new(Can::can2_for::<D>()));
+    }
+    if live("OTG_FS_GLOBAL") {
+        mem.attach(Box::new(Usb::otg_fs_for::<D>()));
+    }
+    if live("OTG_HS_GLOBAL") {
+        mem.attach(Box::new(Usb::otg_hs_for::<D>()));
+    }
+    if live("Ethernet_MAC") {
+        let eth_mailbox = std::sync::Arc::new(std::sync::Mutex::new(EthMailbox::default()));
+        mem.set_eth_mailbox(eth_mailbox.clone());
+        mem.attach(Box::new(Eth::for_device::<D>(eth_mailbox)));
+    }
+    let dma = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    mem.set_dma_mailbox(dma.clone());
+    if live("DMA1") {
+        mem.attach(Box::new(
+            DmaF4::dma1_for::<D>(dma.clone()).with_requests(dma_requests.clone(), 0),
+        ));
+    }
+    if live("DMA2") {
+        mem.attach(Box::new(
+            DmaF4::dma2_for::<D>(dma).with_requests(dma_requests.clone(), 1),
+        ));
+    }
+    let watchdog = std::sync::Arc::new(std::sync::Mutex::new(false));
+    mem.set_watchdog_reset(watchdog.clone());
+    if live("IWDG") {
+        mem.attach(Box::new(Iwdg::for_device::<D>(watchdog.clone())));
+    }
+    if live("WWDG") {
+        mem.attach(Box::new(Wwdg::for_device::<D>(watchdog)));
+    }
+    if live("DBGMCU") || live("DBG") {
+        mem.attach(Box::new(Dbgmcu::new_for::<D>(idcode)));
+    }
+    for p in latch {
+        if p.base >= 0xE000_0000 || skip.contains(&p.name) {
+            continue;
+        }
+        if !mem.window_claimed(p.base) {
+            mem.attach(Box::new(crate::device::svd::RegisterFile::<
+                crate::device::svd::NoBehavior,
+            >::new(
+                p, crate::device::svd::NoBehavior
+            )));
+        }
     }
     mem.attach(Box::new(Dwt::new()));
     mem.attach(Box::new(SysTick::new().with_clock(clock.clone())));
@@ -4864,25 +5104,29 @@ pub const STM32_F746_RAM_LEN: u32 = 0x0005_0000;
 #[must_use]
 /// Construct the `stm32f746` (M7) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f746() -> BoardMemory {
-    // F7 high line (M7) on own tables.
-    f4gen_full_board::<crate::device::svd::stm32f746::Stm32f746>(
+    // F7 high line (M7) on own tables (RM0385 DEV_ID 0x449).
+    f7_full_board::<crate::device::svd::stm32f746::Stm32f746>(
         STM32_F746_FLASH_LEN,
         STM32_F746_RAM_LEN,
+        0x1000_6449,
+        true,
         &[],
         crate::device::svd::stm32f746::PERIPHERALS,
     )
 }
 /// STM32F756 flash length in bytes.
-pub const STM32_F756_FLASH_LEN: u32 = 0x0020_0000;
+pub const STM32_F756_FLASH_LEN: u32 = 0x0010_0000;
 /// STM32F756 RAM length in bytes.
 pub const STM32_F756_RAM_LEN: u32 = 0x0005_0000;
 #[must_use]
 /// Construct the `stm32f756` (M7) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f756() -> BoardMemory {
-    // F7 high line (M7) on own F746 tables.
-    f4gen_full_board::<crate::device::svd::stm32f746::Stm32f746>(
+    // F7 high line (M7) on own F746 tables (RM0385 DEV_ID 0x449).
+    f7_full_board::<crate::device::svd::stm32f746::Stm32f746>(
         STM32_F756_FLASH_LEN,
         STM32_F756_RAM_LEN,
+        0x1000_6449,
+        true,
         &[],
         crate::device::svd::stm32f746::PERIPHERALS,
     )
@@ -4944,14 +5188,16 @@ pub fn stm32f446() -> BoardMemory {
 /// STM32F722 flash length in bytes.
 pub const STM32_F722_FLASH_LEN: u32 = 0x0008_0000;
 /// STM32F722 RAM length in bytes.
-pub const STM32_F722_RAM_LEN: u32 = 0x0002_0000;
+pub const STM32_F722_RAM_LEN: u32 = 0x0004_0000;
 #[must_use]
 /// Construct the `stm32f722` (M7) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f722() -> BoardMemory {
-    // F7 value line (M7) on own tables.
-    f4gen_full_board::<crate::device::svd::stm32f722::Stm32f722>(
+    // F7 value line (M7) on own tables (RM0431 DEV_ID 0x452).
+    f7_full_board::<crate::device::svd::stm32f722::Stm32f722>(
         STM32_F722_FLASH_LEN,
         STM32_F722_RAM_LEN,
+        0x1000_6452,
+        false,
         &[],
         crate::device::svd::stm32f722::PERIPHERALS,
     )
@@ -4972,10 +5218,12 @@ pub const STM32_F765_RAM_LEN: u32 = 0x0008_0000;
 #[must_use]
 /// Construct the `stm32f765` (M7) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f765() -> BoardMemory {
-    // F7 high line (M7) on own F746 tables; no dual-ADC common block.
-    f4gen_full_board::<crate::device::svd::stm32f746::Stm32f746>(
+    // F7 high line (M7) on own F746 tables (RM0410 DEV_ID 0x451).
+    f7_full_board::<crate::device::svd::stm32f746::Stm32f746>(
         STM32_F765_FLASH_LEN,
         STM32_F765_RAM_LEN,
+        0x1000_6451,
+        true,
         &["C_ADC"],
         crate::device::svd::stm32f746::PERIPHERALS,
     )
@@ -5471,10 +5719,12 @@ pub const STM32_F723_RAM_LEN: u32 = 0x0005_0000;
 #[must_use]
 /// Construct the `stm32f723` (M7) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f723() -> BoardMemory {
-    // F7 value line (M7) on own tables.
-    f4gen_full_board::<crate::device::svd::stm32f722::Stm32f722>(
+    // F7 value line (M7) on own tables (RM0431 DEV_ID 0x452).
+    f7_full_board::<crate::device::svd::stm32f722::Stm32f722>(
         STM32_F723_FLASH_LEN,
         STM32_F723_RAM_LEN,
+        0x1000_6452,
+        false,
         &[],
         crate::device::svd::stm32f722::PERIPHERALS,
     )
@@ -5607,14 +5857,16 @@ pub fn stm32l062() -> BoardMemory {
 /// STM32F730 flash length in bytes.
 pub const STM32_F730_FLASH_LEN: u32 = 0x0001_0000;
 /// STM32F730 RAM length in bytes.
-pub const STM32_F730_RAM_LEN: u32 = 0x0000_4000;
+pub const STM32_F730_RAM_LEN: u32 = 0x0004_0000;
 #[must_use]
 /// Construct the `stm32f730` (M7) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f730() -> BoardMemory {
-    // F730 (M7) on own tables.
-    f4gen_full_board::<crate::device::svd::stm32f730::Stm32f730>(
+    // F730 (M7) on own tables (RM0431 DEV_ID 0x452).
+    f7_full_board::<crate::device::svd::stm32f730::Stm32f730>(
         STM32_F730_FLASH_LEN,
         STM32_F730_RAM_LEN,
+        0x1000_6452,
+        false,
         &[],
         crate::device::svd::stm32f730::PERIPHERALS,
     )
@@ -5714,16 +5966,18 @@ pub fn stm32l151() -> BoardMemory {
     stm32l476()
 }
 /// STM32F777 flash length in bytes.
-pub const STM32_F777_FLASH_LEN: u32 = 0x0008_0000;
+pub const STM32_F777_FLASH_LEN: u32 = 0x0020_0000;
 /// STM32F777 RAM length in bytes.
 pub const STM32_F777_RAM_LEN: u32 = 0x0008_0000;
 #[must_use]
 /// Construct the `stm32f777` (M7) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f777() -> BoardMemory {
-    // F7 high line, large (M7, Ethernet) on own F767 tables.
-    f4gen_full_board::<crate::device::svd::stm32f767::Stm32f767>(
+    // F7 high line, large (M7, Ethernet) on own F767 tables (RM0410 DEV_ID 0x451).
+    f7_full_board::<crate::device::svd::stm32f767::Stm32f767>(
         STM32_F777_FLASH_LEN,
         STM32_F777_RAM_LEN,
+        0x1000_6451,
+        true,
         &[],
         crate::device::svd::stm32f767::PERIPHERALS,
     )
@@ -5810,10 +6064,12 @@ pub const STM32_F732_RAM_LEN: u32 = 0x0004_0000;
 #[must_use]
 /// Construct the `stm32f732` (M7) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f732() -> BoardMemory {
-    // F7 value line (M7) on own tables.
-    f4gen_full_board::<crate::device::svd::stm32f722::Stm32f722>(
+    // F7 value line (M7) on own tables (RM0431 DEV_ID 0x452).
+    f7_full_board::<crate::device::svd::stm32f722::Stm32f722>(
         STM32_F732_FLASH_LEN,
         STM32_F732_RAM_LEN,
+        0x1000_6452,
+        false,
         &[],
         crate::device::svd::stm32f722::PERIPHERALS,
     )
@@ -6048,10 +6304,12 @@ pub const STM32_F745_RAM_LEN: u32 = 0x0004_0000;
 #[must_use]
 /// Construct the `stm32f745` (M7) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f745() -> BoardMemory {
-    // F7 high line (M7) on own F746 tables.
-    f4gen_full_board::<crate::device::svd::stm32f746::Stm32f746>(
+    // F7 high line (M7) on own F746 tables (RM0385 DEV_ID 0x449).
+    f7_full_board::<crate::device::svd::stm32f746::Stm32f746>(
         STM32_F745_FLASH_LEN,
         STM32_F745_RAM_LEN,
+        0x1000_6449,
+        true,
         &[],
         crate::device::svd::stm32f746::PERIPHERALS,
     )
@@ -10314,10 +10572,12 @@ pub const STM32_F767_RAM_LEN: u32 = 0x0008_0000;
 #[must_use]
 /// Construct the `stm32f767` (M7) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f767() -> BoardMemory {
-    // F7 high line, large (M7, Ethernet) on own tables.
-    f4gen_full_board::<crate::device::svd::stm32f767::Stm32f767>(
+    // F7 high line, large (M7, Ethernet) on own tables (RM0410 DEV_ID 0x451).
+    f7_full_board::<crate::device::svd::stm32f767::Stm32f767>(
         STM32_F767_FLASH_LEN,
         STM32_F767_RAM_LEN,
+        0x1000_6451,
+        true,
         &[],
         crate::device::svd::stm32f767::PERIPHERALS,
     )
@@ -10382,11 +10642,13 @@ pub const STM32_F769_RAM_LEN: u32 = 0x0008_0000;
 #[must_use]
 /// Construct the `stm32f769` (M7) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32f769() -> BoardMemory {
-    // F769 (M7) on F767 tables; DBG/LTDC renamed DBGMCU/LTCD there.
-    f4gen_full_board::<crate::device::svd::stm32f767::Stm32f767>(
+    // F769 (M7) on F767 tables (RM0410 DEV_ID 0x451).
+    f7_full_board::<crate::device::svd::stm32f767::Stm32f767>(
         STM32_F769_FLASH_LEN,
         STM32_F769_RAM_LEN,
-        &["DBGMCU", "LTCD"],
+        0x1000_6451,
+        true,
+        &["LTCD"],
         crate::device::svd::stm32f767::PERIPHERALS,
     )
 }

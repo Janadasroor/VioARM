@@ -47,7 +47,9 @@ impl Dbgmcu {
     /// peripheral.
     #[must_use]
     pub fn new_for<D: Device>(idcode: u32) -> Self {
-        let def = D::peripheral("DBGMCU").expect("generated tables contain DBGMCU");
+        let def = D::peripheral("DBGMCU")
+            .or_else(|| D::peripheral("DBG"))
+            .expect("generated tables contain DBGMCU/DBG");
         Self {
             inner: RegisterFile::new(def, DbgmcuBehavior { idcode }),
         }
