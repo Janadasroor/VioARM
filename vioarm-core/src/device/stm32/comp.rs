@@ -307,7 +307,11 @@ impl Comp {
         let def = D::peripheral("COMP")
             .or_else(|| D::peripheral("COMP1"))
             .expect("COMP/comp peripheral");
-        let is_h7 = def.name == "COMP1";
+        let is_h7 = def.name == "COMP1"
+            || def
+                .registers
+                .iter()
+                .any(|r| r.name == "COMP_CFGR1" || r.name == "CFGR1");
         let is_g0 = !is_h7 && def.registers.iter().any(|r| r.name == "COMP1_CSR");
         let g0_slots: Vec<u32> = if is_g0 {
             def.registers

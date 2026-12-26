@@ -2050,8 +2050,18 @@ fn m33_full_board<D: crate::device::svd::Device>(
     if live("TAMP") {
         mem.attach(Box::new(Tamp::new_for::<D>()));
     }
-    if live("SYSCFG") {
+    if live("SYSCFG") || live("SBS") {
         mem.attach(Box::new(Syscfg::for_device::<D>()));
+    }
+    if live("ICACHE") {
+        mem.attach(Box::new(crate::device::stm32::cache::Cache::new_for::<D>(
+            "ICACHE", "icache",
+        )));
+    }
+    if live("DCACHE") {
+        mem.attach(Box::new(crate::device::stm32::cache::Cache::new_for::<D>(
+            "DCACHE", "dcache",
+        )));
     }
     for (base, name) in [
         (0x4202_0000u32, "gpioa"),
@@ -2322,16 +2332,51 @@ fn m33_full_board<D: crate::device::svd::Device>(
     if live("DCMI") {
         mem.attach(Box::new(crate::device::stm32::dcmi::Dcmi::new_for::<D>()));
     }
-    if live("ADC1")
-        && D::peripheral("ADC1").is_some_and(|def| {
+    let adc_common_state = if live("ADCC") {
+        let state = Arc::new(Mutex::new(AdcCommonState::default()));
+        mem.attach(Box::new(AdcCommon::adcc_for::<D>(state.clone())));
+        Some(state)
+    } else {
+        None
+    };
+    let adc1_name = if live("ADC1") {
+        Some("ADC1")
+    } else if live("ADC") {
+        Some("ADC")
+    } else {
+        None
+    };
+    if let Some(p) = adc1_name {
+        if D::peripheral(p).is_some_and(|def| {
+            def.registers
+                .iter()
+                .any(|r| r.name == "CR" || r.name == "CR2" || r.name == "ADC_CR")
+        }) {
+            let mut adc = Adc::adc1_for::<D>().with_analog_bus(mem.analog_handle());
+            if let Some(ref st) = adc_common_state {
+                adc = adc.with_common(st.clone());
+            }
+            if is_h5_rcc {
+                adc = adc.with_dma(dma_requests.clone(), DmaRequests::DMAMUX_BUS, 0);
+            }
+            mem.attach(Box::new(adc));
+        }
+    }
+    if live("ADC2")
+        && D::peripheral("ADC2").is_some_and(|def| {
             def.registers
                 .iter()
                 .any(|r| r.name == "CR" || r.name == "CR2" || r.name == "ADC_CR")
         })
     {
-        mem.attach(Box::new(
-            Adc::adc1_for::<D>().with_analog_bus(mem.analog_handle()),
-        ));
+        let mut adc = Adc::adc2_for::<D>().with_analog_bus(mem.analog_handle());
+        if let Some(ref st) = adc_common_state {
+            adc = adc.with_common(st.clone());
+        }
+        if is_h5_rcc {
+            adc = adc.with_dma(dma_requests.clone(), DmaRequests::DMAMUX_BUS, 1);
+        }
+        mem.attach(Box::new(adc));
     }
     if live("ADC4")
         && D::peripheral("ADC4").is_some_and(|def| {
@@ -2344,14 +2389,35 @@ fn m33_full_board<D: crate::device::svd::Device>(
             Adc::adc4_for::<D>().with_analog_bus(mem.analog_handle()),
         ));
     }
-    if live("DAC1") {
-        mem.attach(Box::new(
-            Dac::dac_for::<D>("DAC1", "dac1").with_analog_bus(mem.analog_handle()),
-        ));
+    if live("DAC1") || live("DAC") {
+        let p = if live("DAC1") { "DAC1" } else { "DAC" };
+        let mut dac = Dac::dac_for::<D>(p, "dac1").with_analog_bus(mem.analog_handle());
+        if is_h5_rcc {
+            dac = dac.with_dma_routes(
+                dma_requests.clone(),
+                &[(DmaRequests::DMAMUX_BUS, 2)],
+                &[(DmaRequests::DMAMUX_BUS, 3)],
+            );
+        }
+        mem.attach(Box::new(dac));
     }
-    if live("OPAMP") {
+    if live("OPAMP") || live("OPAMP1") {
         mem.attach(Box::new(
             Opamp::new_for::<D>().with_bus(mem.analog_handle()),
+        ));
+    }
+    if live("CRS") {
+        mem.attach(Box::new(crate::device::stm32::crs::Crs::new_for::<D>()));
+    }
+    if is_h5_rcc && live("AES") {
+        mem.attach(Box::new(crate::device::stm32::aes::Aes::new_for::<D>()));
+    }
+    if is_h5_rcc && live("SAES") {
+        mem.attach(Box::new(crate::device::stm32::aes::Aes::saes_for::<D>()));
+    }
+    if is_h5_rcc && live("OTFDEC") {
+        mem.attach(Box::new(
+            crate::device::stm32::otfdec::Otfdec::new_for::<D>(),
         ));
     }
     if live("COMP") {

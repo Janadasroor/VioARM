@@ -27,6 +27,8 @@ pub struct Syscfg {
     /// `CMP_PD@0` and mirror it to `READY@8` (RM0385/RM0410 §8.2.7).
     has_ro_cmpcr: bool,
     cmp_pd: bool,
+    /// True when the SVD is STM32H5 `SBS` with `SBS_CCCSR@0x110` (`EN1@0->RDY1@8`, `EN2@2->RDY2@9`).
+    has_sbs_cccsr: bool,
 }
 
 impl Syscfg {
@@ -51,7 +53,8 @@ impl Syscfg {
         // `SYSCFG_COMP` window; same latch contract either way.
         let def = D::peripheral("SYSCFG")
             .or_else(|| D::peripheral("SYSCFG_COMP"))
-            .expect("generated tables contain SYSCFG");
+            .or_else(|| D::peripheral("SBS"))
+            .expect("generated tables contain SYSCFG/SBS");
         let mut lo = u32::MAX;
         let mut hi = 0u32;
         for r in def.registers {
@@ -68,11 +71,16 @@ impl Syscfg {
                 && r.offset == 0x20
                 && matches!(r.access, crate::device::svd::Access::ReadOnly)
         });
+        let has_sbs_cccsr = def
+            .registers
+            .iter()
+            .any(|r| r.name == "SBS_CCCSR" && r.offset == 0x110);
         Self {
             inner: RegisterFile::new(def, NoBehavior),
             window,
             has_ro_cmpcr,
             cmp_pd: false,
+            has_sbs_cccsr,
         }
     }
 }
@@ -97,6 +105,26 @@ impl Peripheral for Syscfg {
             if (0x20..0x24).contains(&off) {
                 let word: u32 = if self.cmp_pd { (1 << 0) | (1 << 8) } else { 0 };
                 return Ok(((word >> ((off - 0x20) * 8)) & 0xFF) as u8);
+            }
+        }
+        if self.has_sbs_cccsr {
+            let base = self.inner.ranges()[0].base;
+            let off = addr.wrapping_sub(base);
+            if off == 0x111 {
+                // RM0481 §12.4.12: RDY1@8 mirrors EN1@0, RDY2@9 mirrors EN2@2.
+                let b0 = self.inner.read(base + 0x110)?;
+                let mut b1 = self.inner.read(addr)?;
+                if b0 & (1 << 0) != 0 {
+                    b1 |= 1 << 0; // RDY1 (bit 8)
+                } else {
+                    b1 &= !(1 << 0);
+                }
+                if b0 & (1 << 2) != 0 {
+                    b1 |= 1 << 1; // RDY2 (bit 9)
+                } else {
+                    b1 &= !(1 << 1);
+                }
+                return Ok(b1);
             }
         }
         self.inner.read(addr)

@@ -15,6 +15,7 @@ pub mod aes;
 pub mod afio;
 pub mod bkp;
 pub mod ble;
+pub mod cache;
 pub mod can;
 pub mod ccu;
 pub mod cec;

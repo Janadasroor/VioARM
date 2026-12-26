@@ -928,6 +928,19 @@ impl Aes {
         }
     }
 
+    /// Secure AES (`SAES`) on a chip's own tables (e.g. STM32H533/U585).
+    ///
+    /// # Panics
+    /// Panics if `D`'s generated tables do not contain `SAES`.
+    #[must_use]
+    pub fn saes_for<D: Device>() -> Self {
+        let def = D::peripheral("SAES").expect("generated tables contain SAES");
+        let behavior = Self::behavior_for(def);
+        Self {
+            inner: RegisterFile::new(def, behavior),
+        }
+    }
+
     /// Manual U5 AES at `0x420C_0000` (IRQ 93) when SVD lacks the entry.
     /// Same layout the U585 SVD describes, with `KEYR4-7` for 256-bit keys.
     #[must_use]

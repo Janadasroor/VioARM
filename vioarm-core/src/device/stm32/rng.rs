@@ -240,17 +240,17 @@ impl Rng {
     /// with `RNGEN`/`IE`/`CED` and `DRDY`/`CECS`/`SECS`/`CEIS`/`SEIS`),
     /// falling back to the F4/H7 layout.
     fn behavior_for(def: &'static PeripheralDef) -> RngBehavior {
-        let reg = |name: &str, fb: u32| {
-            def.registers
-                .iter()
-                .find(|r| r.name == name)
-                .map(|r| r.offset)
-                .unwrap_or(fb)
+        let find_reg = |name: &str| {
+            def.registers.iter().find(|r| {
+                r.name == name
+                    || r.name
+                        .strip_prefix("RNG_")
+                        .is_some_and(|stripped| stripped == name)
+            })
         };
-        let bit = |reg: &str, field: &str, fb: u32| {
-            def.registers
-                .iter()
-                .find(|r| r.name == reg)
+        let reg = |name: &str, fb: u32| find_reg(name).map(|r| r.offset).unwrap_or(fb);
+        let bit = |reg_name: &str, field: &str, fb: u32| {
+            find_reg(reg_name)
                 .and_then(|r| r.fields.iter().find(|f| f.name == field))
                 .map(|f| 1u32 << f.offset)
                 .unwrap_or(fb)

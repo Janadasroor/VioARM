@@ -837,7 +837,12 @@ impl Adc {
     /// Panics if `D`'s generated tables do not contain the `ADC1` peripheral.
     #[must_use]
     pub fn adc1_for<D: Device>() -> Self {
-        Self::for_device::<D>("ADC1", "adc1")
+        let periph = if D::peripheral("ADC1").is_some() {
+            "ADC1"
+        } else {
+            "ADC"
+        };
+        Self::for_device::<D>(periph, "adc1")
     }
 
     /// The F103 `ADC2` at `0x4001_2800`: shares IRQ 18 with `ADC1`.
@@ -1085,6 +1090,11 @@ impl AdcCommon {
     pub fn adc_common_for<D: Device>(state: Arc<Mutex<AdcCommonState>>) -> Self {
         Self::for_device::<D>("ADC_Common", "adc_common", state)
     }
+    /// H5 `ADCC` common block shared by `ADC1`/`ADC2`.
+    #[must_use]
+    pub fn adcc_for<D: Device>(state: Arc<Mutex<AdcCommonState>>) -> Self {
+        Self::for_device::<D>("ADCC", "adcc", state)
+    }
     /// H7 `ADC12_Common` (also covers `ADC3_Common` layout).
     #[must_use]
     pub fn adc12_common_for<D: Device>(state: Arc<Mutex<AdcCommonState>>) -> Self {
@@ -1143,17 +1153,17 @@ impl AdcCommon {
         let ccr = def
             .registers
             .iter()
-            .find(|r| r.name == "CCR")
+            .find(|r| r.name == "CCR" || r.name == "ADC_CCR")
             .expect("common has CCR");
         let csr = def
             .registers
             .iter()
-            .find(|r| r.name == "CSR")
+            .find(|r| r.name == "CSR" || r.name == "ADC_CSR")
             .expect("common has CSR");
         let cdr = def
             .registers
             .iter()
-            .find(|r| r.name == "CDR")
+            .find(|r| r.name == "CDR" || r.name == "ADC_CDR")
             .expect("common has CDR");
         let dual_field = ccr
             .fields
@@ -1303,7 +1313,7 @@ fn config_from(def: &'static PeripheralDef) -> AdcConfig {
     let cfgr = def
         .registers
         .iter()
-        .find(|r| matches!(r.name, "CFGR" | "CFGR1" | "ADC_CFGR1"));
+        .find(|r| matches!(r.name, "CFGR" | "CFGR1" | "ADC_CFGR" | "ADC_CFGR1"));
     let has_dmngt = cfgr.is_some_and(|r| r.fields.iter().any(|f| f.name == "DMNGT"));
     let (align_reg_off, align_bit) = if is_v3 || has_chselr {
         cfgr.and_then(|r| {

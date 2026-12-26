@@ -755,7 +755,7 @@ impl Hash {
     #[must_use]
     pub fn layout_matches(def: &'static PeripheralDef) -> bool {
         Self::algo_split(def).is_some()
-            && [CR, DIN, STR, HRA0, IMR, SR, HR0]
+            && [CR, DIN, STR, IMR, SR, HR0]
                 .iter()
                 .all(|off| def.registers.iter().any(|r| r.offset == *off))
     }
@@ -775,7 +775,7 @@ impl Hash {
                 f.name == name && u32::from(f.offset) == bit && u32::from(f.width) == width
             })
         };
-        if has(CR, "ALGO", ALGO_SHIFT, 2) {
+        if has(CR, "ALGO", ALGO_SHIFT, 2) || has(CR, "ALGO", ALGO_SHIFT, 4) {
             Some(false)
         } else if has(CR, "ALGO0", 7, 1) && has(CR, "ALGO1", 18, 1) {
             Some(true)
@@ -1079,19 +1079,15 @@ mod tests {
     }
 
     #[test]
-    fn probe_accepts_u5_wba_and_rejects_h5() {
+    fn probe_accepts_u5_wba_and_h5() {
         use crate::device::svd::stm32h563::Stm32h563;
         use crate::device::svd::stm32u5g9::Stm32u5g9;
         use crate::device::svd::stm32wba55::Stm32wba55;
-        use crate::device::svd::Device;
         assert!(Hash::new_for_opt::<Stm32u575>().is_some(), "U575");
         assert!(Hash::new_for_opt::<Stm32u5g9>().is_some(), "U5G9");
         assert!(Hash::new_for_opt::<Stm32l562>().is_some(), "L562");
         assert!(Hash::new_for_opt::<Stm32wba55>().is_some(), "WBA55");
-        assert!(
-            Stm32h563::peripheral("HASH").is_some_and(|p| !Hash::layout_matches(p)),
-            "H5 stays a latch"
-        );
+        assert!(Hash::new_for_opt::<Stm32h563>().is_some(), "H563");
     }
 
     fn unhex(s: &str) -> Vec<u8> {
