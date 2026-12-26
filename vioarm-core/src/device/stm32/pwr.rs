@@ -31,6 +31,9 @@ struct PwrBehavior {
     has_flash_rdy: bool,
     /// STM32U5 PWR (`PWR_VOSR@0x0C`, `PWR_SVMCR@0x10`, `PWR_SR@0x38`, `PWR_SVMSR@0x3C`).
     is_u5: bool,
+    /// STM32H5 PWR (RM0481/RM0492): `PMCR@0x00`, `PMSR@0x04`, `VOSCR@0x10`,
+    /// `VOSSR@0x14` (`VOSRDY@3`, `ACTVOSRDY@13`, `ACTVOS[15:14]`), `WUSCR@0x40`/`WUSR@0x44`.
+    is_h5: bool,
     /// F7 layout (`CR1@0x00`/`CSR1@0x04`/`CR2@0x08`/`CSR2@0x0C`): CR1 bit 2 is reserved,
     /// and `CR2[5:0]` (`CWUPF1..6`) W1C-clears `CSR2[5:0]` (`WUPF1..6`).
     is_f7: bool,
@@ -77,6 +80,25 @@ impl Behavior for PwrBehavior {
         val: u8,
         shift: u32,
     ) -> u32 {
+        if self.is_h5 {
+            let word = view.merged(offset, val, shift);
+            // RM0481 §10.10.1: PMCR@0x00 CSSF@7 W1 clears PMSR@0x04 STOPF@5 & SBF@6.
+            if offset == 0x00 && (u32::from(val) << shift) & (1 << 7) != 0 {
+                if let Some(pmsr) = view.try_get(0x04) {
+                    view.try_set(0x04, pmsr & !((1 << 5) | (1 << 6)));
+                }
+                return word & !(1 << 7);
+            }
+            // RM0481 §10.10.15: WUSCR@0x40 W1C clears WUSR@0x44 wakeup flags.
+            if offset == 0x40 {
+                let clr = u32::from(val) << shift;
+                if let Some(wusr) = view.try_get(0x44) {
+                    view.try_set(0x44, wusr & !clr);
+                }
+                return 0;
+            }
+            return word;
+        }
         if self.is_u5 {
             let word = view.merged(offset, val, shift);
             // RM0456 §10.8.15: PWR_SR@0x38 CSSF@0 W1 clears STOPF@1 and SBF@2.
@@ -166,6 +188,17 @@ impl Behavior for PwrBehavior {
     }
 
     fn on_read(&mut self, view: &mut Registers<&mut [u32]>, offset: u32, value: u32) -> u32 {
+        if self.is_h5 {
+            return match offset {
+                // RM0481 §10.10.5: VOSSR@0x14 VOSRDY@3=1, ACTVOSRDY@13=1,
+                // ACTVOS[15:14] mirrors VOSCR@0x10 VOS[5:4].
+                0x14 => {
+                    let vos = (view.try_get(0x10).unwrap_or(0) >> 4) & 0x3;
+                    (value & !(0x3 << 14)) | (vos << 14) | (1 << 3) | (1 << 13)
+                }
+                _ => value,
+            };
+        }
         if self.is_u5 {
             return match offset {
                 // RM0456 §10.8.4: VOSR@0x0C VOSRDY@15=1, BOOSTRDY@14 follows BOOSTEN@18.
@@ -299,17 +332,24 @@ impl Pwr {
     pub fn new_for<D: Device>() -> Self {
         let def = D::peripheral("PWR").expect("generated tables contain PWR");
         let mut behavior = PwrBehavior::default();
-        behavior.is_u5 = def
+        behavior.is_h5 = def
             .registers
             .iter()
-            .any(|r| r.name == "PWR_VOSR" || r.name == "VOSR");
-        behavior.is_h7 = !behavior.is_u5 && def.registers.iter().any(|r| r.name == "D3CR");
+            .any(|r| r.name == "PWR_VOSCR" || r.name == "VOSCR");
+        behavior.is_u5 = !behavior.is_h5
+            && def
+                .registers
+                .iter()
+                .any(|r| r.name == "PWR_VOSR" || r.name == "VOSR");
+        behavior.is_h7 =
+            !behavior.is_h5 && !behavior.is_u5 && def.registers.iter().any(|r| r.name == "D3CR");
         let sr2 = def
             .registers
             .iter()
             .find(|r| r.name == "SR2" || r.name == "PWR_SR2");
-        behavior.is_sr2 = !behavior.is_u5 && !behavior.is_h7 && sr2.is_some();
-        behavior.is_f7 = !behavior.is_u5
+        behavior.is_sr2 = !behavior.is_h5 && !behavior.is_u5 && !behavior.is_h7 && sr2.is_some();
+        behavior.is_f7 = !behavior.is_h5
+            && !behavior.is_u5
             && !behavior.is_h7
             && !behavior.is_sr2
             && def

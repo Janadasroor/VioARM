@@ -29,10 +29,13 @@ const IPR: u32 = 0xE000_E400;
 /// unaffected.
 pub(crate) const PRIO_MASK: u8 = 0xF0;
 
-/// Three 32-bit words cover lines 0..95 (the range the F1/F4 lines need).
-const WORDS: u32 = 3;
-const BANK_LEN: u32 = WORDS * 4;
-const IPR_LEN: u32 = 96;
+/// Seven 32-bit words cover lines 0..223 (exceptions 16..=239, fitting in `u8`
+/// while covering STM32F7/H7/U5/H5 interrupt vectors up through IRQ 150+).
+pub(crate) const WORDS: usize = 7;
+/// Maximum number of external interrupt lines supported by `Nvic`.
+pub(crate) const MAX_LINES: u32 = (WORDS as u32) * 32;
+const BANK_LEN: u32 = (WORDS as u32) * 4;
+const IPR_LEN: u32 = MAX_LINES;
 
 const ISER_END: u32 = ISER + BANK_LEN;
 const ICER_END: u32 = ICER + BANK_LEN;
@@ -50,10 +53,10 @@ const IPR_END: u32 = IPR + IPR_LEN;
 #[derive(Debug, Clone)]
 pub struct Nvic {
     ranges: [Region; 6],
-    enabled: u128,
-    pending: u128,
-    itns: u128,
-    priority: [u8; 96],
+    enabled: [u32; WORDS],
+    pending: [u32; WORDS],
+    itns: [u32; WORDS],
+    priority: [u8; WORDS * 32],
 }
 
 impl Nvic {
@@ -69,45 +72,82 @@ impl Nvic {
                 Region::new(ITNS, BANK_LEN),
                 Region::new(IPR, IPR_LEN),
             ],
-            enabled: 0,
-            pending: 0,
+            enabled: [0; WORDS],
+            pending: [0; WORDS],
             // Reset: all external interrupts target the Non-secure state (the
             // ARMSSE default), so firmware must clear an `ITNS` bit to claim a
             // line for the Secure state.
-            itns: !0,
-            priority: [0; 96],
+            itns: [!0; WORDS],
+            priority: [0; WORDS * 32],
         }
     }
 
-    /// Which of `lines` are both enabled and pending.
+    /// Per-word mask of lines that are both enabled and pending (covering all
+    /// `WORDS * 32` external interrupt lines).
+    #[must_use]
+    pub const fn ready_words(&self) -> [u32; WORDS] {
+        let mut out = [0u32; WORDS];
+        let mut i = 0;
+        while i < WORDS {
+            out[i] = self.enabled[i] & self.pending[i];
+            i += 1;
+        }
+        out
+    }
+
+    /// Low 128 lines that are both enabled and pending.
     #[must_use]
     pub const fn ready(&self) -> u128 {
-        self.enabled & self.pending
+        (self.enabled[0] & self.pending[0]) as u128
+            | (((self.enabled[1] & self.pending[1]) as u128) << 32)
+            | (((self.enabled[2] & self.pending[2]) as u128) << 64)
+            | (((self.enabled[3] & self.pending[3]) as u128) << 96)
     }
 
     /// The configured priority byte for external interrupt `line` (lower is
     /// higher). Defaults to zero (the highest configurable priority).
     #[must_use]
     pub const fn priority(&self, line: u32) -> u8 {
-        self.priority[line as usize]
+        if line < MAX_LINES {
+            self.priority[line as usize]
+        } else {
+            0
+        }
     }
 
     /// Whether external interrupt `line` targets the Secure state: `ITNS`
     /// clear. A set `ITNS` bit (the reset value) targets Non-secure.
     #[must_use]
     pub const fn targets_secure(&self, line: u32) -> bool {
-        self.itns & (1u128 << line) == 0
+        if line < MAX_LINES {
+            self.itns[(line / 32) as usize] & (1u32 << (line % 32)) == 0
+        } else {
+            false
+        }
     }
 
-    /// Latch `lines` as pending (device asserts, or software `ISPR`).
+    /// Latch a single external interrupt `line` as pending.
+    pub fn latch_line(&mut self, line: u32) {
+        if line < MAX_LINES {
+            self.pending[(line / 32) as usize] |= 1u32 << (line % 32);
+        }
+    }
+
+    /// Latch low-128 `lines` as pending (device asserts, or software `ISPR`).
+    #[allow(clippy::cast_possible_truncation)]
     pub fn latch(&mut self, lines: u128) {
-        self.pending |= lines;
+        self.pending[0] |= lines as u32;
+        self.pending[1] |= (lines >> 32) as u32;
+        self.pending[2] |= (lines >> 64) as u32;
+        self.pending[3] |= (lines >> 96) as u32;
     }
 
     /// The interrupt currently being taken (exception `16 + line`) has been
     /// acknowledged; drop its pending latch.
     pub fn take(&mut self, line: u32) {
-        self.pending &= !(1u128 << line);
+        if line < MAX_LINES {
+            self.pending[(line / 32) as usize] &= !(1u32 << (line % 32));
+        }
     }
 }
 
@@ -123,26 +163,22 @@ impl Peripheral for Nvic {
     }
 
     fn read(&mut self, addr: u32) -> Result<u8, BusError> {
-        // Word index (0..=2) and byte lane within the word.
+        // Word index (0..WORDS) and byte lane within the word.
         #[allow(clippy::cast_possible_truncation)]
-        let pick = |mask: u128, base: u32| -> u8 {
-            let word = match (addr - base) / 4 {
-                0 => mask as u32,
-                1 => (mask >> 32) as u32,
-                _ => (mask >> 64) as u32,
-            };
+        let pick = |bank: &[u32; WORDS], base: u32| -> u8 {
+            let word = bank[((addr - base) / 4) as usize];
             (word >> (8 * ((addr - base) % 4))) as u8
         };
         if (ISER..ISER_END).contains(&addr) {
-            Ok(pick(self.enabled, ISER))
+            Ok(pick(&self.enabled, ISER))
         } else if (ICER..ICER_END).contains(&addr) {
-            Ok(pick(self.enabled, ICER))
+            Ok(pick(&self.enabled, ICER))
         } else if (ISPR..ISPR_END).contains(&addr) {
-            Ok(pick(self.pending, ISPR))
+            Ok(pick(&self.pending, ISPR))
         } else if (ICPR..ICPR_END).contains(&addr) {
-            Ok(pick(self.pending, ICPR))
+            Ok(pick(&self.pending, ICPR))
         } else if (ITNS..ITNS_END).contains(&addr) {
-            Ok(pick(self.itns, ITNS))
+            Ok(pick(&self.itns, ITNS))
         } else if (IPR..IPR_END).contains(&addr) {
             Ok(self.priority[(addr - IPR) as usize])
         } else {
@@ -151,19 +187,19 @@ impl Peripheral for Nvic {
     }
 
     fn write(&mut self, addr: u32, val: u8) -> Result<(), BusError> {
-        let bank = |base: u32| (addr - base) / 4;
-        let byte = |base: u32| (addr - base) % 4;
-        let shift = |base: u32| 32 * bank(base) + 8 * byte(base);
+        let word_idx = |base: u32| ((addr - base) / 4) as usize;
+        let shift = |base: u32| 8 * ((addr - base) % 4);
         match addr {
-            ISER..ISER_END => self.enabled |= u128::from(val) << shift(ISER),
-            ICER..ICER_END => self.enabled &= !(u128::from(val) << shift(ICER)),
-            ISPR..ISPR_END => self.pending |= u128::from(val) << shift(ISPR),
-            ICPR..ICPR_END => self.pending &= !(u128::from(val) << shift(ICPR)),
+            ISER..ISER_END => self.enabled[word_idx(ISER)] |= u32::from(val) << shift(ISER),
+            ICER..ICER_END => self.enabled[word_idx(ICER)] &= !(u32::from(val) << shift(ICER)),
+            ISPR..ISPR_END => self.pending[word_idx(ISPR)] |= u32::from(val) << shift(ISPR),
+            ICPR..ICPR_END => self.pending[word_idx(ICPR)] &= !(u32::from(val) << shift(ICPR)),
             // `ITNS`: direct per-bit assignment (QEMU's `nvic_writel`), each
             // written bit sets or clears one line's target.
             ITNS..ITNS_END => {
-                let shift = shift(ITNS);
-                self.itns = (self.itns & !(0xFFu128 << shift)) | (u128::from(val) << shift);
+                let idx = word_idx(ITNS);
+                let s = shift(ITNS);
+                self.itns[idx] = (self.itns[idx] & !(0xFFu32 << s)) | (u32::from(val) << s);
             }
             // IPR: one priority byte per line, implemented bits kept
             // (top-aligned `PRIO_MASK`; unimplemented low bits read zero).
@@ -174,9 +210,9 @@ impl Peripheral for Nvic {
     }
 
     fn reset(&mut self) {
-        self.enabled = 0;
-        self.pending = 0;
-        self.itns = !0;
+        self.enabled.fill(0);
+        self.pending.fill(0);
+        self.itns.fill(!0);
         self.priority.fill(0);
     }
 

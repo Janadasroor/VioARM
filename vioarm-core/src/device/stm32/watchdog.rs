@@ -340,7 +340,7 @@ impl Wwdg {
         let (wdgtb_shift, wdgtb_mask) = def
             .registers
             .iter()
-            .find(|r| r.name == "CFR")
+            .find(|r| r.name == "CFR" || r.name == "WWDG_CFR")
             .and_then(|r| r.fields.iter().find(|f| f.name == "WDGTB"))
             .map(|f| {
                 let shift = u32::from(f.offset);

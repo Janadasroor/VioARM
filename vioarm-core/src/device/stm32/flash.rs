@@ -1205,6 +1205,13 @@ struct FlashL4Behavior {
     is_g0: bool,
     /// STM32U5 layout (`OPTKEYR@0x10`, `NSSR@0x20`, `NSCR@0x28`, RM0456 §7).
     is_u5: bool,
+    /// STM32H5 layout (`NSKEYR@0x04`, `OPTKEYR@0x0C`, `NSSR@0x20`, `NSCR@0x28`,
+    /// `NSCCR@0x30`, `LOCK@0`, `PG@1`, `SER@2`, `BER@3`, `STRT@5`, `SNB[12:6]`,
+    /// `MER@15`, `BKSEL@31`, RM0481 §7 / RM0492 §7).
+    is_h5: bool,
+    /// Latched `NSCR.STRT@5` from byte-lane 0 so a single 32-bit `NSCR` write
+    /// executes erase after `SNB` (byte 1) and `BKSEL` (byte 3) have landed.
+    h5_start_latched: bool,
 }
 
 impl FlashL4Behavior {
@@ -1218,6 +1225,8 @@ impl FlashL4Behavior {
             opt_unlocked: false,
             is_g0: false,
             is_u5: false,
+            is_h5: false,
+            h5_start_latched: false,
         }
     }
 
@@ -1231,6 +1240,8 @@ impl FlashL4Behavior {
             opt_unlocked: false,
             is_g0: true,
             is_u5: false,
+            is_h5: false,
+            h5_start_latched: false,
         }
     }
 
@@ -1244,6 +1255,31 @@ impl FlashL4Behavior {
             opt_unlocked: false,
             is_g0: false,
             is_u5: true,
+            is_h5: false,
+            h5_start_latched: false,
+        }
+    }
+
+    const fn new_h5(gate: Arc<Mutex<FlashGate>>) -> Self {
+        Self {
+            gate,
+            key_word: 0,
+            key_step: 0,
+            opt_key_word: 0,
+            opt_key_step: 0,
+            opt_unlocked: false,
+            is_g0: false,
+            is_u5: false,
+            is_h5: true,
+            h5_start_latched: false,
+        }
+    }
+
+    const fn keyr_off(&self) -> u32 {
+        if self.is_h5 {
+            0x04
+        } else {
+            L4_KEYR
         }
     }
 
@@ -1256,7 +1292,7 @@ impl FlashL4Behavior {
     }
 
     const fn sr_off(&self) -> u32 {
-        if self.is_u5 {
+        if self.is_u5 || self.is_h5 {
             0x20
         } else {
             L4_SR
@@ -1264,7 +1300,7 @@ impl FlashL4Behavior {
     }
 
     const fn cr_off(&self) -> u32 {
-        if self.is_u5 {
+        if self.is_u5 || self.is_h5 {
             0x28
         } else {
             L4_CR
@@ -1296,18 +1332,114 @@ impl Behavior for FlashL4Behavior {
         val: u8,
         shift: u32,
     ) -> u32 {
+        let keyr_off = self.keyr_off();
         let optkeyr_off = self.optkeyr_off();
         let sr_off = self.sr_off();
         let cr_off = self.cr_off();
+        if self.is_h5 {
+            match offset {
+                0x04 => {
+                    self.key_word = (self.key_word & !(0xFF << shift)) | (u32::from(val) << shift);
+                    if shift == 24 {
+                        let word = self.key_word;
+                        self.unlock_write(word);
+                    }
+                    return view.merged(0x04, val, shift);
+                }
+                0x0C => {
+                    self.opt_key_word =
+                        (self.opt_key_word & !(0xFF << shift)) | (u32::from(val) << shift);
+                    if shift == 24 {
+                        match (self.opt_key_step, self.opt_key_word) {
+                            (0, G0_OPTKEY1) => self.opt_key_step = 1,
+                            (1, G0_OPTKEY2) => {
+                                self.opt_unlocked = true;
+                                self.opt_key_step = 0;
+                            }
+                            _ => self.opt_key_step = 0,
+                        }
+                    }
+                    return view.merged(0x0C, val, shift);
+                }
+                0x30 => {
+                    // RM0481 §7.9.11: NSCCR@0x30 W1C clears NSSR@0x20 flags (EOP@16, WRPERR@17).
+                    let mask = u32::from(val) << shift;
+                    let mut gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+                    if mask & (1 << 16) != 0 {
+                        gate.eop = false;
+                    }
+                    if mask & (1 << 17) != 0 {
+                        gate.wrprterr = false;
+                    }
+                    drop(gate);
+                    if let Some(sr) = view.try_get(0x20) {
+                        view.try_set(0x20, sr & !mask);
+                    }
+                    return 0;
+                }
+                0x28 => {
+                    // RM0481 §7.9.10: NSCR@0x28 LOCK@0, PG@1, SER@2, BER@3, STRT@5,
+                    // SNB[12:6], MER@15, EOPIE@16, WRPERRIE@17, BKSEL@31.
+                    const H5_LOCK: u32 = 1 << 0;
+                    const H5_PG: u32 = 1 << 1;
+                    const H5_SER: u32 = 1 << 2;
+                    const H5_BER: u32 = 1 << 3;
+                    const H5_STRT: u32 = 1 << 5;
+                    const H5_MER: u32 = 1 << 15;
+                    const H5_BKSEL: u32 = 1 << 31;
+
+                    let lane = u32::from(val) << shift;
+                    let word = (view.merged(0x28, val, shift) & !H5_LOCK) | (lane & H5_LOCK);
+                    let mut gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+                    if !gate.unlocked {
+                        let stored = view.get(0x28);
+                        drop(gate);
+                        return stored;
+                    }
+                    if shift == 0 && (lane & H5_LOCK != 0) {
+                        gate.unlocked = false;
+                    }
+                    gate.program = word & H5_PG != 0;
+                    if shift == 0 && (lane & H5_STRT != 0) {
+                        self.h5_start_latched = true;
+                    }
+                    if shift == 24 && (self.h5_start_latched || word & H5_STRT != 0) {
+                        self.h5_start_latched = false;
+                        let bank = u8::from(word & H5_BKSEL != 0);
+                        let bank_len = gate.region.len / 2;
+                        let bank_base = gate.region.base + u32::from(bank) * bank_len;
+                        if word & H5_MER != 0 {
+                            gate.eop = true;
+                            gate.eop_bank = 0;
+                            gate.erase = Some(FlashErase::Range(gate.region.base, gate.region.len));
+                        } else if word & H5_BER != 0 {
+                            gate.eop = true;
+                            gate.eop_bank = bank;
+                            gate.erase = Some(FlashErase::Range(bank_base, bank_len));
+                        } else if word & H5_SER != 0 {
+                            let snb = (word >> 6) & 0x7F;
+                            gate.eop = true;
+                            gate.eop_bank = bank;
+                            gate.erase = Some(FlashErase::Page(bank_base + snb * gate.page_size));
+                        }
+                        drop(gate);
+                        return word & !H5_STRT;
+                    }
+                    drop(gate);
+                    return word & !H5_STRT;
+                }
+                _ => return view.merged(offset, val, shift),
+            }
+        }
         match offset {
-            L4_KEYR => {
+            o if o == keyr_off => {
                 // Reassemble the full 32-bit key word from the byte lanes.
                 self.key_word = (self.key_word & !(0xFF << shift)) | (u32::from(val) << shift);
                 if shift == 24 {
                     let word = self.key_word;
                     self.unlock_write(word);
                 }
-                view.merged(L4_KEYR, val, shift)
+                view.merged(keyr_off, val, shift)
             }
             o if o == optkeyr_off => {
                 self.opt_key_word =
@@ -1410,6 +1542,17 @@ impl Behavior for FlashL4Behavior {
         let sr_off = self.sr_off();
         let cr_off = self.cr_off();
         let gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        if self.is_h5 {
+            let synth = if offset == 0x20 {
+                value | if gate.eop { 1 << 16 } else { 0 } | if gate.wrprterr { 1 << 17 } else { 0 }
+            } else if offset == 0x28 {
+                (value & !((1 << 5) | (1 << 0))) | if gate.unlocked { 0 } else { 1 << 0 }
+            } else {
+                value
+            };
+            drop(gate);
+            return synth;
+        }
         let synth = if offset == sr_off {
             value | if gate.eop { L4_EOP } else { 0 } | if gate.wrprterr { L4_WRPERR } else { 0 }
         } else if offset == cr_off {
@@ -1427,8 +1570,17 @@ impl Behavior for FlashL4Behavior {
     fn pending(&self, view: &Registers<&[u32]>) -> u32 {
         let cr = view.get(self.cr_off());
         let gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
-        let error = gate.wrprterr && cr & L4_ERRIE != 0;
-        let done = gate.eop && cr & L4_EOPIE != 0;
+        let (done, error) = if self.is_h5 {
+            (
+                gate.eop && cr & (1 << 16) != 0,
+                gate.wrprterr && cr & (1 << 17) != 0,
+            )
+        } else {
+            (
+                gate.eop && cr & L4_EOPIE != 0,
+                gate.wrprterr && cr & L4_ERRIE != 0,
+            )
+        };
         drop(gate);
         u32::from(error || done)
     }
@@ -1440,6 +1592,7 @@ impl Behavior for FlashL4Behavior {
         self.opt_key_word = 0;
         self.opt_key_step = 0;
         self.opt_unlocked = false;
+        self.h5_start_latched = false;
     }
 }
 
@@ -1480,6 +1633,16 @@ impl FlashL4 {
         let def = D::peripheral("FLASH").expect("generated tables contain FLASH");
         Self {
             inner: RegisterFile::new(def, FlashL4Behavior::new_u5(gate)),
+        }
+    }
+
+    /// A new STM32H5 `FLASH` controller (`NSKEYR@0x04`, `OPTKEYR@0x0C`,
+    /// `NSSR@0x20`, `NSCR@0x28`, `NSCCR@0x30`, RM0481 §7 / RM0492 §7).
+    #[must_use]
+    pub fn for_h5<D: Device>(gate: Arc<Mutex<FlashGate>>) -> Self {
+        let def = D::peripheral("FLASH").expect("generated tables contain FLASH");
+        Self {
+            inner: RegisterFile::new(def, FlashL4Behavior::new_h5(gate)),
         }
     }
 }

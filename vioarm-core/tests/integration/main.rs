@@ -70,6 +70,7 @@ mod g4_audit_p0;
 mod g4_audit_p1;
 mod g4_audit_p2;
 mod golden_traces;
+mod h5_audit_p0a;
 mod h743_closeout;
 mod h7_audit_p0a;
 mod h7_audit_p0b;

@@ -1926,16 +1926,54 @@ fn m33_full_board<D: crate::device::svd::Device>(
     skip: &[&str],
     latch: &'static [crate::device::svd::PeripheralDef],
 ) -> BoardMemory {
-    let is_u5_rcc = D::peripheral("RCC").is_some_and(|d| {
+    let is_h5_rcc = D::peripheral("RCC").is_some_and(|d| {
         d.registers.iter().any(|r| r.name == "RCC_PLL1CFGR")
             && d.registers.iter().any(|r| r.name == "RCC_CFGR1")
+            && d.registers.iter().any(|r| r.name == "RCC_CSICFGR")
     });
-    let is_u5_flash = D::peripheral("FLASH").is_some_and(|d| {
+    let is_u5_rcc = !is_h5_rcc
+        && D::peripheral("RCC").is_some_and(|d| {
+            d.registers.iter().any(|r| r.name == "RCC_PLL1CFGR")
+                && d.registers.iter().any(|r| r.name == "RCC_CFGR1")
+        });
+    let is_h5_flash = D::peripheral("FLASH").is_some_and(|d| {
         d.registers
             .iter()
-            .any(|r| r.name == "FLASH_NSCR" && r.offset == 0x28)
+            .any(|r| r.name == "FLASH_NSKEYR" && r.offset == 0x04)
     });
-    let backing = if is_u5_rcc {
+    let is_u5_flash = !is_h5_flash
+        && D::peripheral("FLASH").is_some_and(|d| {
+            d.registers
+                .iter()
+                .any(|r| r.name == "FLASH_NSCR" && r.offset == 0x28)
+        });
+    let h5_has_tz = is_h5_rcc
+        && (D::peripheral("SEC_RCC").is_some()
+            || D::peripheral("RCC_S").is_some()
+            || D::peripheral("GTZC1_TZSC").is_some());
+    let backing = if is_h5_rcc {
+        if h5_has_tz {
+            // RM0481 §2.3: main Flash + Secure alias (0x0C00_0000), SRAM + Secure alias
+            // (0x3000_0000), and 4 KB BKPSRAM at 0x4003_6400 (no U5 SRAM4 @ 0x2800_0000).
+            FlatMemory::with_layout(
+                &[
+                    FLASH,
+                    STM32_MAIN_FLASH,
+                    0x0C00_0000,
+                    RAM,
+                    0x3000_0000,
+                    0x4003_6400,
+                ],
+                &[flash_len, flash_len, flash_len, ram_len, ram_len, 0x1000],
+            )
+        } else {
+            // RM0492 §2.2.2 (STM32H503, no TrustZone): main Flash, 32 KB SRAM, 4 KB BKPSRAM.
+            FlatMemory::with_layout(
+                &[FLASH, STM32_MAIN_FLASH, RAM, 0x4003_6400],
+                &[flash_len, flash_len, ram_len, 0x1000],
+            )
+        }
+    } else if is_u5_rcc {
         // RM0456 §2.2.2: secure Flash alias (0x0C00_0000), SRAM4 (16 KB @ 0x2800_0000),
         // and BKPSRAM (2 KB @ 0x4003_6400) alongside main Flash and SRAM1+2+3.
         FlatMemory::with_layout(
@@ -1955,7 +1993,11 @@ fn m33_full_board<D: crate::device::svd::Device>(
             &[flash_len, flash_len, ram_len],
         )
     };
-    let page_size = if is_u5_flash { 8192 } else { 2048 };
+    let page_size = if is_u5_flash || is_h5_flash {
+        8192
+    } else {
+        2048
+    };
     let gate = std::sync::Arc::new(std::sync::Mutex::new(FlashGate::new(
         Region::new(STM32_MAIN_FLASH, flash_len),
         page_size,
@@ -1966,17 +2008,19 @@ fn m33_full_board<D: crate::device::svd::Device>(
     let clock = ClockState::shared();
     mem.set_clock(clock.clone());
     let live = |name: &str| !skip.contains(&name) && D::peripheral(name).is_some();
-    if is_u5_flash && live("FLASH") {
+    if is_h5_flash && live("FLASH") {
+        mem.attach(Box::new(FlashL4::for_h5::<D>(gate)));
+    } else if is_u5_flash && live("FLASH") {
         mem.attach(Box::new(FlashL4::for_u5::<D>(gate)));
     }
-    if is_u5_rcc && live("RCC") {
+    if (is_u5_rcc || is_h5_rcc) && live("RCC") {
         mem.attach(Box::new(Rcc::for_device::<D>().with_clock(clock.clone())));
     }
     if live("PWR")
         && D::peripheral("PWR").is_some_and(|d| {
             d.registers
                 .iter()
-                .any(|r| r.name == "PWR_VOSR" || r.name == "VOSR")
+                .any(|r| matches!(r.name, "PWR_VOSR" | "VOSR" | "PWR_VOSCR" | "VOSCR"))
         })
     {
         mem.attach(Box::new(Pwr::new_for::<D>().with_vdd(mem.vdd_handle())));
@@ -1985,9 +2029,22 @@ fn m33_full_board<D: crate::device::svd::Device>(
         mem.attach(Box::new(Exti::for_device::<D>()));
     }
     if live("DBGMCU") {
-        let idcode = D::peripheral("DBGMCU")
-            .and_then(|d| d.registers.iter().find(|r| r.name == "IDCODE"))
+        let mut idcode = D::peripheral("DBGMCU")
+            .and_then(|d| {
+                d.registers
+                    .iter()
+                    .find(|r| r.name == "IDCODE" || r.name == "DBGMCU_IDCODE")
+            })
             .map_or(0, |r| r.reset);
+        if is_h5_rcc && (idcode & 0xFFF) == 0 {
+            let dev_id = match flash_len {
+                0x0020_0000 => 0x484, // STM32H562/H563/H573 (RM0481 §60.12.1)
+                0x0008_0000 => 0x478, // STM32H523/H533 (RM0481 §60.12.1)
+                0x0002_0000 => 0x474, // STM32H503 (RM0492 §39.12.1)
+                _ => 0,
+            };
+            idcode |= dev_id;
+        }
         mem.attach(Box::new(Dbgmcu::new_for::<D>(idcode)));
     }
     if live("TAMP") {
@@ -2039,7 +2096,11 @@ fn m33_full_board<D: crate::device::svd::Device>(
         }
     }
     if live("RTC") {
-        mem.attach(Box::new(Rtc::new_for::<D>()));
+        let mut rtc = Rtc::new_for::<D>();
+        if is_h5_rcc && D::peripheral("RTC").is_some_and(|d| d.irqs.is_empty()) {
+            rtc = rtc.with_irq(2);
+        }
+        mem.attach(Box::new(rtc));
     }
     if live("RNG") {
         mem.attach(Box::new(Rng::new_for::<D>()));
@@ -5819,7 +5880,7 @@ pub fn stm32l021() -> BoardMemory {
 /// STM32H563 flash length in bytes.
 pub const STM32_H563_FLASH_LEN: u32 = 0x0020_0000;
 /// STM32H563 RAM length in bytes.
-pub const STM32_H563_RAM_LEN: u32 = 0x0008_0000;
+pub const STM32_H563_RAM_LEN: u32 = 0x000A_0000;
 #[must_use]
 /// Construct the `stm32h563` (M33) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32h563() -> BoardMemory {
@@ -5953,7 +6014,7 @@ pub fn stm32f723() -> BoardMemory {
 /// STM32H562 flash length in bytes.
 pub const STM32_H562_FLASH_LEN: u32 = 0x0020_0000;
 /// STM32H562 RAM length in bytes.
-pub const STM32_H562_RAM_LEN: u32 = 0x0008_0000;
+pub const STM32_H562_RAM_LEN: u32 = 0x000A_0000;
 #[must_use]
 /// Construct the `stm32h562` (M33) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32h562() -> BoardMemory {
@@ -6095,7 +6156,7 @@ pub fn stm32f730() -> BoardMemory {
 /// STM32H503 flash length in bytes.
 pub const STM32_H503_FLASH_LEN: u32 = 0x0002_0000;
 /// STM32H503 RAM length in bytes.
-pub const STM32_H503_RAM_LEN: u32 = 0x0002_0000;
+pub const STM32_H503_RAM_LEN: u32 = 0x0000_8000;
 #[must_use]
 /// Construct the `stm32h503` (M33) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32h503() -> BoardMemory {
@@ -6439,17 +6500,28 @@ pub fn stm32l471() -> BoardMemory {
 /// STM32H533 flash length in bytes.
 pub const STM32_H533_FLASH_LEN: u32 = 0x0008_0000;
 /// STM32H533 RAM length in bytes.
-pub const STM32_H533_RAM_LEN: u32 = 0x0002_0000;
+pub const STM32_H533_RAM_LEN: u32 = 0x0004_4000;
 #[must_use]
 /// Construct the `stm32h533` (M33) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32h533() -> BoardMemory {
-    // H533 (M33) on own tables.
-    m33_full_board::<crate::device::svd::stm32h533::Stm32h533>(
+    use crate::device::svd::{Device, NoBehavior, RegisterFile};
+    // H533 (M33) on own tables. Skip the swapped SVD GTZC1_TZIC@0x4003_2400 /
+    // GTZC1_TZSC@0x4003_6400 entries (which collide with BKPSRAM at 0x4003_6400)
+    // and mount RM0481's GTZC1_TZSC@0x4003_2400 and GTZC1_TZIC@0x4003_2800 instead.
+    let mut mem = m33_full_board::<crate::device::svd::stm32h533::Stm32h533>(
         STM32_H533_FLASH_LEN,
         STM32_H533_RAM_LEN,
-        &[],
+        &["GTZC1_TZIC", "GTZC1_TZSC"],
         crate::device::svd::stm32h533::PERIPHERALS,
-    )
+    );
+    for name in ["GTZC1_TZSC", "GTZC1_TZIC"] {
+        if let Some(def) = crate::device::svd::stm32h563::Stm32h563::peripheral(name) {
+            if !mem.window_claimed(def.base) {
+                mem.attach(Box::new(RegisterFile::<NoBehavior>::new(def, NoBehavior)));
+            }
+        }
+    }
+    mem
 }
 /// STM32H742 flash length in bytes.
 pub const STM32_H742_FLASH_LEN: u32 = 0x0020_0000;

@@ -77,7 +77,7 @@ pub struct SystemMemory<M: Bus> {
     /// refiring on a held line. Transient across a handler flight, so
     /// snapshots (which already skip NVIC pending) need not persist it;
     /// resets clear it.
-    active: u128,
+    active: [u32; crate::device::nvic::WORDS],
     nvic: Nvic,
     /// The ARMv7-M system control block: interrupt control/state, priority
     /// registers for the fixed exceptions, and the AIRCR reset bits.
@@ -201,7 +201,7 @@ impl<M: Bus> SystemMemory<M> {
             route_force_linear: false,
             dev_index_max_len: 0,
             dev_apb: Vec::new(),
-            active: 0,
+            active: [0; crate::device::nvic::WORDS],
             nvic: Nvic::new(),
             scb: Scb::new(),
             flash: None,
@@ -499,7 +499,7 @@ impl<M: Bus> SystemMemory<M> {
     /// Panics if the flash gate mutex is poisoned.
     pub fn reset_devices(&mut self) {
         self.nvic.reset();
-        self.active = 0;
+        self.active.fill(0);
         self.scb.reset();
         self.itm.reset();
         // Fractional timer phases are simulation bookkeeping, not silicon
@@ -909,14 +909,15 @@ impl<M: Bus> SystemMemory<M> {
             let (g, s) = self.split_priority(p);
             Self::consider(&mut best, 6, g, s, p);
         }
-        let mut ready = self.nvic.ready();
-        while ready != 0 {
-            let line = ready.trailing_zeros();
-            let n = 16 + line as u8;
-            let p = self.nvic.priority(line);
-            let (g, s) = self.split_priority(p);
-            Self::consider(&mut best, n, g, s, p);
-            ready &= ready - 1;
+        for (word_idx, mut ready) in self.nvic.ready_words().into_iter().enumerate() {
+            while ready != 0 {
+                let line = (word_idx as u32) * 32 + ready.trailing_zeros();
+                let n = 16 + line as u8;
+                let p = self.nvic.priority(line);
+                let (g, s) = self.split_priority(p);
+                Self::consider(&mut best, n, g, s, p);
+                ready &= ready - 1;
+            }
         }
         let (n, group, _sub, priority) = best?;
         // BASEPRI masks the configurable-priority exceptions (SVCall, PendSV,
@@ -970,7 +971,9 @@ impl<M: Bus> SystemMemory<M> {
                 // entry and prologue ticks do not re-pend it (the core clears
                 // the mark on exception return; a line still asserted then
                 // re-latches, like silicon refiring on a held line).
-                self.active |= 1u128 << line;
+                if line < crate::device::nvic::MAX_LINES {
+                    self.active[(line / 32) as usize] |= 1u32 << (line % 32);
+                }
                 for device in &mut self.devices {
                     // Acknowledge whichever device line maps to exception `n`:
                     // a single-line device keeps line 0, a controller with
@@ -1010,8 +1013,10 @@ impl<M: Bus> SystemMemory<M> {
                         // source flag is legitimately still set until firmware
                         // clears it (see `active`). Held lines refire after
                         // the return clears the mark, like silicon.
-                        if bit < 128 && self.active & (1u128 << bit) == 0 {
-                            self.nvic.latch(1u128 << bit);
+                        if bit < crate::device::nvic::MAX_LINES
+                            && self.active[(bit / 32) as usize] & (1u32 << (bit % 32)) == 0
+                        {
+                            self.nvic.latch_line(bit);
                         }
                     }
                 }
@@ -1461,8 +1466,11 @@ impl<M: Bus> PeripheralBus for SystemMemory<M> {
     }
 
     fn note_exception_return(&mut self, n: u8) {
-        if n >= 16 && u32::from(n - 16) < 128 {
-            self.active &= !(1u128 << u32::from(n - 16));
+        if n >= 16 {
+            let bit = u32::from(n - 16);
+            if bit < crate::device::nvic::MAX_LINES {
+                self.active[(bit / 32) as usize] &= !(1u32 << (bit % 32));
+            }
         }
     }
 
