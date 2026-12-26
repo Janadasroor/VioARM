@@ -1199,8 +1199,32 @@ fn f7_full_board<D: crate::device::svd::Device>(
         }
         mem.attach(Box::new(rtc));
     }
-    if live("SDIO") {
+    if live("SDIO") || live("SDMMC1") {
         mem.attach(Box::new(Sdio::new_for::<D>()));
+    }
+    if live("SDMMC2") {
+        // RM0410/RM0431: SDMMC2 = IRQ 103 (stm32f722 SVD misassigns IRQ 49).
+        mem.attach(Box::new(Sdio::new_for_sdmmc2::<D>().with_irq(103)));
+    }
+    if live("QUADSPI") {
+        mem.attach(Box::new(crate::device::stm32::fmc::Qspi::new_for::<D>()));
+    }
+    if live("FMC") {
+        mem.attach(Box::new(crate::device::stm32::fmc::Fmc::new_for::<D>()));
+    }
+    if live("CEC") {
+        // RM0385/RM0410: CEC = IRQ 94 (stm32f767 SVD has empty irqs).
+        mem.attach(Box::new(
+            crate::device::stm32::cec::Cec::new_for::<D>().with_irq(94),
+        ));
+    }
+    if live("MDIOS") {
+        mem.attach(Box::new(crate::device::stm32::mdios::Mdios::new_for::<D>()));
+    }
+    if live("SPDIFRX") || live("SPDIF_RX") {
+        mem.attach(Box::new(
+            crate::device::stm32::spdifrx::Spdifrx::new_for::<D>(),
+        ));
     }
     for (base, name) in [
         (0x4002_0000u32, "gpioa"),
@@ -1222,50 +1246,155 @@ fn f7_full_board<D: crate::device::svd::Device>(
             mem.attach(Box::new(GpioF4::at_in::<D>(base, name)));
         }
     }
-    for (ctor, route, peripheral) in [
+    // RM0385 Tables 27–28 / RM0410 Tables 28–29: USART1..8 DMA (ctrl, tx_slot, rx_slot).
+    for (ctor, route, irq_override, peripheral) in [
         (
             Usart::for_device::<D> as fn() -> Usart,
-            (1u8, 1u8, 0u8),
+            (1u8, DmaRequests::f4_slot(7, 4), DmaRequests::f4_slot(2, 4)),
+            None,
             "USART1",
         ),
-        (Usart::usart2_for::<D>, (0, 3, 2), "USART2"),
-        (Usart::usart3_for::<D>, (0, 3, 2), "USART3"),
-        (Usart::uart4_for::<D>, (0, 5, 4), "UART4"),
-        (Usart::uart5_for::<D>, (1, 7, 6), "UART5"),
-        (Usart::usart6_for::<D>, (1, 3, 2), "USART6"),
+        (
+            Usart::usart2_for::<D>,
+            (0, DmaRequests::f4_slot(6, 4), DmaRequests::f4_slot(5, 4)),
+            None,
+            "USART2",
+        ),
+        (
+            Usart::usart3_for::<D>,
+            (0, DmaRequests::f4_slot(3, 4), DmaRequests::f4_slot(1, 4)),
+            None,
+            "USART3",
+        ),
+        (
+            Usart::uart4_for::<D>,
+            (0, DmaRequests::f4_slot(4, 4), DmaRequests::f4_slot(2, 4)),
+            Some(52u8),
+            "UART4",
+        ),
+        (
+            Usart::uart5_for::<D>,
+            (0, DmaRequests::f4_slot(7, 4), DmaRequests::f4_slot(0, 4)),
+            None,
+            "UART5",
+        ),
+        (
+            Usart::usart6_for::<D>,
+            (1, DmaRequests::f4_slot(6, 5), DmaRequests::f4_slot(1, 5)),
+            None,
+            "USART6",
+        ),
+        (
+            Usart::uart7_for::<D>,
+            (0, DmaRequests::f4_slot(1, 5), DmaRequests::f4_slot(3, 5)),
+            None,
+            "UART7",
+        ),
+        (
+            Usart::uart8_for::<D>,
+            (0, DmaRequests::f4_slot(0, 5), DmaRequests::f4_slot(6, 5)),
+            None,
+            "UART8",
+        ),
     ] {
         if live(peripheral) {
-            mem.attach(Box::new(ctor().with_dma_routed(
-                dma_requests.clone(),
-                route.0,
-                route.1,
-                route.2,
-            )));
+            let mut u = ctor().with_dma_routed(dma_requests.clone(), route.0, route.1, route.2);
+            if let Some(irq) = irq_override {
+                u = u.with_irq(irq);
+            }
+            mem.attach(Box::new(u));
         }
     }
-    for (ctor, routed, peripheral) in [
-        (Timer::tim1_for::<D> as fn() -> Timer, true, "TIM1"),
-        (Timer::tim2_for::<D>, true, "TIM2"),
-        (Timer::tim4_for::<D>, true, "TIM4"),
-        (Timer::tim5_for::<D>, false, "TIM5"),
-        (Timer::tim6_for::<D>, false, "TIM6"),
-        (Timer::tim7_for::<D>, false, "TIM7"),
+    // RM0385/RM0410: TIM1..7 DMA update routes + explicit IRQ overrides for SVD mismatches.
+    for (ctor, dma_route, irq_override, irqs4, peripheral) in [
+        (
+            Timer::tim1_for::<D> as fn() -> Timer,
+            Some((1u8, DmaRequests::f4_slot(5, 6))),
+            None,
+            Some([24u8, 25, 26, 27]),
+            "TIM1",
+        ),
+        (
+            Timer::tim2_for::<D>,
+            Some((0, DmaRequests::f4_slot(1, 3))),
+            None,
+            None,
+            "TIM2",
+        ),
+        (
+            Timer::tim3_for::<D>,
+            Some((0, DmaRequests::f4_slot(2, 5))),
+            None,
+            None,
+            "TIM3",
+        ),
+        (
+            Timer::tim4_for::<D>,
+            Some((0, DmaRequests::f4_slot(6, 2))),
+            None,
+            None,
+            "TIM4",
+        ),
+        (
+            Timer::tim5_for::<D>,
+            Some((0, DmaRequests::f4_slot(0, 6))),
+            Some(50u8),
+            None,
+            "TIM5",
+        ),
+        (
+            Timer::tim6_for::<D>,
+            Some((0, DmaRequests::f4_slot(1, 7))),
+            None,
+            None,
+            "TIM6",
+        ),
+        (
+            Timer::tim7_for::<D>,
+            Some((0, DmaRequests::f4_slot(2, 1))),
+            None,
+            None,
+            "TIM7",
+        ),
     ] {
         if live(peripheral) {
-            let timer = ctor();
-            mem.attach(Box::new(if routed {
-                timer.with_dma_update(dma_requests.clone(), 0, 6)
-            } else {
-                timer
-            }));
+            let mut timer = ctor();
+            if let Some((ctrl, slot)) = dma_route {
+                timer = timer.with_dma_update(dma_requests.clone(), ctrl, slot);
+            }
+            if let Some(irq) = irq_override {
+                timer = timer.with_irq(irq);
+            }
+            if let Some(irqs) = irqs4 {
+                timer = timer.with_4_irqs(irqs);
+            }
+            mem.attach(Box::new(timer));
         }
     }
-    for name in ["TIM8", "TIM9", "TIM10", "TIM11", "TIM12", "TIM13", "TIM14"] {
+    if live("TIM8") {
+        if let Some(def) = D::peripheral("TIM8") {
+            if !mem.window_claimed(def.base) {
+                mem.attach(Box::new(
+                    crate::device::stm32::timer::Timer::new_for_name::<D>("TIM8")
+                        .with_dma_update(dma_requests.clone(), 1, DmaRequests::f4_slot(1, 7))
+                        .with_4_irqs([43, 44, 45, 46]),
+                ));
+            }
+        }
+    }
+    for (name, irq) in [
+        ("TIM9", 24u8),
+        ("TIM10", 25),
+        ("TIM11", 26),
+        ("TIM12", 43),
+        ("TIM13", 44),
+        ("TIM14", 45),
+    ] {
         if live(name) {
             if let Some(def) = D::peripheral(name) {
                 if !mem.window_claimed(def.base) {
                     mem.attach(Box::new(
-                        crate::device::stm32::timer::Timer::new_for_name::<D>(name),
+                        crate::device::stm32::timer::Timer::new_for_name::<D>(name).with_irq(irq),
                     ));
                 }
             }
@@ -1299,22 +1428,61 @@ fn f7_full_board<D: crate::device::svd::Device>(
             }
         }
     }
-    for (ctor, route, peripheral) in [
-        (Spi::spi1_for::<D> as fn() -> Spi, (0u8, 1u8, 0u8), "SPI1"),
-        (Spi::spi2_for::<D>, (1, 5, 4), "SPI2"),
-        (Spi::spi3_for::<D>, (1, 5, 4), "SPI3"),
+    // RM0385 Tables 27–28 / RM0410 Tables 28–29: SPI1..6 DMA (ctrl, tx_slot, rx_slot).
+    for (ctor, route, irq_override, peripheral) in [
+        (
+            Spi::spi1_for::<D> as fn() -> Spi,
+            (1u8, DmaRequests::f4_slot(3, 3), DmaRequests::f4_slot(0, 3)),
+            None,
+            "SPI1",
+        ),
+        (
+            Spi::spi2_for::<D>,
+            (0, DmaRequests::f4_slot(4, 0), DmaRequests::f4_slot(3, 0)),
+            None,
+            "SPI2",
+        ),
+        (
+            Spi::spi3_for::<D>,
+            (0, DmaRequests::f4_slot(5, 0), DmaRequests::f4_slot(0, 0)),
+            None,
+            "SPI3",
+        ),
+        (
+            Spi::spi4_for::<D>,
+            (1, DmaRequests::f4_slot(1, 4), DmaRequests::f4_slot(0, 4)),
+            Some(84u8),
+            "SPI4",
+        ),
+        (
+            Spi::spi5_for::<D>,
+            (1, DmaRequests::f4_slot(4, 2), DmaRequests::f4_slot(3, 2)),
+            None,
+            "SPI5",
+        ),
+        (
+            Spi::spi6_for::<D>,
+            (1, DmaRequests::f4_slot(5, 1), DmaRequests::f4_slot(6, 1)),
+            None,
+            "SPI6",
+        ),
     ] {
         if live(peripheral) {
-            mem.attach(Box::new(ctor().with_dma(
+            let mut spi = ctor().with_dma(
                 Some((dma_requests.clone(), route.0, route.1)),
                 Some((dma_requests.clone(), route.0, route.2)),
-            )));
+            );
+            if let Some(irq) = irq_override {
+                spi = spi.with_irq(irq);
+            }
+            mem.attach(Box::new(spi));
         }
     }
     for (ctor, peripheral) in [
         (I2c::for_device::<D> as fn() -> I2c, "I2C1"),
         (I2c::i2c2_for::<D>, "I2C2"),
         (I2c::i2c3_for::<D>, "I2C3"),
+        (I2c::i2c4_for::<D>, "I2C4"),
     ] {
         if live(peripheral) {
             mem.attach(Box::new(ctor()));
@@ -1326,11 +1494,14 @@ fn f7_full_board<D: crate::device::svd::Device>(
     if live("CAN2") {
         mem.attach(Box::new(Can::can2_for::<D>()));
     }
+    if live("CAN3") {
+        mem.attach(Box::new(Can::can3_for::<D>()));
+    }
     if live("OTG_FS_GLOBAL") {
-        mem.attach(Box::new(Usb::otg_fs_for::<D>()));
+        mem.attach(Box::new(Usb::otg_fs_for::<D>().with_irq(67)));
     }
     if live("OTG_HS_GLOBAL") {
-        mem.attach(Box::new(Usb::otg_hs_for::<D>()));
+        mem.attach(Box::new(Usb::otg_hs_for::<D>().with_irq(77)));
     }
     if live("Ethernet_MAC") {
         let eth_mailbox = std::sync::Arc::new(std::sync::Mutex::new(EthMailbox::default()));

@@ -785,6 +785,13 @@ impl Can {
         Self::for_device::<D>("CAN2", "can2", true)
     }
 
+    /// A `CAN3` on another chip's device tables (RM0410 STM32F76x/F77x `0x4000_3400`,
+    /// IRQs 104–107; independent master bxCAN with its own filter banks).
+    #[must_use]
+    pub fn can3_for<D: Device>() -> Self {
+        Self::for_device::<D>("CAN3", "can3", false)
+    }
+
     fn for_device<D: Device>(peripheral: &str, name: &'static str, is_can2: bool) -> Self {
         let def = D::peripheral(peripheral)
             .unwrap_or_else(|| panic!("generated tables contain {peripheral}"));

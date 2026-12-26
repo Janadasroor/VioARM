@@ -449,8 +449,9 @@ impl Eth {
     #[must_use]
     pub fn for_device<D: Device>(mailbox: Arc<Mutex<EthMailbox>>) -> Self {
         let mac = Win::new(eth_def::<D>("MAC"));
-        let exception = irq_number(&mac, "ETH");
-        let exception_wkup = irq_number(&mac, "ETH_WKUP");
+        let dma = Win::new(eth_def::<D>("DMA"));
+        let exception = irq_number(&mac, "ETH").or_else(|| irq_number(&dma, "ETH"));
+        let exception_wkup = irq_number(&mac, "ETH_WKUP").or_else(|| irq_number(&dma, "ETH_WKUP"));
         let mut phy = [0u16; 32];
         phy[PHY_BMCR] = 0x1000; // autoneg enable
         phy[PHY_BMSR] = 0x7809; // link up, autoneg complete, capable
@@ -471,7 +472,7 @@ impl Eth {
             mac,
             mmc: Win::new(eth_def::<D>("MMC")),
             ptp: Win::new(eth_def::<D>("PTP")),
-            dma: Win::new(eth_def::<D>("DMA")),
+            dma,
             state: EthState::default(),
             mailbox,
             exception,

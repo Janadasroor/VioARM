@@ -143,6 +143,7 @@ impl Behavior for CecBehavior {
 #[derive(Debug)]
 pub struct Cec {
     inner: RegisterFile<CecBehavior>,
+    irq_override: Option<u8>,
 }
 impl Cec {
     /// A new `Cec` on another chip's device tables.
@@ -160,7 +161,15 @@ impl Cec {
                     ..Default::default()
                 },
             ),
+            irq_override: None,
         }
+    }
+
+    /// Override the NVIC IRQ number (e.g. STM32F767 `CEC` = IRQ 94).
+    #[must_use]
+    pub const fn with_irq(mut self, irq: u8) -> Self {
+        self.irq_override = Some(irq);
+        self
     }
 }
 impl Peripheral for Cec {
@@ -188,7 +197,9 @@ impl Peripheral for Cec {
 }
 impl InterruptSource for Cec {
     fn exception_number(&self) -> Option<u8> {
-        self.inner.exception_number()
+        self.irq_override
+            .map(|n| 16 + n)
+            .or_else(|| self.inner.exception_number())
     }
     fn pending(&self) -> u32 {
         self.inner.pending()

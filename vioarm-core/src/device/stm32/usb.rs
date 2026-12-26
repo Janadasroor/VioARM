@@ -1557,6 +1557,9 @@ impl Usb {
         let exception = gdef
             .irqs
             .iter()
+            .chain(h.def.irqs.iter())
+            .chain(d.def.irqs.iter())
+            .chain(p.def.irqs.iter())
             .find(|i| i.name == irq)
             .or_else(|| gdef.irqs.first())
             .map(|irq| 16 + irq.number);
@@ -1584,6 +1587,13 @@ impl Usb {
             name: irq,
             nchan,
         }
+    }
+
+    /// Override the NVIC IRQ number (e.g. STM32F767 `OTG_HS` = 77 or F722 `OTG_FS` = 67).
+    #[must_use]
+    pub const fn with_irq(mut self, irq: u8) -> Self {
+        self.exception = Some(16 + irq);
+        self
     }
 
     /// Attach a virtual USB device to the host port. With the port powered

@@ -528,6 +528,7 @@ impl Behavior for SdioBehavior {
 #[derive(Debug)]
 pub struct Sdio {
     inner: RegisterFile<SdioBehavior>,
+    irq_override: Option<u8>,
 }
 impl Sdio {
     /// A new `Sdio` on another chip's device tables.
@@ -541,6 +542,7 @@ impl Sdio {
         beh.is_v2 = def.registers.iter().any(|r| r.name == "IDMACTRLR");
         Self {
             inner: RegisterFile::new(def, beh),
+            irq_override: None,
         }
     }
     /// A new `SDMMC2` on another chip's device tables.
@@ -551,7 +553,15 @@ impl Sdio {
         beh.is_v2 = def.registers.iter().any(|r| r.name == "IDMACTRLR");
         Self {
             inner: RegisterFile::new(def, beh),
+            irq_override: None,
         }
+    }
+
+    /// Override the NVIC IRQ number (e.g. STM32F722 `SDMMC2` = IRQ 103).
+    #[must_use]
+    pub const fn with_irq(mut self, irq: u8) -> Self {
+        self.irq_override = Some(irq);
+        self
     }
 }
 impl Sdio {
@@ -584,7 +594,9 @@ impl Peripheral for Sdio {
 }
 impl InterruptSource for Sdio {
     fn exception_number(&self) -> Option<u8> {
-        self.inner.exception_number()
+        self.irq_override
+            .map(|n| 16 + n)
+            .or_else(|| self.inner.exception_number())
     }
     fn pending(&self) -> u32 {
         self.inner.pending()

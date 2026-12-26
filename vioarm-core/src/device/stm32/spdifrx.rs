@@ -131,7 +131,9 @@ impl Spdifrx {
     /// A new `Spdifrx` on another chip's device tables.
     #[must_use]
     pub fn new_for<D: Device>() -> Self {
-        let def = D::peripheral("SPDIFRX").expect("SPDIFRX");
+        let def = D::peripheral("SPDIFRX")
+            .or_else(|| D::peripheral("SPDIF_RX"))
+            .expect("SPDIFRX/SPDIF_RX");
         Self {
             inner: RegisterFile::new(def, SpdifrxBehavior::default()),
         }
