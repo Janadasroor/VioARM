@@ -364,6 +364,7 @@ impl FpuCtx {
 
 /// `CONTROL` bit 2: FP extension active. Set by the first FP instruction of a
 /// new context (when `FPCCR.ASPEN` is set) and cleared at exception entry.
+const CONTROL_SPSEL: u32 = 1 << 1;
 const CONTROL_FPCA: u32 = 1 << 2;
 
 /// `SCR.SLEEPONEXIT` (bit 1): on exception return to Thread mode the core
@@ -392,13 +393,15 @@ const AIRCR_ADDR: u32 = 0xE000_ED0C;
 /// access to a disabled coprocessor is `NOCP`; a faulting data access is a
 /// BusFault `PRECISERR`. Every escalation sets `HFSR.FORCED`.
 const UFSR_UNDEFINSTR: u32 = 0x0001_0000; // UFSR bit 0 -> combined bit 16
-const UFSR_NOCP: u32 = 0x0002_0000; // UFSR bit 1 -> combined bit 17
+const UFSR_INVSTATE: u32 = 0x0002_0000; // UFSR bit 1 -> combined bit 17
+const UFSR_INVPC: u32 = 0x0004_0000; // UFSR bit 2 -> combined bit 18
+const UFSR_NOCP: u32 = 0x0008_0000; // UFSR bit 3 -> combined bit 19
+const UFSR_STKOF: u32 = 0x0010_0000; // UFSR bit 4 -> combined bit 20 (ARMv8-M Mainline)
 const UFSR_DIVBYZERO: u32 = 0x0200_0000; // UFSR bit 9 -> combined bit 25
-const UFSR_INVPC: u32 = 0x0008_0000; // UFSR bit 3 -> combined bit 19
-                                     // The data-bus-error status (`BFSR.PRECISERR` + `BFARVALID`, `BFAR` latched)
-                                     // is recorded through `PeripheralBus::record_bus_fault`.
-                                     // `SFSR` (v8-M `SecureFault`) causes the core records on the exception-return
-                                     // failure paths, written through `PeripheralBus::record_secure_fault`.
+                                         // The data-bus-error status (`BFSR.PRECISERR` + `BFARVALID`, `BFAR` latched)
+                                         // is recorded through `PeripheralBus::record_bus_fault`.
+                                         // `SFSR` (v8-M `SecureFault`) causes the core records on the exception-return
+                                         // failure paths, written through `PeripheralBus::record_secure_fault`.
 const SFSR_INVIS: u32 = 0x0000_0002; // callee-saves integrity signature mismatch
 const SFSR_INVER: u32 = 0x0000_0004; // invalid Non-secure exception return (ES/DCRS)
                                      // QEMU reports HFSR.FORCED at bit 30 (0x4000_0000) rather than the ARMv7-M
@@ -673,6 +676,18 @@ impl<B: PeripheralBus> Core<B> {
             return Ok(());
         }
         let pc = self.regs.pc;
+        // Attempting to execute an instruction while EPSR.T == 0 (for example
+        // after an exception return whose stacked xPSR had T cleared) raises
+        // an INVSTATE UsageFault (escalated to HardFault on v6-M/v8-M baseline).
+        if self.xpsr.get() & XPSR_T == 0 {
+            let next = self.usage_fault(pc, UFSR_INVSTATE)?;
+            let next_pc = match next {
+                Next::Advance(a) => a,
+                Next::Stop(cause) => return Err(cause),
+            };
+            self.commit_step(pc, next_pc);
+            return Ok(());
+        }
         let next = match self.isa {
             Isa::Armv6M => self.step_v6m(pc)?,
             Isa::Armv7M | Isa::Armv7EM => self.step_v7m(pc)?,
@@ -1839,6 +1854,17 @@ impl<B: PeripheralBus> Core<B> {
                 self.xpsr
                     .set((self.xpsr.get() & !APSR_QFLAGS) | (v & APSR_QFLAGS));
             }
+            // Unprivileged Thread-mode writes to privileged special registers
+            // are architecturally ignored (ARMv7-M B5.2.3 / ARMv8-M).
+            SysReg::Msp
+            | SysReg::Psp
+            | SysReg::Primask
+            | SysReg::Basepri
+            | SysReg::BasepriMax
+            | SysReg::Faultmask
+            | SysReg::MspLim
+            | SysReg::PspLim
+                if !self.is_privileged() => {}
             SysReg::Msp => {
                 let v = v & !3;
                 if self.sp_is_process() {
@@ -1861,11 +1887,11 @@ impl<B: PeripheralBus> Core<B> {
             // Mainline (M33) implements both.
             SysReg::Basepri | SysReg::BasepriMax | SysReg::Faultmask
                 if !matches!(self.isa, Isa::Armv7M | Isa::Armv7EM | Isa::Armv8MMainline) => {}
-            // The stack-limit registers only exist on the ARMv8-M baseline
-            // here; their encodings are RAZ/WI on ARMv6-M/ARMv7-M.
+            // The stack-limit registers only exist on ARMv8-M; their encodings
+            // are RAZ/WI on ARMv6-M/ARMv7-M. Bits [2:0] are RES0.
             SysReg::MspLim | SysReg::PspLim if !self.is_v8m() => {}
-            SysReg::MspLim => self.msp_lim = v,
-            SysReg::PspLim => self.psp_lim = v,
+            SysReg::MspLim => self.msp_lim = v & !7,
+            SysReg::PspLim => self.psp_lim = v & !7,
             SysReg::Basepri => self.basepri = v as u8,
             SysReg::BasepriMax => {
                 // Raises the mask (moves toward higher priority / lower
@@ -2287,15 +2313,19 @@ impl<B: PeripheralBus> Core<B> {
                 Ok(Next::Advance(pc + 2))
             }
             I::Cps { disable, im } => {
-                // The `i` bit (bit1) controls PRIMASK. On ARMv7-M the `f` bit
-                // (bit0) is a FAULTMASK alias; ARMv6-M has neither `f` nor `a`.
-                if im & 0b010 != 0 {
-                    self.primask = disable;
-                }
-                if matches!(self.isa, Isa::Armv7M | Isa::Armv7EM | Isa::Armv8MMainline)
-                    && im & 0b001 != 0
-                {
-                    self.faultmask = disable;
+                // CPSID/CPSIE are NOPs in unprivileged Thread mode (ARMv7-M B5.2.1).
+                if self.is_privileged() {
+                    // The `i` bit (bit1) controls PRIMASK. On ARMv7-M/v8-M
+                    // Mainline the `f` bit (bit0) is a FAULTMASK alias;
+                    // ARMv6-M/v8-M Baseline have neither `f` nor `a`.
+                    if im & 0b010 != 0 {
+                        self.primask = disable;
+                    }
+                    if matches!(self.isa, Isa::Armv7M | Isa::Armv7EM | Isa::Armv8MMainline)
+                        && im & 0b001 != 0
+                    {
+                        self.faultmask = disable;
+                    }
                 }
                 Ok(Next::Advance(pc + 2))
             }
@@ -2517,7 +2547,12 @@ impl<B: PeripheralBus> Core<B> {
         // CPACR CP10/CP11 gate access first: denied access is a NOCP
         // UsageFault taken before any FP-context activation.
         if Self::inst_is_vfp(&inst) {
-            if self.mem.read_word(CPACR_ADDR).unwrap_or(CPACR_FULL) & CPACR_FULL != CPACR_FULL {
+            let cpacr = self.mem.read_word(CPACR_ADDR).unwrap_or(CPACR_FULL);
+            let cp10 = (cpacr >> 20) & 0b11;
+            let cp11 = (cpacr >> 22) & 0b11;
+            let priv_mode = self.is_privileged();
+            let cp_ok = |f: u32| f == 0b11 || (f == 0b01 && priv_mode);
+            if !cp_ok(cp10) || !cp_ok(cp11) {
                 return self.usage_fault(pc, UFSR_NOCP);
             }
             self.fp_context()?;
@@ -4223,11 +4258,11 @@ impl<B: PeripheralBus> Core<B> {
                         // VMSR FPSCR, R15 is undefined.
                         return self.hardfault_on_undefined(pc, 4);
                     }
-                    // The condition flags are read-only to VMSR; the write
-                    // updates the control and cumulative-exception bits.
+                    // ARMv7-M A7.7.248: VMSR writes NZCV as well as control
+                    // and cumulative-exception bits (essential for RTOS restore).
                     let v = self.regs.read(rt);
-                    self.vfp.fpscr = (self.vfp.fpscr & fpscr::NZCV)
-                        | (v & (fpscr::CEXC | fpscr::RMODE | fpscr::FZ | fpscr::DN));
+                    self.vfp.fpscr =
+                        v & (fpscr::NZCV | fpscr::CEXC | fpscr::RMODE | fpscr::FZ | fpscr::DN);
                 }
                 Ok(Next::Advance(pc + 4))
             }
@@ -4824,6 +4859,7 @@ impl<B: PeripheralBus> Core<B> {
         let return_to_handler = value & EXC_RETURN_MODE == 0;
         let return_to_sp_process = value & EXC_RETURN_SPSEL != 0;
         let return_to_secure = value & EXC_RETURN_S != 0;
+        let ftype = value & EXC_RETURN_FTYPE != 0;
         // The `ES`/`DCRS` validity check (QEMU's R_SMFL): returning to
         // Non-secure state with `ES` set, or without `DCRS`, is a SecureFault
         // (stacking/integrity failure on the frame the return was about to
@@ -4838,46 +4874,58 @@ impl<B: PeripheralBus> Core<B> {
         if !sfault && value & EXC_RETURN_RES0 != 0 {
             return self.usage_fault(self.regs.pc, UFSR_INVPC);
         }
-        // Depositing `SPSEL` for the exception being deactivated (selected by
-        // `ES`, not by the return target `S` — QEMU writes the bank
-        // `control[exc_secure]`) cannot move the active SP while still in
-        // Handler mode.
-        self.write_control_spsel_for_secstate(exc_secure != 0, return_to_sp_process);
         if sfault {
-            // The aborted return cannot be completed: take a SecureFault
-            // directly, tailchaining off the frame the failed return was
-            // going to pop (no unstack/stack cycle).
+            // Depositing `SPSEL` for the exception being deactivated (selected
+            // by `ES`, here 0) before tailchaining SecureFault.
+            self.write_control_spsel_for_secstate(exc_secure != 0, return_to_sp_process);
             self.mem.record_secure_fault(SFSR_INVER);
             return self.take_exception_tailchain(Exception::SecureFault, value);
         }
-        self.switch_security_state(return_to_secure);
-        // The frame lives on the target state's stack, selected by its
-        // `CONTROL.SPSEL` in Thread mode.
-        let mut frameptr = if !return_to_handler && self.control & EXC_RETURN_SPSEL != 0 {
-            self.regs.psp
+        // Compute the target stack pointer and validate the frame BEFORE
+        // mutating CONTROL or switching security state, so an INVPC UsageFault
+        // leaves the running handler's state intact.
+        let target_spsel = if (exc_secure != 0) == return_to_secure {
+            return_to_sp_process
         } else {
-            self.regs.msp
+            let ctrl = if return_to_secure == self.secure {
+                self.control
+            } else {
+                self.other_ss_control
+            };
+            ctrl & CONTROL_SPSEL != 0
         };
-        // A return to Secure whose frame carries the callee-saves block
-        // (`ES` clear: the popped exception targeted Non-secure from a Secure
-        // background; or `DCRS` clear: the block was left by the tailchain
-        // that cleared it) pops the block first. The integrity signature must
-        // match; a mismatch is `SFSR.INVIS` and the `SecureFault` tailchains
-        // off the frame (QEMU `do_v7m_exception_exit`).
-        if return_to_secure && (value & EXC_RETURN_ES == 0 || value & EXC_RETURN_DCRS == 0) {
-            let sig = self.read_word_halt(frameptr)?;
-            if sig != CALLEE_SAVES_SIG {
+        let target_use_psp = !return_to_handler && target_spsel;
+        let (target_msp, target_psp) = if return_to_secure == self.secure {
+            (self.regs.sp, self.regs.psp)
+        } else {
+            (self.other_ss_msp, self.other_ss_psp)
+        };
+        let orig_frameptr = if target_use_psp {
+            target_psp
+        } else {
+            target_msp
+        };
+        let has_callee_block =
+            return_to_secure && (value & EXC_RETURN_ES == 0 || value & EXC_RETURN_DCRS == 0);
+        if has_callee_block {
+            let sig = self.read_word_halt(orig_frameptr)?;
+            let expected_sig = if ftype {
+                CALLEE_SAVES_SIG
+            } else {
+                CALLEE_SAVES_SIG & !1
+            };
+            if sig != expected_sig {
+                self.write_control_spsel_for_secstate(exc_secure != 0, return_to_sp_process);
+                self.switch_security_state(return_to_secure);
                 self.mem.record_secure_fault(SFSR_INVIS);
                 return self.take_exception_tailchain(Exception::SecureFault, value);
             }
-            let mut coff = 8u32;
-            for r in 4u8..=11 {
-                let v = self.read_word_halt(frameptr.wrapping_add(coff))?;
-                self.regs.write(r, v);
-                coff = coff.wrapping_add(4);
-            }
-            frameptr = frameptr.wrapping_add(CALLEE_SAVES_BYTES);
         }
+        let frameptr = if has_callee_block {
+            orig_frameptr.wrapping_add(CALLEE_SAVES_BYTES)
+        } else {
+            orig_frameptr
+        };
         let mut frame = [0u32; 8];
         for (i, slot) in frame.iter_mut().enumerate() {
             let addr = frameptr.wrapping_add((i as u32) * 4);
@@ -4889,6 +4937,38 @@ impl<B: PeripheralBus> Core<B> {
         if return_to_handler != (xpsr & 0xFF != 0) {
             return self.usage_fault(self.regs.pc, UFSR_INVPC);
         }
+        // Validation succeeded: deactivate the exiting exception in the NVIC,
+        // clear the local exclusive monitor, deposit SPSEL, and switch state.
+        self.last_load_rd = None;
+        self.mem.note_exception_return(self.ipsr);
+        self.exmon = None;
+        self.write_control_spsel_for_secstate(exc_secure != 0, return_to_sp_process);
+        self.switch_security_state(return_to_secure);
+        if has_callee_block {
+            let mut coff = 8u32;
+            for r in 4u8..=11 {
+                let v = self.read_word_halt(orig_frameptr.wrapping_add(coff))?;
+                self.regs.write(r, v);
+                coff = coff.wrapping_add(4);
+            }
+        }
+        // Extended return (`FType == 0`): unstack S0-S15 and FPSCR, unless
+        // lazy stacking left the FP state live in the FPU (`FPCCR.LSPACT`).
+        if !ftype {
+            let ctx = *self.fpu_ctx.lock().unwrap_or_else(|e| e.into_inner());
+            if ctx.lspact {
+                self.fpu_ctx
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .lspact = false;
+            } else {
+                for i in 0..16u32 {
+                    let v = self.read_word_halt(frameptr.wrapping_add(0x20).wrapping_add(i * 4))?;
+                    self.vfp.write_s(i as u8, v);
+                }
+                self.vfp.fpscr = self.read_word_halt(frameptr.wrapping_add(0x60))?;
+            }
+        }
         // Restore the caller-saved registers and LR from the basic frame.
         self.regs.write(0, frame[0]);
         self.regs.write(1, frame[1]);
@@ -4897,18 +4977,26 @@ impl<B: PeripheralBus> Core<B> {
         self.regs.write(12, frame[4]);
         self.regs.lr = frame[5];
         // Consume the frame, undoing any entry-time stack alignment.
-        let new_sp = frameptr.wrapping_add(0x20);
+        let new_sp =
+            frameptr
+                .wrapping_add(FRAME_BYTES)
+                .wrapping_add(if ftype { 0 } else { FP_FRAME_BYTES });
         let new_sp = if xpsr & XPSR_ALIGN != 0 {
             new_sp | 4
         } else {
             new_sp
         };
-        if !return_to_handler && self.control & EXC_RETURN_SPSEL != 0 {
+        if !return_to_handler && self.control & CONTROL_SPSEL != 0 {
             self.regs.psp = new_sp;
             self.regs.sp = new_sp;
         } else {
             self.regs.msp = new_sp;
             self.regs.sp = new_sp;
+        }
+        if ftype {
+            self.control &= !CONTROL_FPCA;
+        } else {
+            self.control |= CONTROL_FPCA;
         }
         self.xpsr.set(xpsr & (APSR_QFLAGS | XPSR_T));
         self.ipsr = (xpsr & 0xFF) as u8;
@@ -4963,6 +5051,9 @@ impl<B: PeripheralBus> Core<B> {
         // `FNC_RETURN` magic, which `BXNS LR` (or any BX to `0xFEFFFFFF`)
         // pops to come back here.
         let sp = self.regs.sp.wrapping_sub(8);
+        if self.stack_limit_violation(sp) {
+            return self.stack_fault(pc);
+        }
         self.write_word_halt(sp, next)?;
         self.write_word_halt(sp.wrapping_add(4), u32::from(self.ipsr))?;
         self.regs.sp = sp;
@@ -5043,7 +5134,7 @@ impl<B: PeripheralBus> Core<B> {
     /// ARMv6-M (Cortex-M0/M0+) has no UsageFault exception at all: the fold
     /// to HardFault is unconditional there.
     fn usage_fault(&mut self, pc: u32, ufsr_bit: u32) -> Result<Next, HaltCause> {
-        let enabled = matches!(self.isa, Isa::Armv7M | Isa::Armv7EM)
+        let enabled = matches!(self.isa, Isa::Armv7M | Isa::Armv7EM | Isa::Armv8MMainline)
             && self.mem.read_word(SHCSR_ADDR).unwrap_or(0) & SHCSR_USGFAULTENA != 0;
         // FAULTMASK raises the current priority to -1, below which nothing can
         // preempt, so a distinct UsageFault cannot be taken under it.
@@ -5104,7 +5195,7 @@ impl<B: PeripheralBus> Core<B> {
     /// ARMv6-M (Cortex-M0/M0+) has no `BusFault` exception at all: the fold to
     /// `HardFault` is unconditional there.
     fn data_fault(&mut self, addr: u32, pc: u32) -> Result<Next, HaltCause> {
-        let enabled = matches!(self.isa, Isa::Armv7M | Isa::Armv7EM)
+        let enabled = matches!(self.isa, Isa::Armv7M | Isa::Armv7EM | Isa::Armv8MMainline)
             && self.mem.read_word(SHCSR_ADDR).unwrap_or(0) & SHCSR_BUSFAULTENA != 0;
         let current = if self.faultmask {
             0
@@ -5147,7 +5238,7 @@ impl<B: PeripheralBus> Core<B> {
     /// ARMv6-M (Cortex-M0/M0+) has no `MemManage` exception at all: the fold to
     /// `HardFault` is unconditional there.
     fn mpu_fault(&mut self, addr: u32, pc: u32, fetch: bool) -> Result<Next, HaltCause> {
-        let enabled = matches!(self.isa, Isa::Armv7M | Isa::Armv7EM)
+        let enabled = matches!(self.isa, Isa::Armv7M | Isa::Armv7EM | Isa::Armv8MMainline)
             && self.mem.read_word(SHCSR_ADDR).unwrap_or(0) & SHCSR_MEMFAULTENA != 0;
         let current = if self.faultmask {
             0
@@ -5185,6 +5276,9 @@ impl<B: PeripheralBus> Core<B> {
     /// itself STKOF on silicon, locking the core up; that escalation is not
     /// modelled here.)
     fn stack_fault(&mut self, pc: u32) -> Result<Next, HaltCause> {
+        if self.isa == Isa::Armv8MMainline {
+            return self.usage_fault(pc, UFSR_STKOF);
+        }
         self.mem.record_fault(0, HFSR_FORCED);
         let targets_secure = self.hardfault_target_secure();
         self.take_exception_target(Exception::HardFault, pc, targets_secure)?;
@@ -5282,7 +5376,23 @@ impl<B: PeripheralBus> Core<B> {
                 sxpsr |= XPSR_ALIGN;
             }
         }
+        let callee_block = self.is_v8m() && background_secure && !targets_secure;
         let frame = sp.wrapping_sub(framesize);
+        let final_frame = if callee_block {
+            frame.wrapping_sub(CALLEE_SAVES_BYTES)
+        } else {
+            frame
+        };
+        if self.is_v8m() && ex != Exception::HardFault && self.stack_limit_violation(final_frame) {
+            let ufsr = if self.isa == Isa::Armv8MMainline {
+                UFSR_STKOF
+            } else {
+                0
+            };
+            self.mem.record_fault(ufsr, HFSR_FORCED);
+            let hf_secure = self.hardfault_target_secure();
+            return self.take_exception_target(Exception::HardFault, return_pc, hf_secure);
+        }
         let mut off = 0u32;
         for r in [0u8, 1, 2, 3, 12] {
             self.write_word_halt(frame.wrapping_add(off), self.regs.read(r))?;
@@ -5318,10 +5428,14 @@ impl<B: PeripheralBus> Core<B> {
         // and the Secure return pops the block (QEMU `v7m_push_callee_stack`
         // in `v7m_exception_taken`). Entries that stay in Secure, and
         // Non-secure backgrounds, push no callee-saves block.
-        let callee_block = self.is_v8m() && background_secure && !targets_secure;
         let frame = if callee_block {
             let cbase = frame.wrapping_sub(CALLEE_SAVES_BYTES);
-            self.write_word_halt(cbase, CALLEE_SAVES_SIG)?;
+            let sig = if fpu_active {
+                CALLEE_SAVES_SIG & !1
+            } else {
+                CALLEE_SAVES_SIG
+            };
+            self.write_word_halt(cbase, sig)?;
             let mut coff = 8u32;
             for r in 4u8..=11 {
                 self.write_word_halt(cbase.wrapping_add(coff), self.regs.read(r))?;
@@ -5332,16 +5446,15 @@ impl<B: PeripheralBus> Core<B> {
             frame
         };
         self.regs.lr = if self.is_v8m() {
-            // ARMv8-M builds `EXC_RETURN` from `RES1|DCRS|FTYPE` (the
-            // baseline has no FPU so the frame is always basic), `S` set from
+            // ARMv8-M builds `EXC_RETURN` from `RES1|DCRS`, `FTYPE` (1 for a
+            // basic 8-word frame, 0 for an extended 18-word FP frame), `S` from
             // the interrupted (background) state, `ES` from the target state,
             // `MODE` from the current thread/handler mode, and `SPSEL` from
-            // the *target* state's `CONTROL.SPSEL` (QEMU
-            // `v7m_exception_taken`). When target and background differ (a
-            // Secure-targeting exception taken from Non-secure code) the
-            // value carries `ES` without `S`, and the eventual return is a
-            // plain return to Non-secure.
-            let mut lr = EXC_RETURN_RES1 | EXC_RETURN_DCRS | EXC_RETURN_FTYPE;
+            // the *target* state's `CONTROL.SPSEL` (bit 1).
+            let mut lr = EXC_RETURN_RES1 | EXC_RETURN_DCRS;
+            if !fpu_active {
+                lr |= EXC_RETURN_FTYPE;
+            }
             if self.secure {
                 lr |= EXC_RETURN_S;
             }
@@ -5353,7 +5466,7 @@ impl<B: PeripheralBus> Core<B> {
             } else {
                 self.other_ss_control
             };
-            if target_control & EXC_RETURN_SPSEL != 0 {
+            if target_control & CONTROL_SPSEL != 0 {
                 lr |= EXC_RETURN_SPSEL;
             }
             if self.ipsr == 0 {
@@ -5391,6 +5504,7 @@ impl<B: PeripheralBus> Core<B> {
             self.switch_security_state(targets_secure);
         }
         self.regs.pc = vector & !1;
+        self.xpsr.set(self.xpsr.get() | XPSR_T);
         self.ipsr = ex.number();
         self.itstate = 0;
         // ARMv8-M v8.0M: an exception targeting the Non-secure state clears the
@@ -5406,7 +5520,8 @@ impl<B: PeripheralBus> Core<B> {
                     self.regs.write(r, 0);
                 }
             }
-            self.xpsr.set(self.xpsr.get() & !(APSR_FLAGS | APSR_Q));
+            self.xpsr
+                .set(self.xpsr.get() & !(APSR_FLAGS | APSR_Q | APSR_GE));
             self.itstate = 0;
         }
         // The handler starts without an FP context (the interrupted one was
@@ -5435,11 +5550,9 @@ impl<B: PeripheralBus> Core<B> {
         if vector & 1 == 0 {
             return Err(HaltCause::NonThumbTarget);
         }
-        let mut lr = value & (EXC_RETURN_S | EXC_RETURN_MODE | EXC_RETURN_DCRS);
-        // `RES1` carries the all-ones prefix; the baseline always pushes a
-        // basic frame, so `FTYPE` is set.
-        lr |= EXC_RETURN_RES1 | EXC_RETURN_FTYPE;
-        // `ES` follows the target; `SPSEL` the target bank's `CONTROL`.
+        let mut lr = value & (EXC_RETURN_S | EXC_RETURN_MODE | EXC_RETURN_DCRS | EXC_RETURN_FTYPE);
+        lr |= EXC_RETURN_RES1;
+        // `ES` follows the target; `SPSEL` the target bank's `CONTROL` (bit 1).
         lr &= !EXC_RETURN_ES;
         if targets_secure {
             lr |= EXC_RETURN_ES;
@@ -5450,7 +5563,7 @@ impl<B: PeripheralBus> Core<B> {
         } else {
             self.other_ss_control
         };
-        if target_control & EXC_RETURN_SPSEL != 0 {
+        if target_control & CONTROL_SPSEL != 0 {
             lr |= EXC_RETURN_SPSEL;
         }
         // Tailchaining off an exception that targeted Non-secure (`ES`
@@ -5464,9 +5577,9 @@ impl<B: PeripheralBus> Core<B> {
         self.sleeping = false;
         self.event = true;
         self.switch_security_state(targets_secure);
-        // QEMU writes `SPSEL = 0` and clears FPCA/IT for the handler.
-        self.control &= !EXC_RETURN_SPSEL;
-        self.control &= !CONTROL_FPCA;
+        // Handler mode uses MSP and starts without an FP context.
+        self.control &= !(CONTROL_SPSEL | CONTROL_FPCA);
+        self.xpsr.set(self.xpsr.get() | XPSR_T);
         self.itstate = 0;
         self.regs.lr = lr;
         self.regs.pc = vector & !1;
@@ -5482,6 +5595,7 @@ impl<B: PeripheralBus> Core<B> {
         let ex = match n {
             3 => Exception::HardFault,
             4 => Exception::MemManage,
+            5 => Exception::BusFault,
             6 => Exception::UsageFault,
             7 => Exception::SecureFault,
             11 => Exception::SvCall,
@@ -9784,8 +9898,8 @@ mod tests {
         c.step().unwrap();
         assert_eq!(c.ipsr, 6);
         assert_eq!(c.regs.pc, UF_HANDLER);
-        // NOCP is the recorded UsageFault cause.
-        assert_eq!(c.mem().read_word(0xE000_ED28).unwrap(), 0x0002_0000);
+        // NOCP is the recorded UsageFault cause (UFSR bit 3 -> CFSR bit 19).
+        assert_eq!(c.mem().read_word(0xE000_ED28).unwrap(), 0x0008_0000);
         // The FP context never activates on the denied access.
         assert_eq!(c.control & CONTROL_FPCA, 0);
     }
@@ -10019,5 +10133,445 @@ mod tests {
         c.step().unwrap();
         assert_eq!(c.ipsr, 0);
         assert_eq!(c.mem().read_word(0xE000_ED28).unwrap(), 0);
+    }
+
+    // -----------------------------------------------------------------------
+    // ARM Cortex-M Core Audit (P0 + P1) regression tests
+    // -----------------------------------------------------------------------
+
+    fn armv8m_mainline_sys_core(
+    ) -> Core<crate::mem::system::SystemMemory<crate::mem::flat::FlatMemory>> {
+        let backing = crate::mem::flat::FlatMemory::with_layout(
+            &[0x0000_0000, 0x2000_0000],
+            &[0x1000, 0x1000],
+        );
+        let fpu = std::sync::Arc::new(std::sync::Mutex::new(FpuCtx::new()));
+        let mem = crate::mem::system::SystemMemory::new_with_fpu(backing, fpu.clone());
+        Core::armv8m_mainline_with_fpu(mem, fpu)
+    }
+
+    #[test]
+    fn v8m_psp_exception_entry_and_return_uses_control_spsel() {
+        const CODE: u32 = 0x2000_0100;
+        const SVC_HANDLER: u32 = 0x2000_0400;
+        const MSP: u32 = 0x2000_0800;
+        const PSP: u32 = 0x2000_0A00;
+        let mut c = armv8m_mainline_sys_core();
+        c.mem().write_word(11 * 4, SVC_HANDLER | 1).unwrap();
+        c.regs.msp = MSP;
+        c.regs.psp = PSP;
+        c.regs.sp = PSP;
+        // Thread mode on PSP (CONTROL.SPSEL = 1, FPCA = 0).
+        c.control = CONTROL_SPSEL;
+        c.regs.pc = CODE;
+        c.regs.write(0, 0x1234_5678);
+        load_inst(&mut c, CODE, &[0x00, 0xDF]); // svc #0
+        load_inst(&mut c, SVC_HANDLER, &[0x70, 0x47]); // bx lr
+
+        c.step().unwrap();
+        assert_eq!(c.ipsr, 11);
+        assert_eq!(c.regs.pc, SVC_HANDLER);
+        assert_ne!(
+            c.regs.lr & EXC_RETURN_SPSEL,
+            0,
+            "EXC_RETURN must record PSP"
+        );
+        assert_ne!(c.regs.lr & EXC_RETURN_FTYPE, 0, "basic frame when FPCA=0");
+        assert_eq!(c.regs.sp, MSP, "handler must run on MSP");
+        assert_eq!(c.regs.psp, PSP - FRAME_BYTES, "frame stacked on PSP");
+
+        // Return from SVC -> restores PSP and CONTROL.SPSEL.
+        c.step().unwrap();
+        assert_eq!(c.ipsr, 0);
+        assert_eq!(c.regs.pc, CODE + 2);
+        assert_eq!(c.regs.sp, PSP);
+        assert_eq!(c.regs.psp, PSP);
+        assert_eq!(c.control & CONTROL_SPSEL, CONTROL_SPSEL);
+        assert_eq!(c.regs.read(0), 0x1234_5678);
+    }
+
+    #[test]
+    fn v8m_mainline_fpu_extended_frame_roundtrip_and_lazy() {
+        const CODE: u32 = 0x2000_0100;
+        const SVC_HANDLER: u32 = 0x2000_0400;
+        const SP: u32 = 0x2000_0800;
+
+        // 1. Eager stacking (LSPEN = 0)
+        let mut c = armv8m_mainline_sys_core();
+        c.mem().write_word(11 * 4, SVC_HANDLER | 1).unwrap();
+        c.mem().write_word(0xE000_EF34, 0x8000_0000).unwrap(); // FPCCR: ASPEN=1, LSPEN=0
+        c.regs.sp = SP;
+        c.regs.msp = SP;
+        c.regs.pc = CODE;
+        c.control |= CONTROL_FPCA;
+        c.vfp.write_s(0, 0x3F80_0000); // 1.0f
+        c.vfp.write_s(15, 0x4040_0000); // 3.0f
+        c.vfp.fpscr = 0xA000_0010;
+        load_inst(&mut c, CODE, &[0x00, 0xDF]); // svc #0
+        load_inst(&mut c, SVC_HANDLER, &[0x70, 0x47]); // bx lr
+
+        c.step().unwrap();
+        assert_eq!(c.ipsr, 11);
+        assert_eq!(
+            c.regs.lr & EXC_RETURN_FTYPE,
+            0,
+            "v8-M Mainline with FPCA=1 must clear EXC_RETURN.FType"
+        );
+        assert_eq!(c.regs.sp, SP - EXTENDED_FRAME_BYTES);
+        // Clobber FPU inside handler to prove unstacking restores it.
+        c.vfp.write_s(0, 0xDEAD_BEEF);
+        c.vfp.write_s(15, 0xBAD0_CAFE);
+        c.vfp.fpscr = 0;
+
+        c.step().unwrap();
+        assert_eq!(c.ipsr, 0);
+        assert_eq!(c.regs.sp, SP, "extended 18-word frame must be popped");
+        assert_eq!(c.vfp.read_s(0), 0x3F80_0000);
+        assert_eq!(c.vfp.read_s(15), 0x4040_0000);
+        assert_eq!(c.vfp.fpscr, 0xA000_0010);
+        assert_ne!(c.control & CONTROL_FPCA, 0);
+
+        // 2. Lazy stacking (LSPEN = 1): handler does no FP, return abandons LSPACT
+        let mut c2 = armv8m_mainline_sys_core();
+        c2.mem().write_word(11 * 4, SVC_HANDLER | 1).unwrap();
+        c2.mem().write_word(0xE000_EF34, 0xC000_0000).unwrap(); // ASPEN=1, LSPEN=1
+        c2.regs.sp = SP;
+        c2.regs.msp = SP;
+        c2.regs.pc = CODE;
+        c2.control |= CONTROL_FPCA;
+        c2.vfp.write_s(3, 0x4120_0000);
+        load_inst(&mut c2, CODE, &[0x00, 0xDF]); // svc #0
+        load_inst(&mut c2, SVC_HANDLER, &[0x70, 0x47]); // bx lr
+
+        c2.step().unwrap();
+        assert_eq!(c2.regs.lr & EXC_RETURN_FTYPE, 0);
+        assert!(c2.fpu_ctx.lock().unwrap().lspact);
+        c2.step().unwrap();
+        assert!(!c2.fpu_ctx.lock().unwrap().lspact);
+        assert_eq!(c2.regs.sp, SP);
+        assert_eq!(c2.vfp.read_s(3), 0x4120_0000);
+    }
+
+    #[test]
+    fn v8m_mainline_configurable_faults_take_distinct_vectors() {
+        const CODE: u32 = 0x2000_0100;
+        const MM_HANDLER: u32 = 0x2000_0400;
+        const BF_HANDLER: u32 = 0x2000_0500;
+        const UF_HANDLER: u32 = 0x2000_0600;
+        const SP: u32 = 0x2000_0800;
+
+        // UsageFault enabled -> vector 6 on Cortex-M33
+        let mut c = armv8m_mainline_sys_core();
+        c.mem().write_word(6 * 4, UF_HANDLER | 1).unwrap();
+        c.mem().write_word(0xE000_ED24, SHCSR_USGFAULTENA).unwrap();
+        c.regs.sp = SP;
+        c.regs.msp = SP;
+        c.regs.pc = CODE;
+        load_inst(&mut c, CODE, &[0x00, 0xDE]); // UDF #0
+        c.step().unwrap();
+        assert_eq!(c.ipsr, 6);
+        assert_eq!(c.regs.pc, UF_HANDLER);
+
+        // BusFault enabled -> vector 5 on Cortex-M33
+        let mut c2 = armv8m_mainline_sys_core();
+        c2.mem().write_word(5 * 4, BF_HANDLER | 1).unwrap();
+        c2.mem().write_word(0xE000_ED24, SHCSR_BUSFAULTENA).unwrap();
+        c2.regs.sp = SP;
+        c2.regs.msp = SP;
+        c2.regs.pc = CODE;
+        c2.regs.write(0, 0x5000_0000); // unmapped bus address
+        load_inst(&mut c2, CODE, &[0x00, 0x68]); // ldr r0, [r0]
+        c2.step().unwrap();
+        assert_eq!(c2.ipsr, 5);
+        assert_eq!(c2.regs.pc, BF_HANDLER);
+
+        // MemManage enabled -> vector 4 on Cortex-M33
+        let mut c3 = armv8m_mainline_sys_core();
+        c3.mem().write_word(4 * 4, MM_HANDLER | 1).unwrap();
+        c3.mem().write_word(0xE000_ED24, SHCSR_MEMFAULTENA).unwrap();
+        enable_mpu_region0(c3.mem());
+        c3.regs.sp = SP;
+        c3.regs.msp = SP;
+        c3.regs.pc = CODE;
+        c3.regs.write(0, 0x2000_0900); // outside region 0
+        load_inst(&mut c3, CODE, &[0x00, 0x68]); // ldr r0, [r0]
+        c3.step().unwrap();
+        assert_eq!(c3.ipsr, 4);
+        assert_eq!(c3.regs.pc, MM_HANDLER);
+    }
+
+    #[test]
+    fn unprivileged_thread_cannot_write_sysregs_or_cps() {
+        const CODE: u32 = 0x2000_0100;
+        let mut c = armv8m_mainline_sys_core();
+        c.regs.msp = 0x2000_0800;
+        c.regs.psp = 0x2000_0A00;
+        c.regs.sp = 0x2000_0A00;
+        c.msp_lim = 0x2000_0600;
+        c.psp_lim = 0x2000_0900;
+        c.primask = false;
+        c.basepri = 0x40;
+        c.faultmask = false;
+        // Unprivileged Thread mode on PSP (nPRIV=1, SPSEL=1).
+        c.control = 0x3;
+        c.ipsr = 0;
+
+        // MSR writes to privileged special registers must be ignored.
+        c.sysreg_write(SysReg::Msp, 0x2000_0100).unwrap();
+        c.sysreg_write(SysReg::Psp, 0x2000_0100).unwrap();
+        c.sysreg_write(SysReg::Primask, 1).unwrap();
+        c.sysreg_write(SysReg::Basepri, 0x20).unwrap();
+        c.sysreg_write(SysReg::BasepriMax, 0x10).unwrap();
+        c.sysreg_write(SysReg::Faultmask, 1).unwrap();
+        c.sysreg_write(SysReg::MspLim, 0x2000_0000).unwrap();
+        c.sysreg_write(SysReg::PspLim, 0x2000_0000).unwrap();
+        assert_eq!(c.regs.msp, 0x2000_0800);
+        assert_eq!(c.regs.sp, 0x2000_0A00);
+        assert!(!c.primask);
+        assert_eq!(c.basepri, 0x40);
+        assert!(!c.faultmask);
+        assert_eq!(c.msp_lim, 0x2000_0600);
+        assert_eq!(c.psp_lim, 0x2000_0900);
+
+        // CPSID i (0xB672) and CPSID f (0xB671) must be NOPs in unprivileged Thread mode.
+        c.regs.pc = CODE;
+        load_inst(&mut c, CODE, &[0x72, 0xB6, 0x71, 0xB6]);
+        c.step().unwrap();
+        assert!(!c.primask, "unprivileged CPSID i must be ignored");
+        c.step().unwrap();
+        assert!(!c.faultmask, "unprivileged CPSID f must be ignored");
+
+        // Privileged writes mask MSPLIM/PSPLIM bits [2:0] to 0.
+        c.control = 0;
+        c.sysreg_write(SysReg::MspLim, 0x2000_0607).unwrap();
+        c.sysreg_write(SysReg::PspLim, 0x2000_0905).unwrap();
+        assert_eq!(c.msp_lim, 0x2000_0600);
+        assert_eq!(c.psp_lim, 0x2000_0900);
+    }
+
+    #[test]
+    fn v8m_exception_return_clears_nvic_active_and_exmon() {
+        const CODE: u32 = 0x2000_0100;
+        const IRQ0_HANDLER: u32 = 0x2000_0400;
+        const SP: u32 = 0x2000_0800;
+        let mut c = armv8m_mainline_sys_core();
+        c.mem().write_word(16 * 4, IRQ0_HANDLER | 1).unwrap();
+        // Route IRQ0 to Secure via NVIC.ITNS0 = 0 (default) -> wait: ITNS bit=0 means Secure!
+        // Enable IRQ0 in NVIC ISER0 and pend it via ISPR0.
+        c.mem().write_word(0xE000_E100, 1).unwrap();
+        c.mem().write_word(0xE000_E200, 1).unwrap();
+        c.regs.sp = SP;
+        c.regs.msp = SP;
+        c.regs.pc = CODE;
+        load_inst(&mut c, IRQ0_HANDLER, &[0x70, 0x47]); // bx lr
+
+        // Take IRQ0 through SystemMemory active tracking + Core::enter_exception.
+        let taken = c.mem().next_exception(false, false, 0, 0);
+        assert_eq!(taken, Some(16));
+        c.enter_exception(16).unwrap();
+        assert_eq!(c.ipsr, 16);
+        // Set exclusive monitor inside handler to verify exception_return_v8m clears it.
+        c.exmon = Some(0x2000_0200);
+
+        c.step().unwrap(); // bx lr -> exception_return_v8m
+        assert_eq!(c.ipsr, 0);
+        assert_eq!(c.exmon, None, "v8-M exception return must clear exmon");
+        // Re-pending IRQ0 must now be deliverable (active bit was cleared).
+        c.mem().write_word(0xE000_E200, 1).unwrap();
+        assert_eq!(
+            c.mem().next_exception(false, false, 0, 0),
+            Some(16),
+            "NVIC active bit must be cleared on v8-M exception return"
+        );
+    }
+
+    #[test]
+    fn vmsr_fpscr_writes_nzcv_flags() {
+        const CODE: u32 = 0x2000_0100;
+        let mut c = armv7m_sys_core();
+        c.mem().write_word(CPACR_ADDR, CPACR_FULL).unwrap();
+        c.regs.pc = CODE;
+        c.vfp.fpscr = 0x1000_0000;
+        c.regs.write(0, 0xE000_0000 | fpscr::RMODE | fpscr::DN);
+        // VMSR FPSCR, R0: 0xEEE1 0A10
+        load_inst(&mut c, CODE, &[0xE1, 0xEE, 0x10, 0x0A]);
+        c.step().unwrap();
+        assert_eq!(
+            c.vfp.fpscr & fpscr::NZCV,
+            0xE000_0000,
+            "VMSR FPSCR must update NZCV flags"
+        );
+        assert_eq!(
+            c.vfp.fpscr & (fpscr::RMODE | fpscr::DN),
+            fpscr::RMODE | fpscr::DN
+        );
+    }
+
+    #[test]
+    fn cpacr_privileged_only_allows_priv_and_denies_unpriv() {
+        const CODE: u32 = 0x2000_0100;
+        const UF_HANDLER: u32 = 0x2000_0400;
+        const SP: u32 = 0x2000_0800;
+        let mut c = armv7m_sys_core();
+        c.mem().write_word(6 * 4, UF_HANDLER | 1).unwrap();
+        c.mem().write_word(0xE000_ED24, SHCSR_USGFAULTENA).unwrap();
+        // CP10 = 0b01, CP11 = 0b01 (privileged-only access).
+        c.mem().write_word(CPACR_ADDR, 0x0050_0000).unwrap();
+        c.regs.sp = SP;
+        c.regs.msp = SP;
+        c.regs.pc = CODE;
+        c.regs.write(0, 0x3F80_0000);
+        load_inst(&mut c, CODE, &[0x00, 0xEE, 0x90, 0x0A]); // vmov s1, r0
+
+        // Privileged Thread mode succeeds.
+        c.control = 0;
+        c.step().unwrap();
+        assert_eq!(c.ipsr, 0);
+        assert_eq!(c.vfp.read_s(1), 0x3F80_0000);
+
+        // Unprivileged Thread mode raises NOCP UsageFault (CFSR bit 19 = 0x0008_0000).
+        c.control = 1; // nPRIV = 1
+        c.regs.pc = CODE;
+        c.step().unwrap();
+        assert_eq!(c.ipsr, 6);
+        assert_eq!(c.regs.pc, UF_HANDLER);
+        assert_eq!(c.mem().read_word(0xE000_ED28).unwrap(), UFSR_NOCP);
+    }
+
+    #[test]
+    fn v8m_blxns_and_exception_entry_check_stack_limits() {
+        const CODE: u32 = 0x2000_0100;
+        const UF_HANDLER: u32 = 0x2000_0400;
+        const HF_HANDLER: u32 = 0x2000_0500;
+        const SVC_HANDLER: u32 = 0x2000_0600;
+
+        // 1. BLXNS pushing 8-byte return frame below MSPLIM -> UsageFault(STKOF) on M33
+        let mut c = armv8m_mainline_sys_core();
+        c.mem().write_word(6 * 4, UF_HANDLER | 1).unwrap();
+        c.mem().write_word(3 * 4, HF_HANDLER | 1).unwrap();
+        c.mem().write_word(0xE000_ED24, SHCSR_USGFAULTENA).unwrap();
+        c.regs.sp = 0x2000_0800;
+        c.regs.msp = 0x2000_0800;
+        c.msp_lim = 0x2000_0800;
+        c.regs.pc = CODE;
+        c.regs.write(0, 0x2000_0200); // even = Non-secure target
+                                      // BLXNS r0: 0x4784
+        load_inst(&mut c, CODE, &[0x84, 0x47]);
+        c.step().unwrap();
+        assert_eq!(
+            c.ipsr, 3,
+            "stacking UsageFault itself hits MSPLIM -> HardFault"
+        );
+        assert_eq!(
+            c.mem().read_word(0xE000_ED28).unwrap() & UFSR_STKOF,
+            UFSR_STKOF
+        );
+
+        // 2. Exception entry (SVC) pushing frame below MSPLIM -> escalates to HardFault with STKOF
+        let mut c2 = armv8m_mainline_sys_core();
+        c2.mem().write_word(11 * 4, SVC_HANDLER | 1).unwrap();
+        c2.mem().write_word(3 * 4, HF_HANDLER | 1).unwrap();
+        c2.regs.sp = 0x2000_0810;
+        c2.regs.msp = 0x2000_0810;
+        c2.msp_lim = 0x2000_0800; // 0x810 - 0x20 = 0x7F0 < 0x800
+        c2.regs.pc = CODE;
+        load_inst(&mut c2, CODE, &[0x00, 0xDF]); // svc #0
+        c2.step().unwrap();
+        assert_eq!(c2.ipsr, 3);
+        assert_eq!(c2.regs.pc, HF_HANDLER);
+        assert_eq!(
+            c2.mem().read_word(0xE000_ED28).unwrap() & UFSR_STKOF,
+            UFSR_STKOF
+        );
+    }
+
+    #[test]
+    fn exception_return_with_t_bit_zero_raises_invstate() {
+        const CODE: u32 = 0x2000_0100;
+        const SVC_HANDLER: u32 = 0x2000_0400;
+        const UF_HANDLER: u32 = 0x2000_0600;
+        const SP: u32 = 0x2000_0800;
+        let mut c = armv7m_sys_core();
+        c.mem().write_word(11 * 4, SVC_HANDLER | 1).unwrap();
+        c.mem().write_word(6 * 4, UF_HANDLER | 1).unwrap();
+        c.mem().write_word(0xE000_ED24, SHCSR_USGFAULTENA).unwrap();
+        c.regs.sp = SP;
+        c.regs.msp = SP;
+        c.regs.pc = CODE;
+        load_inst(&mut c, CODE, &[0x00, 0xDF, 0x00, 0xBF]); // svc #0; nop
+        load_inst(&mut c, SVC_HANDLER, &[0x70, 0x47]); // bx lr
+        load_inst(&mut c, UF_HANDLER, &[0x00, 0xBF]); // nop
+
+        c.step().unwrap(); // enter SVC
+                           // Corrupt stacked xPSR to clear Thumb bit (bit 24).
+        let xpsr_addr = c.regs.sp + 28;
+        let sxpsr = c.mem().read_word(xpsr_addr).unwrap();
+        c.mem().write_word(xpsr_addr, sxpsr & !XPSR_T).unwrap();
+
+        c.step().unwrap(); // bx lr -> returns to CODE+2 with EPSR.T == 0
+        assert_eq!(c.ipsr, 0);
+        assert_eq!(c.xpsr.get() & XPSR_T, 0);
+
+        c.step().unwrap(); // next step must raise INVSTATE UsageFault
+        assert_eq!(c.ipsr, 6);
+        assert_eq!(c.regs.pc, UF_HANDLER);
+        assert_ne!(c.xpsr.get() & XPSR_T, 0, "handler entry restores EPSR.T=1");
+        assert_eq!(c.mem().read_word(0xE000_ED28).unwrap(), UFSR_INVSTATE);
+    }
+
+    #[test]
+    fn enter_exception_accepts_busfault_vector_5() {
+        const BF_HANDLER: u32 = 0x2000_0500;
+        let mut c = armv7m_sys_core();
+        c.mem().write_word(5 * 4, BF_HANDLER | 1).unwrap();
+        c.regs.sp = 0x2000_0800;
+        c.regs.msp = 0x2000_0800;
+        c.regs.pc = 0x2000_0100;
+        c.enter_exception(5).unwrap();
+        assert_eq!(c.ipsr, 5);
+        assert_eq!(c.regs.pc, BF_HANDLER);
+    }
+
+    #[test]
+    fn v8m_exception_return_invpc_preserves_control_and_security() {
+        const CODE: u32 = 0x2000_0100;
+        const SVC_HANDLER: u32 = 0x2000_0400;
+        const UF_HANDLER: u32 = 0x2000_0600;
+        const SP: u32 = 0x2000_0800;
+        let mut c = armv8m_mainline_sys_core();
+        c.mem().write_word(11 * 4, SVC_HANDLER | 1).unwrap();
+        c.mem().write_word(6 * 4, UF_HANDLER | 1).unwrap();
+        c.mem().write_word(0xE000_ED24, SHCSR_USGFAULTENA).unwrap();
+        // Give UsageFault higher priority (0x10) than SVC (0x80) so it preempts.
+        c.mem().write_word(0xE000_ED18, 0x0010_0000).unwrap(); // SHPR1: UsageFault=0x10
+        c.mem().write_word(0xE000_ED1C, 0x8000_0000).unwrap(); // SHPR2: SVCall=0x80
+        c.regs.sp = SP;
+        c.regs.msp = SP;
+        c.regs.pc = CODE;
+        c.control = 0;
+        load_inst(&mut c, CODE, &[0x00, 0xDF]); // svc #0
+        load_inst(&mut c, SVC_HANDLER, &[0x70, 0x47]); // bx lr
+
+        c.step().unwrap(); // enter SVC (Secure, CONTROL=0)
+        assert!(c.secure);
+        assert_eq!(c.control, 0);
+        // Corrupt stacked xPSR.IPSR to nonzero while LR says return to Thread mode,
+        // and flip EXC_RETURN.SPSEL + S=0 to test that neither CONTROL nor security mutates.
+        let xpsr_addr = c.regs.sp + 28;
+        let sxpsr = c.mem().read_word(xpsr_addr).unwrap();
+        c.mem().write_word(xpsr_addr, sxpsr | 0x0B).unwrap();
+        c.regs.psp = c.regs.sp;
+        c.regs.lr |= EXC_RETURN_SPSEL;
+
+        c.step().unwrap(); // bx lr -> INVPC UsageFault
+        assert_eq!(c.ipsr, 6);
+        assert_eq!(c.regs.pc, UF_HANDLER);
+        assert!(c.secure, "security state must not mutate on INVPC");
+        assert_eq!(
+            c.control & CONTROL_SPSEL,
+            0,
+            "CONTROL.SPSEL must not mutate on INVPC"
+        );
+        assert_eq!(c.mem().read_word(0xE000_ED28).unwrap(), UFSR_INVPC);
     }
 }

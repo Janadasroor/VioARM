@@ -2346,8 +2346,8 @@ fn cpacr_denies_vfp_with_nocp_usage_fault() {
         6,
         "the UsageFault handler ran, not HardFault"
     );
-    // NOCP (UFSR bit 1 -> CFSR bit 17).
-    assert_eq!(m.core.mem().read_word(0x2000_0004).unwrap(), 0x0002_0000);
+    // NOCP (UFSR bit 3 -> CFSR bit 19).
+    assert_eq!(m.core.mem().read_word(0x2000_0004).unwrap(), 0x0008_0000);
 }
 
 /// ARMv7-M firmware that enables the MPU with a flash region (covering the

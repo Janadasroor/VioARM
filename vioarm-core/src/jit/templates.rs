@@ -1708,7 +1708,7 @@ mod tests {
         // interpreter takes the fault; miss paths must be effect-free.
         let mut regs = mem_regs();
         regs.r[1] = 0x4000_0000;
-        let xpsr = Xpsr::default();
+        let xpsr = Xpsr::new(crate::cpu::registers::XPSR_T);
         let (mut bus, mut tlb, mut gen) = mem_setup();
         let op = TbOp::V16(Inst16::LsImm {
             rt: 0,
