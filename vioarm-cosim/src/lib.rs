@@ -905,8 +905,8 @@ pub extern "C" fn vioarm_cosim_set_external_voltage(
     volts: c_double,
 ) -> i32 {
     guard(|| {
-        if channel != 0 {
-            set_error(format!("no analog channel {channel} (only 0 exists)"));
+        if !(0..32).contains(&channel) {
+            set_error(format!("no analog channel {channel}"));
             return VIOARM_ERR_BAD_ARG;
         }
         if volts.is_infinite() {
@@ -918,10 +918,13 @@ pub extern "C" fn vioarm_cosim_set_external_voltage(
         #[allow(clippy::cast_possible_truncation)]
         let mv = (volts * 1000.0) as u32;
         with_handle(handle, |harness| {
-            if harness.machine_mut().apin_inject_mv(mv) {
+            let machine = harness.machine_mut();
+            if channel == 0 && machine.apin_inject_mv(mv) {
+                0
+            } else if machine.adc_inject_mv(channel as u8, mv) {
                 0
             } else {
-                set_error("no apin device attached".to_owned());
+                set_error(format!("no analog channel {channel} attached"));
                 VIOARM_ERR_BAD_ARG
             }
         })
@@ -977,20 +980,37 @@ pub extern "C" fn vioarm_cosim_get_dac_voltage(
             set_error("null out-pointer".to_owned());
             return VIOARM_ERR_BAD_ARG;
         }
-        if channel != 0 {
-            set_error(format!("no analog channel {channel} (only 0 exists)"));
+        if !(0..=1).contains(&channel) {
+            set_error(format!("no analog channel {channel}"));
             return VIOARM_ERR_BAD_ARG;
         }
         with_handle(handle, |harness| {
-            if let Some(mv) = harness.machine_mut().apin_drain_mv() {
-                // `u32` fits `f64` exactly; no rounding possible.
+            let machine = harness.machine_mut();
+            if channel == 0 {
+                if let Some(mv) = machine.apin_drain_mv() {
+                    // `u32` fits `f64` exactly; no rounding possible.
+                    let volts = f64::from(mv) / 1000.0;
+                    // SAFETY CASE leg 5: validated above, written once.
+                    unsafe {
+                        volts_out.write(volts);
+                    }
+                    return 0;
+                }
+            }
+            if let Some(mv) = machine.dac_read_mv(channel as u8) {
                 let volts = f64::from(mv) / 1000.0;
                 // SAFETY CASE leg 5: validated above, written once.
                 unsafe {
                     volts_out.write(volts);
                 }
+                return 0;
             }
-            0
+            if channel == 0 {
+                0
+            } else {
+                set_error(format!("no analog channel {channel} attached"));
+                VIOARM_ERR_BAD_ARG
+            }
         })
         .unwrap_or_else(|code| code)
     })

@@ -787,6 +787,11 @@ impl Machine<BoardMemory> {
             return false;
         };
         devices[index].drive_inputs(mask);
+        if port == 0 {
+            if let Some(exti) = devices.iter_mut().find(|device| device.name() == "exti") {
+                exti.drive_inputs(mask);
+            }
+        }
         true
     }
 
@@ -827,5 +832,57 @@ impl Machine<BoardMemory> {
             bytes[start + 2],
             bytes[start + 3],
         ]))
+    }
+
+    /// Co-simulation: inject `mv` millivolts into hardware ADC `channel`
+    /// (`adc1`/`adc2`/`adc3`). Clears the shared `AnalogBusState` so an
+    /// external SPICE voltage is not shadowed by an internal DAC loopback.
+    /// Returns whether any hardware ADC device is attached.
+    pub fn adc_inject_mv(&mut self, channel: u8, mv: u32) -> bool {
+        use crate::device::analog::{mv_to_adc_code, AnalogBusState};
+        let bus = self.core.mem().analog_handle();
+        AnalogBusState::reset(&bus);
+        let code = mv_to_adc_code(mv);
+        let word = (u32::from(channel) << 16) | code;
+        let devices = self.core.mem().devices_mut();
+        let mut found = false;
+        for device in devices.iter_mut() {
+            if matches!(device.name(), "adc1" | "adc2" | "adc3") {
+                device.drive_inputs(word);
+                found = true;
+            }
+        }
+        found
+    }
+
+    /// Co-simulation: read hardware STM32 DAC channel `channel` (0 = CH1,
+    /// 1 = CH2) in millivolts from `DOR1`/`DOR2` when enabled (`CR.ENx`).
+    /// Returns `None` if no hardware DAC is attached or the channel is off.
+    pub fn dac_read_mv(&mut self, channel: u8) -> Option<u32> {
+        use crate::device::analog::{ADC_MAX, VDDA_MV};
+        let (en_bit, dor_off) = match channel {
+            0 => (1u32 << 0, 0x2Cu32),
+            1 => (1u32 << 16, 0x30u32),
+            _ => return None,
+        };
+        let devices = self.core.mem().devices_mut();
+        let device = devices
+            .iter_mut()
+            .find(|d| matches!(d.name(), "dac" | "dac1"))?;
+        let base = device.ranges().first()?.base;
+        let read_u32 =
+            |dev: &mut Box<dyn crate::device::InterruptSource>, addr: u32| -> Option<u32> {
+                let mut bytes = [0u8; 4];
+                for (i, b) in bytes.iter_mut().enumerate() {
+                    *b = dev.read(addr + i as u32).ok()?;
+                }
+                Some(u32::from_le_bytes(bytes))
+            };
+        let cr = read_u32(device, base)?;
+        if cr & en_bit == 0 {
+            return None;
+        }
+        let dor = read_u32(device, base + dor_off)? & 0x0FFF;
+        Some((dor * VDDA_MV) / ADC_MAX)
     }
 }
