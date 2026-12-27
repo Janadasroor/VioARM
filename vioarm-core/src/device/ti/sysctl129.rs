@@ -586,6 +586,8 @@ impl Behavior for Sysctl129Behavior {
 pub struct Sysctl129 {
     inner: RegisterFile<Sysctl129Behavior>,
     is_129x: bool,
+    /// `CAN0MPC@0x29C` and `CAN1MPC@0x2A4` (omitted from SVD tables; reset `0x3`).
+    can_mpc: [u32; 2],
 }
 
 impl Sysctl129 {
@@ -600,6 +602,7 @@ impl Sysctl129 {
         let mut sys = Self {
             inner: RegisterFile::new(def, Sysctl129Behavior::default()),
             is_129x,
+            can_mpc: [0x3, 0x3],
         };
         sys.stamp_resets();
         sys
@@ -670,15 +673,53 @@ impl Peripheral for Sysctl129 {
     }
 
     fn read(&mut self, addr: u32) -> Result<u8, BusError> {
-        self.inner.read(addr)
+        match self.inner.read(addr) {
+            Ok(b) => Ok(b),
+            Err(BusError::Reserved) => {
+                let off = addr.wrapping_sub(self.inner.ranges()[0].base);
+                let aligned = off & !3;
+                let shift = (off & 3) * 8;
+                let word = match aligned {
+                    0x298 | 0x2A0 => 0x0000_003F, // CAN0PDS / CAN1PDS (RO)
+                    0x29C => self.can_mpc[0],     // CAN0MPC (RW)
+                    0x2A4 => self.can_mpc[1],     // CAN1MPC (RW)
+                    _ => return Err(BusError::Reserved),
+                };
+                Ok(((word >> shift) & 0xFF) as u8)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     fn write(&mut self, addr: u32, val: u8) -> Result<(), BusError> {
-        self.inner.write(addr, val)
+        match self.inner.write(addr, val) {
+            Ok(()) => Ok(()),
+            Err(BusError::Reserved) => {
+                let off = addr.wrapping_sub(self.inner.ranges()[0].base);
+                let aligned = off & !3;
+                let shift = (off & 3) * 8;
+                match aligned {
+                    0x298 | 0x2A0 => Ok(()), // CAN0PDS / CAN1PDS (RO)
+                    0x29C => {
+                        self.can_mpc[0] =
+                            (self.can_mpc[0] & !(0xFF << shift)) | (u32::from(val) << shift);
+                        Ok(())
+                    }
+                    0x2A4 => {
+                        self.can_mpc[1] =
+                            (self.can_mpc[1] & !(0xFF << shift)) | (u32::from(val) << shift);
+                        Ok(())
+                    }
+                    _ => Err(BusError::Reserved),
+                }
+            }
+            Err(e) => Err(e),
+        }
     }
 
     fn reset(&mut self) {
         // SVD zeros would wipe the datasheet words: reload, then re-stamp.
+        self.can_mpc = [0x3, 0x3];
         self.inner.reset();
         self.stamp_resets();
     }

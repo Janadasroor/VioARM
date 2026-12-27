@@ -351,9 +351,9 @@ impl Peripheral for Pwm {
                 GRIS_OFF => core.gens[gen].ris,
                 _ => core.words.get(&(off & !3)).copied().unwrap_or(0),
             }
-        } else if in_table || off == 0x28 {
-            // …plus `ENUPD` (in the SVD gap); generator state otherwise.
-            if off == 0x28 {
+        } else if in_table || (0x28..0x2C).contains(&off) {
+            // …plus `ENUPD` (all 4 byte lanes in the SVD gap); generator state otherwise.
+            if (0x28..0x2C).contains(&off) {
                 core.words.get(&0x28).copied().unwrap_or(0)
             } else {
                 let aligned = off & !3;
@@ -440,7 +440,7 @@ impl Peripheral for Pwm {
             let start = r.offset;
             off >= start && off < start + 4
         });
-        if !in_table && off != 0x28 {
+        if !in_table && !(0x28..0x2C).contains(&off) {
             return Err(BusError::Reserved);
         }
         let aligned = off & !3;

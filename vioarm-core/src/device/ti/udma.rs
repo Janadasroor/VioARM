@@ -10,7 +10,7 @@
 //! `ERRCLR`, `CHASGN`, `CHMAP0-3`. Table 9-13 lists no register at
 //! `0x504` (`0x500` `CHASGN` → `0x510` `CHMAP0` is a reserved gap), so
 //! `0x504` faults `Reserved`: completion is signaled `dma_done` to the
-//! peripheral plus the Table 9-6 vectors (44 software, 45 error) behind
+//! peripheral plus the NVIC IRQs (TM4C129: 44/45; TM4C123: 46/47) behind
 //! the two NVIC lines, with `DMAENASET` auto-clear and `XFERMODE=STOP`
 //! write-back for status — there is no per-channel done register.
 //!

@@ -109,6 +109,7 @@ mod sha_blob;
 mod spi_pair_hand;
 mod thumb2_w;
 mod tiva_audit_p0a;
+mod tiva_audit_p0b_p1;
 mod tiva_closeout;
 mod tm4c123gh6pz_smoke;
 mod tm4c123gh6zrb_smoke;

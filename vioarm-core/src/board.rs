@@ -11253,8 +11253,7 @@ pub const TM4C1294NCPDT_FLASH_LEN: u32 = 0x0010_0000;
 /// TM4C1294NCPDT RAM length in bytes (PDSC IRAM1).
 pub const TM4C1294NCPDT_RAM_LEN: u32 = 0x0004_0000;
 #[must_use]
-/// Construct the `tm4c1294ncpdt` (M4F) board memory: flash at 0x0 + RAM plus its peripheral set.
-/// T1 standing: every window is a `NoBehavior` latch; no TI behaviors mount yet (see `ti-roadmap.md` 129 P2).
+/// Construct the `tm4c1294ncpdt` (M4F) board memory: 1 MB flash at `0x0`, 256 KB SRAM, and full TM4C1294 peripheral set.
 pub fn tm4c1294ncpdt() -> BoardMemory {
     use crate::device::svd::{NoBehavior, RegisterFile};
     // Tiva C boots at 0x00000000 (VTOR reset); no STM32 BOOT alias, no flash gate.
@@ -11425,9 +11424,8 @@ pub const TM4C129XNCZAD_FLASH_LEN: u32 = 0x0010_0000;
 /// TM4C129XNCZAD RAM length in bytes (PDSC IRAM1).
 pub const TM4C129XNCZAD_RAM_LEN: u32 = 0x0004_0000;
 #[must_use]
-/// Construct the `tm4c129xnczad` (M4F) board memory: the maximal-superset
-/// 129 die (crypto, LCD, 1-Wire, GPIOR/S/T over the 1294 set). Same mounts
-/// as [`tm4c1294ncpdt`]; new IPs stay latches.
+/// Construct the `tm4c129xnczad` (M4F) board memory: 1 MB flash, 256 KB SRAM, and maximal-superset
+/// TM4C129X peripheral set (GPIOR/S/T, LCD0, ONEWIRE0, CCM0, SHAMD5, AES, DES).
 pub fn tm4c129xnczad() -> BoardMemory {
     use crate::device::svd::{NoBehavior, RegisterFile};
     // Tiva C boots at 0x00000000 (VTOR reset); no STM32 BOOT alias, no flash gate.

@@ -240,14 +240,17 @@ impl Comp {
 
     /// Stamp the nonzero datasheet resets over the SVD zeros.
     fn stamp_resets(&mut self) {
+        let ncomp = self.inner.behavior().ncomp;
+        let pp_val = if ncomp >= 3 { 0x0007_0007 } else { 0x0003_0003 };
         let def = self.inner.def();
         let stamped: Vec<(usize, u32)> = RESETS
             .iter()
             .filter_map(|&(offset, value)| {
+                let v = if offset == PP_OFF { pp_val } else { value };
                 def.registers
                     .iter()
                     .position(|r| r.offset == offset)
-                    .map(|idx| (idx, value))
+                    .map(|idx| (idx, v))
             })
             .collect();
         let words = self.inner.regs_mut();
