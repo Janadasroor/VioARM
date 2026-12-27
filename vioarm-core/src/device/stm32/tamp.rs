@@ -51,7 +51,7 @@ impl TampBehavior {
         view.set(SR, view.get(SR) | (1 << line));
         if !Self::noerase(view, line) {
             for off in (0..32).map(|i| BKP0R + 4 * i) {
-                view.set(off, 0);
+                view.try_set(off, 0);
             }
         }
     }

@@ -38,15 +38,15 @@ impl Subghz {
         })
     }
 
-    /// Manual WL SUBGHZ at `0x58001400` when SVD lacks the entry (WL alias boards).
+    /// Manual WL SUBGHZSPI at `0x5801_0000` (RM0453) when SVD lacks the entry (WL alias boards).
     #[must_use]
     pub fn new_wl() -> Self {
         const WL_SUBGHZ: PeripheralDef = PeripheralDef {
             name: "SUBGHZSPI",
-            base: 0x5800_1400,
+            base: 0x5801_0000,
             window: 0x400,
             irqs: &[IrqDef {
-                number: 42,
+                number: 44,
                 name: "SUBGHZSPI",
             }],
             registers: &[

@@ -52,19 +52,19 @@ fn subghz_and_octospi2_are_wired() {
             .map(|(_, f)| f)
             .unwrap_or_else(|| panic!("board {name} not found"));
         let mut mem = ctor();
-        // SUBGHZ CR at 0x58001400 should be latchable (0 hits -> >0)
+        // SUBGHZSPI CR at 0x5801_0000 (RM0453) should be latchable
         assert!(
-            mem.read(0x5800_1400).is_ok(),
-            "{name}: SUBGHZ 0x58001400 must be wired (not Reserved)"
+            mem.read(0x5801_0000).is_ok(),
+            "{name}: SUBGHZSPI 0x5801_0000 must be wired (not Reserved)"
         );
-        // OCTOSPI WL at 0x58004000 also wired
+        // FLASH ACR at 0x5800_4000 (RM0453) also wired
         assert!(
             mem.read(0x5800_4000).is_ok(),
-            "{name}: OCTOSPI WL 0x58004000 must be wired"
+            "{name}: FLASH WL 0x5800_4000 must be wired"
         );
         // Verify behavior: writing EN sets SR
-        mem.write_word(0x5800_1400, 1).unwrap();
-        let sr = mem.read_word(0x5800_1410).unwrap();
+        mem.write_word(0x5801_0000, 1).unwrap();
+        let sr = mem.read_word(0x5801_0010).unwrap();
         assert!(sr & 1 != 0, "{name}: SUBGHZ SR bit0 must set after EN");
     }
 

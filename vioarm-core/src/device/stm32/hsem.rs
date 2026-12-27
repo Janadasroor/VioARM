@@ -7,13 +7,32 @@ use crate::error::BusError;
 use crate::mem::bus::Region;
 
 #[derive(Clone, Debug, Default)]
-struct HsemBehavior;
+struct HsemBehavior {
+    pending_word: u32,
+}
 
 impl Behavior for HsemBehavior {
     // Hardware semaphores; lock state changes only on register writes.
     fn needs_tick() -> bool {
         false
     }
+    fn on_read(&mut self, view: &mut Registers<&mut [u32]>, offset: u32, value: u32) -> u32 {
+        // RM0453 §11.3.4: 1-step read-lock on RLR0..RLR31 (0x80..0xFC).
+        if (0x80..0x100).contains(&offset) {
+            let r_off = offset - 0x80;
+            if let Some(cur) = view.try_get(r_off) {
+                if cur & (1 << 31) != 0 {
+                    return cur;
+                }
+                // Lock with CM4 COREID (0x4 << 8) and PROCID = 0.
+                let locked = (1 << 31) | (0x4 << 8);
+                view.try_set(r_off, locked);
+                return locked;
+            }
+        }
+        value
+    }
+
     fn on_write(
         &mut self,
         view: &mut Registers<&mut [u32]>,
@@ -21,20 +40,27 @@ impl Behavior for HsemBehavior {
         val: u8,
         shift: u32,
     ) -> u32 {
-        let word = view.merged(offset, val, shift);
-        // R0..R15: only allow lock if not already locked
-        if offset < 0x40 {
+        // R0..R31 (0x00..0x7C): 2-step lock and matching COREID/PROCID unlock.
+        if offset < 0x80 {
+            self.pending_word = (self.pending_word & !(0xFF << shift)) | (u32::from(val) << shift);
             let cur = view.get(offset);
-            if cur & (1 << 31) != 0 {
-                // Already locked, ignore write
+            if shift != 24 {
                 return cur;
             }
-            // Allow lock
+            let word = self.pending_word;
+            if cur & (1 << 31) != 0 {
+                // Unlock only when writing LOCK=0 with matching COREID/PROCID (bits [15:0]).
+                if word & (1 << 31) == 0 && (word & 0xFFFF) == (cur & 0xFFFF) {
+                    return 0;
+                }
+                return cur;
+            }
             if word & (1 << 31) != 0 {
                 return word;
             }
+            return 0;
         }
-        word
+        view.merged(offset, val, shift)
     }
 }
 
@@ -49,7 +75,7 @@ impl Hsem {
     pub fn new_for<D: Device>() -> Self {
         let def = D::peripheral("HSEM").expect("HSEM");
         Self {
-            inner: RegisterFile::new(def, HsemBehavior),
+            inner: RegisterFile::new(def, HsemBehavior::default()),
         }
     }
 }

@@ -53,6 +53,15 @@ const G0_RPR2: u32 = 0x2C;
 const G0_FPR2: u32 = 0x30;
 const G0_IMR1: u32 = 0x80;
 
+/// Register offsets within the STM32WL/WB EXTI controller (RM0453 §13 / RM0434 §15).
+const WL_RTSR1: u32 = 0x00;
+const WL_FTSR1: u32 = 0x04;
+const WL_SWIER1: u32 = 0x08;
+const WL_PR1: u32 = 0x0C;
+const WL_SWIER2: u32 = 0x28;
+const WL_PR2: u32 = 0x2C;
+const WL_IMR1: u32 = 0x80;
+
 /// The edge-detection logic the SVD cannot express.
 #[derive(Clone, Debug, Default)]
 struct ExtiBehavior {
@@ -71,6 +80,8 @@ struct ExtiBehavior {
     is_h7: bool,
     /// STM32G0/U5 EXTI (`RPR1@0x0C` & `FPR1@0x10` separate rising/falling pending).
     is_g0: bool,
+    /// STM32WL/WB EXTI (`PR1@0x0C`, `PR2@0x2C`, `IMR1@0x80`, multiline CM4 IRQs).
+    is_wl_wb: bool,
     /// STM32U5/L5 EXTI with 16 individual `EXTI0`..`EXTI15` IRQs.
     has_16_irqs: bool,
     /// STM32F0 Cortex-M0 shared EXTI IRQs (`EXTI0_1`=5, `EXTI2_3`=6, `EXTI4_15`=7, `PVD`=1).
@@ -95,6 +106,11 @@ impl ExtiBehavior {
                     | (rising & view.get(H7_RTSR1))
                     | (falling & view.get(H7_FTSR1));
                 view.set(H7_CPUPR1, pr);
+            } else if self.is_wl_wb {
+                let pr = view.get(WL_PR1)
+                    | (rising & view.get(WL_RTSR1))
+                    | (falling & view.get(WL_FTSR1));
+                view.set(WL_PR1, pr);
             } else if self.is_g0 {
                 let r = rising & view.get(G0_RTSR1);
                 let f = falling & view.get(G0_FTSR1);
@@ -138,6 +154,23 @@ impl Behavior for ExtiBehavior {
                     return 0;
                 }
                 H7_CPUPR1 | H7_CPUPR2 | H7_CPUPR3 => return view.get(offset) & !bits,
+                _ => return view.merged(offset, val, shift),
+            }
+        }
+        if self.is_wl_wb {
+            let bits = u32::from(val) << shift;
+            match offset {
+                WL_SWIER1 => {
+                    view.set(WL_PR1, view.get(WL_PR1) | bits);
+                    return 0;
+                }
+                WL_SWIER2 => {
+                    if let Some(pr2) = view.try_get(WL_PR2) {
+                        view.try_set(WL_PR2, pr2 | bits);
+                    }
+                    return 0;
+                }
+                WL_PR1 | WL_PR2 => return view.get(offset) & !bits,
                 _ => return view.merged(offset, val, shift),
             }
         }
@@ -209,6 +242,17 @@ impl Behavior for ExtiBehavior {
     }
 
     fn pending(&self, view: &Registers<&[u32]>) -> u32 {
+        if self.is_wl_wb {
+            let active = view.get(WL_PR1) & view.get(WL_IMR1);
+            let mut mask = active & 0x1F; // lines 0..=4 -> EXTI0..EXTI4
+            if active & 0x03E0 != 0 {
+                mask |= 1 << 5; // lines 5..=9 -> EXTI9_5
+            }
+            if active & 0xFC00 != 0 {
+                mask |= 1 << 6; // lines 10..=15 -> EXTI15_10
+            }
+            return mask;
+        }
         // Only EXTI line 0 is wired; it asserts while masked and pending.
         if self.is_h7 {
             u32::from(view.get(H7_CPUPR1) & view.get(H7_CPUIMR1) & 1 != 0)
@@ -336,8 +380,20 @@ impl Exti {
             .any(|r| r.name == "RPR1" || r.name == "EXTI_RPR1");
         behavior.has_16_irqs = def.irqs.iter().any(|i| i.name == "EXTI15");
         behavior.is_f0_shared = def.irqs.iter().any(|i| i.name == "EXTI0_1");
-        behavior.has_bank2 =
-            !behavior.is_h7 && !behavior.is_g0 && def.registers.iter().any(|r| r.name == "PR2");
+        behavior.is_wl_wb = !behavior.is_h7
+            && !behavior.is_g0
+            && def
+                .registers
+                .iter()
+                .any(|r| r.name == "PR1" && r.offset == WL_PR1)
+            && def
+                .registers
+                .iter()
+                .any(|r| r.name == "IMR1" && r.offset == WL_IMR1);
+        behavior.has_bank2 = !behavior.is_h7
+            && !behavior.is_g0
+            && !behavior.is_wl_wb
+            && def.registers.iter().any(|r| r.name == "PR2");
         behavior.f3_bank2_remap = behavior.has_bank2
             && def
                 .registers

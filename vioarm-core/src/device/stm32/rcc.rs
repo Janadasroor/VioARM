@@ -478,6 +478,8 @@ struct RccBehavior {
     has_cr2_f0: bool,
     /// STM32F0 `CR2.HSI48ON@16`/`HSI48RDY@17` + `CFGR.SW=3` (48 MHz `HSI48`).
     has_hsi48_f0: bool,
+    /// STM32WL/WB RCC (`EXTCFGR@0x108` with `SHDHPREF@16`/`C2HPREF@17`, 32 MHz HSE).
+    is_wl_wb: bool,
     /// Cached STM32F0 2-bit `CFGR.PLLSRC[16:15]`.
     pllsrc_f0: u32,
     /// F4-family PLL inputs: `PLLM`, `PLLN`, `PLLP` divider, `PLLSRC`.
@@ -534,6 +536,7 @@ impl Default for RccBehavior {
             prediv_f3: 1,
             has_cr2_f0: false,
             has_hsi48_f0: false,
+            is_wl_wb: false,
             pllsrc_f0: 0,
             pll_f4: (16, 192, 2, false),
             pll_h7: (0, 32, 128, 1),
@@ -1275,6 +1278,9 @@ impl Behavior for RccBehavior {
                 0
             };
             (value & !((1 << 1) | (1 << 17))) | hsi14 | hsi48
+        } else if offset == 0x108 && self.is_wl_wb {
+            // RM0453 §7.4.30 / RM0434 §8.4.30: EXTCFGR SHDHPREF@16 and C2HPREF@17 always ready.
+            value | (1 << 16) | (1 << 17)
         } else if offset == self.cfgr_offset() {
             // SW selects SYSCLK; SWS reports it on the next read.
             match self.family {
@@ -1657,7 +1663,7 @@ impl Rcc {
             RccFamily::C0
         } else if has("IOPENR") {
             RccFamily::G0
-        } else if has("PLLSAI1CFGR") {
+        } else if has("PLLSAI1CFGR") || has("EXTCFGR") {
             RccFamily::L4
         } else if has("CRRCR") || has("CCIPR2") {
             RccFamily::G4
@@ -1688,6 +1694,7 @@ impl Rcc {
                             .any(|r| r.name == "CFGR2" && r.offset == 0x2C),
                     has_cr2_f0,
                     has_hsi48_f0,
+                    is_wl_wb: has("EXTCFGR"),
                     hsidiv_h5: if family == RccFamily::H5 {
                         def.registers
                             .iter()
@@ -1701,7 +1708,7 @@ impl Rcc {
                     pll_l0: (false, 3, 2),
                     hse_hz: if h7 {
                         HSE_H7_HZ
-                    } else if family == RccFamily::Wba {
+                    } else if family == RccFamily::Wba || has("EXTCFGR") {
                         HSE_WBA_HZ
                     } else {
                         HSE_HZ
@@ -1729,7 +1736,12 @@ impl Rcc {
     #[must_use]
     pub fn with_clock(mut self, clock: Arc<Mutex<ClockState>>) -> Self {
         let behavior = self.inner.behavior();
-        let (h7, family, hsidiv_h5) = (behavior.h7, behavior.family, behavior.hsidiv_h5);
+        let (h7, family, hsidiv_h5, hse_hz) = (
+            behavior.h7,
+            behavior.family,
+            behavior.hsidiv_h5,
+            behavior.hse_hz,
+        );
         self.inner.behavior_mut().clock = Some(clock.clone());
         // The SVD reset words are divider-neutral (/1 everywhere, `SW` =
         // `HSI`), matching a fresh handle; stamp the family in case the
@@ -1743,13 +1755,7 @@ impl Rcc {
             RccFamily::H5 => HSI_H7_HZ >> hsidiv_h5.min(3),
             RccFamily::C0 => HSI_C0_HZ >> 2,
         };
-        let hse_hz = if h7 {
-            HSE_H7_HZ
-        } else if family == RccFamily::Wba {
-            HSE_WBA_HZ
-        } else {
-            HSE_HZ
-        };
+
         let mut clock = clock.lock().unwrap_or_else(|e| e.into_inner());
         clock.h7 = h7;
         clock.hsi_hz = hsi_hz;

@@ -47,6 +47,7 @@ pub mod hsem;
 pub mod i2c;
 /// STM32 I3C peripheral.
 pub mod i3c;
+pub mod ipcc;
 pub mod jpeg;
 pub mod l0_tables;
 pub mod l1_tables;
@@ -80,6 +81,7 @@ pub mod usb;
 pub mod usb_fs;
 pub mod vrefbuf;
 pub mod watchdog;
+pub mod wl_tables;
 
 /// STM32F103 (medium-density) peripheral base addresses, from the SVD.
 pub const RCC: u32 = 0x4002_1000;

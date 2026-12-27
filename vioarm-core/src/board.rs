@@ -6942,18 +6942,71 @@ pub fn stm32h562() -> BoardMemory {
 pub const STM32_WLE5_FLASH_LEN: u32 = 0x0004_0000;
 /// STM32WLE5 RAM length in bytes.
 pub const STM32_WLE5_RAM_LEN: u32 = 0x0001_0000;
-#[must_use]
-/// Construct the `stm32wle5` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
-pub fn stm32wle5() -> BoardMemory {
-    let mut mem = stm32l476();
-    if !mem.window_claimed(0x5800_1400) {
-        mem.attach(Box::new(crate::device::stm32::subghz::Subghz::new_wl()));
+/// Build an STM32WL (Cortex-M4, RM0453) board directly from static
+/// `Stm32wl` tables: single-bank 2 KB-page Flash at `0x0800_0000` (aliased at
+/// `0x0000_0000`), contiguous SRAM1+SRAM2 at `0x2000_0000`, `GPIOA/B/C/H`
+/// (with `BRR`), `RCC@0x5800_0000` (32 MHz HSE + `EXTCFGR`), `PWR@0x5800_0400`,
+/// `FLASH@0x5800_4000`, `SYSCFG@0x4001_0000`, `EXTI@0x5800_0800` (WL/WB layout),
+/// `DBGMCU@0xE004_2000` (`DEV_ID 0x497`), `RTC` v3 + `TAMP` (20 BKP),
+/// `WWDG`/`IWDG`/`CRC`, `HSEM@0x5800_1400`, optional `IPCC@0x5800_0C00` (WL55),
+/// and `SUBGHZSPI@0x5801_0000`.
+fn wl_full_board(flash_len: u32, ram_len: u32, idcode: u32, has_ipcc: bool) -> BoardMemory {
+    use crate::device::stm32::ipcc::Ipcc;
+    use crate::device::stm32::wl_tables::Stm32wl;
+
+    let backing = FlatMemory::with_layout(
+        &[FLASH, STM32_MAIN_FLASH, RAM],
+        &[flash_len, flash_len, ram_len],
+    );
+    let gate = Arc::new(Mutex::new(FlashGate::new(
+        Region::new(STM32_MAIN_FLASH, flash_len),
+        2048,
+    )));
+    let mut mem = SystemMemory::new(backing);
+    mem.set_flash_gate(gate.clone());
+    let clock = ClockState::shared();
+    mem.set_clock(clock.clone());
+
+    mem.attach(Box::new(FlashL4::for_device::<Stm32wl>(gate)));
+    mem.attach(Box::new(Rcc::for_device::<Stm32wl>().with_clock(clock)));
+    mem.attach(Box::new(
+        Pwr::new_for::<Stm32wl>().with_vdd(mem.vdd_handle()),
+    ));
+    mem.attach(Box::new(Syscfg::for_device::<Stm32wl>()));
+    mem.attach(Box::new(Exti::for_device::<Stm32wl>()));
+    mem.attach(Box::new(Dbgmcu::new_for::<Stm32wl>(idcode)));
+    mem.attach(Box::new(Rtc::new_for::<Stm32wl>()));
+    mem.attach(Box::new(
+        crate::device::stm32::tamp::Tamp::new_for::<Stm32wl>(),
+    ));
+    let wdg_reset = Arc::new(Mutex::new(false));
+    mem.set_watchdog_reset(wdg_reset.clone());
+    mem.attach(Box::new(Iwdg::for_device::<Stm32wl>(wdg_reset.clone())));
+    mem.attach(Box::new(Wwdg::for_device::<Stm32wl>(wdg_reset)));
+    mem.attach(Box::new(Crc::new_for::<Stm32wl>()));
+    mem.attach(Box::new(
+        crate::device::stm32::hsem::Hsem::new_for::<Stm32wl>(),
+    ));
+    if has_ipcc {
+        mem.attach(Box::new(Ipcc::new_for::<Stm32wl>()));
     }
-    // WL OCTOSPI at 0x58004000 also wired via Octospi WL stub
-    if !mem.window_claimed(0x5800_4000) {
-        mem.attach(Box::new(crate::device::stm32::octospi::Octospi::new_wl()));
+    mem.attach(Box::new(crate::device::stm32::subghz::Subghz::new_wl()));
+
+    for (base, dev_name) in [
+        (0x4800_0000, "gpioa"),
+        (0x4800_0400, "gpiob"),
+        (0x4800_0800, "gpioc"),
+        (0x4800_1C00, "gpioh"),
+    ] {
+        mem.attach(Box::new(GpioF4::at_in::<Stm32wl>(base, dev_name)));
     }
     mem
+}
+
+#[must_use]
+/// Construct the `stm32wle5` (Cortex-M4, single-core) board memory: 256 KB Flash, 64 KB SRAM.
+pub fn stm32wle5() -> BoardMemory {
+    wl_full_board(0x0004_0000, 0x0001_0000, 0x1000_6497, false)
 }
 /// STM32F215 flash length in bytes.
 pub const STM32_F215_FLASH_LEN: u32 = 0x0008_0000;
@@ -7266,16 +7319,9 @@ pub const STM32_WL55_FLASH_LEN: u32 = 0x0004_0000;
 /// STM32WL55 RAM length in bytes.
 pub const STM32_WL55_RAM_LEN: u32 = 0x0001_0000;
 #[must_use]
-/// Construct the `stm32wl55` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
+/// Construct the `stm32wl55` (dual-core M4+M0+) board memory: 256 KB Flash, 64 KB SRAM, IPCC.
 pub fn stm32wl55() -> BoardMemory {
-    let mut mem = stm32l476();
-    if !mem.window_claimed(0x5800_1400) {
-        mem.attach(Box::new(crate::device::stm32::subghz::Subghz::new_wl()));
-    }
-    if !mem.window_claimed(0x5800_4000) {
-        mem.attach(Box::new(crate::device::stm32::octospi::Octospi::new_wl()));
-    }
-    mem
+    wl_full_board(0x0004_0000, 0x0001_0000, 0x1000_6497, true)
 }
 /// STM32F417 flash length in bytes.
 pub const STM32_F417_FLASH_LEN: u32 = 0x0010_0000;
@@ -7557,16 +7603,9 @@ pub const STM32_WLE4_FLASH_LEN: u32 = 0x0002_0000;
 /// STM32WLE4 RAM length in bytes.
 pub const STM32_WLE4_RAM_LEN: u32 = 0x0001_0000;
 #[must_use]
-/// Construct the `stm32wle4` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
+/// Construct the `stm32wle4` (Cortex-M4, single-core) board memory: 256 KB Flash, 64 KB SRAM.
 pub fn stm32wle4() -> BoardMemory {
-    let mut mem = stm32l476();
-    if !mem.window_claimed(0x5800_1400) {
-        mem.attach(Box::new(crate::device::stm32::subghz::Subghz::new_wl()));
-    }
-    if !mem.window_claimed(0x5800_4000) {
-        mem.attach(Box::new(crate::device::stm32::octospi::Octospi::new_wl()));
-    }
-    mem
+    wl_full_board(0x0004_0000, 0x0001_0000, 0x1000_6497, false)
 }
 /// STM32F745 flash length in bytes.
 pub const STM32_F745_FLASH_LEN: u32 = 0x0010_0000;
@@ -7787,16 +7826,9 @@ pub const STM32_WL33_FLASH_LEN: u32 = 0x0004_0000;
 /// STM32WL33 RAM length in bytes.
 pub const STM32_WL33_RAM_LEN: u32 = 0x0001_0000;
 #[must_use]
-/// Construct the `stm32wl33` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
+/// Construct the `stm32wl33` board memory: 256 KB Flash, 32 KB SRAM (RM0511 sizing on WL tables).
 pub fn stm32wl33() -> BoardMemory {
-    let mut mem = stm32l476();
-    if !mem.window_claimed(0x5800_1400) {
-        mem.attach(Box::new(crate::device::stm32::subghz::Subghz::new_wl()));
-    }
-    if !mem.window_claimed(0x5800_4000) {
-        mem.attach(Box::new(crate::device::stm32::octospi::Octospi::new_wl()));
-    }
-    mem
+    wl_full_board(0x0004_0000, 0x0000_8000, 0x1000_6497, false)
 }
 /// STM32L552 flash length in bytes.
 pub const STM32_L552_FLASH_LEN: u32 = 0x0008_0000;

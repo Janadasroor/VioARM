@@ -10,7 +10,7 @@ use vioarm_core::fabric::Fabric;
 use vioarm_core::machine::Machine;
 use vioarm_core::mem::Bus;
 
-const SUBGHZ: u32 = 0x5800_1400;
+const SUBGHZ: u32 = 0x5801_0000;
 const BLE: u32 = 0x5800_0000;
 const CR: u32 = 0x00;
 const TXLEN: u32 = 0x20;
