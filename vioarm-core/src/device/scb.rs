@@ -49,6 +49,7 @@ use crate::error::BusError;
 use crate::mem::bus::{MpuAccess, MpuLookup, Region, SauHit};
 use std::sync::{Arc, Mutex};
 
+const CPUID: u32 = 0xE000_ED00;
 const ICSR: u32 = 0xE000_ED04;
 const VTOR: u32 = 0xE000_ED08;
 const AIRCR: u32 = 0xE000_ED0C;
@@ -86,6 +87,7 @@ const S_VTOR: u32 = 0xE002_ED08;
 /// `INVIS` and `INVER` bits are modelable on the baseline; write-1-to-clear,
 /// Non-secure access RAZ/WI.
 const SFSR: u32 = 0xE002_ED28;
+const SFAR: u32 = 0xE002_ED2C;
 
 /// `SFSR.INVIS` (bit 1, QEMU `R_V7M_SFSR_INVIS_MASK`): the callee-saves
 /// integrity signature in the stacked exception frame did not match on a
@@ -125,8 +127,11 @@ const MMFSR_MMARVALID: u32 = 0x0000_0080;
 const BFSR_PRECISERR: u32 = 0x0000_0200;
 const BFSR_BFARVALID: u32 = 0x0000_8000;
 
+const NMIPENDSET: u8 = 0x80; // ICSR byte 3, bit 31: write 1 to pend NMI.
 const PENDSVSET: u8 = 0x10; // ICSR byte 3, bit 28: write 1 to pend.
 const PENDSVCLR: u8 = 0x08; // ICSR byte 3, bit 27: write 1 to clear.
+const PENDSTSET: u8 = 0x04; // ICSR byte 3, bit 26: write 1 to pend SysTick.
+const PENDSTCLR: u8 = 0x02; // ICSR byte 3, bit 25: write 1 to clear SysTick.
 
 // AIRCR: bits 31:16 carry the write `VECTKEY` (0x05FA) and read back as
 // `VECTKEYSTAT` (0xFA05); bit 15 `ENDIANNESS` is read-only zero.
@@ -184,11 +189,10 @@ struct MpuRegion {
 
 impl MpuRegion {
     /// Whether the region is enabled: `RASR.ENABLE` set and a valid size
-    /// field (`SIZE >= 7`, i.e. at least 256 bytes; a smaller `SIZE` makes
-    /// `ENABLE` read as zero per the architecture).
+    /// field (`SIZE >= 4`, i.e. at least 32 bytes per ARMv7-M B3.5.9).
     #[must_use]
     const fn enabled(&self) -> bool {
-        self.rasr & 0x1 != 0 && (self.rasr >> 1) & 0x1F >= 7
+        self.rasr & 0x1 != 0 && (self.rasr >> 1) & 0x1F >= 4
     }
 
     /// The region size in bytes: `2^(SIZE+1)`.
@@ -210,6 +214,10 @@ impl MpuRegion {
     /// region, so lower-numbered regions and the background region apply.
     #[must_use]
     fn subregion_disabled(&self, addr: u32) -> bool {
+        // ARMv7-M B3.5.9: subregions are only supported for regions >= 256 bytes (SIZE >= 7).
+        if ((self.rasr >> 1) & 0x1F) < 7 {
+            return false;
+        }
         let base = u64::from(self.rbar & !0x1F);
         let sub = self.size() / 8;
         let idx = ((u64::from(addr) - base) / sub) as u32;
@@ -308,6 +316,8 @@ struct MpuV8 {
     /// `MPU_RLAR` per security state: `ENABLE` (bit 0) and the inclusive
     /// limit in bits `31:5` (32-byte granularity).
     rlar: [[u32; 8]; 2],
+    /// `MPU_MAIR0` and `MPU_MAIR1` per security state.
+    mair: [[u32; 2]; 2],
 }
 
 /// The System Control Block: interrupt control state, exception priorities,
@@ -315,8 +325,11 @@ struct MpuV8 {
 /// access-control register, and the FP context control.
 #[derive(Debug, Clone)]
 pub struct Scb {
-    ranges: [Region; 22],
+    ranges: [Region; 24],
     pendsv: bool,
+    systick_pending: bool,
+    nmi_pending: bool,
+    icsr_status: u32,
     /// `SHPR1`: configurable priorities for the fault exceptions
     /// (`MemManage` byte 0, `BusFault` byte 1, `UsageFault` byte 2).
     shpr1: u32,
@@ -332,6 +345,7 @@ pub struct Scb {
     /// `SFSR` (v8-M): the `SecureFault` status register; the `INVIS` and
     /// `INVER` bits are modelable on the baseline, write-1-to-clear.
     sfsr: u32,
+    sfar: u32,
     /// `SHCSR`: fault enables and pend bits; the `*ACT` bits read zero.
     shcsr: u32,
     /// `CFSR`: the combined fault status (MMFSR/BFSR/UFSR), write-1-to-clear.
@@ -366,6 +380,7 @@ pub struct Scb {
     /// `VECTKEY` is recognized across its four byte-writes. Reads always
     /// report `VECTKEYSTAT`, never the stored key.
     aircr: u32,
+    aircr_pending: u32,
     /// `SCR` (`SEVONPEND`/`SLEEPDEEP`/`SLEEPONEXIT`), written by firmware.
     scr: u32,
     /// `CCR` (`STKALIGN`, `DIV_0_TRP`, ...), written by firmware.
@@ -394,6 +409,7 @@ impl Scb {
     pub fn new() -> Self {
         Self {
             ranges: [
+                Region::new(CPUID, 4),
                 Region::new(ICSR, 4),
                 Region::new(VTOR, 4),
                 Region::new(AIRCR, 4),
@@ -408,16 +424,20 @@ impl Scb {
                 Region::new(MMFAR, 4),
                 Region::new(BFAR, 4),
                 Region::new(CPACR, 4),
-                Region::new(MPU, 0x2C),
+                Region::new(MPU, 0x38),
                 Region::new(SAU, 0x18),
                 Region::new(FPCCR, 4),
                 Region::new(FPCAR, 4),
                 Region::new(FPDSCR, 4),
                 Region::new(S_VTOR, 4),
                 Region::new(SFSR, 4),
+                Region::new(SFAR, 4),
                 Region::new(DEMCR, 4),
             ],
             pendsv: false,
+            systick_pending: false,
+            nmi_pending: false,
+            icsr_status: 1 << 11, // RETTOBASE=1 in Thread mode
             shpr1: 0,
             shpr2: 0,
             shpr3: 0,
@@ -425,6 +445,7 @@ impl Scb {
             vtor: 0,
             s_vtor: 0,
             sfsr: 0,
+            sfar: 0,
             shcsr: 0,
             cfsr: 0,
             hfsr: 0,
@@ -437,6 +458,7 @@ impl Scb {
             mpu_rnr_pending: 0,
             rbar_pending: 0,
             aircr: 0,
+            aircr_pending: 0,
             scr: 0,
             ccr: CCR_RESET,
             demcr: 0,
@@ -495,11 +517,7 @@ impl Scb {
     /// `VECTKEY`.
     #[must_use]
     pub const fn prig(&self) -> u8 {
-        if self.aircr & 0xFFFF_0000 == AIRCR_VECTKEY {
-            ((self.aircr & AIRCR_PRIGROUP) >> 8) as u8
-        } else {
-            0
-        }
+        ((self.aircr & AIRCR_PRIGROUP) >> 8) as u8
     }
 
     /// `SCR`: `SEVONPEND`, `SLEEPDEEP`, and `SLEEPONEXIT`.
@@ -544,7 +562,48 @@ impl Scb {
     /// `VECTKEY` is honored.
     #[must_use]
     pub const fn bfhfnmins(&self) -> bool {
-        self.aircr & 0xFFFF_0000 == AIRCR_VECTKEY && self.aircr & AIRCR_BFHFNMINS != 0
+        self.aircr & AIRCR_BFHFNMINS != 0
+    }
+
+    /// Update dynamic `ICSR` read-only status bits (`VECTACTIVE`, `RETTOBASE`,
+    /// `VECTPENDING`, `ISRPENDING`, and live SysTick pending status).
+    pub fn set_icsr_snapshot(
+        &mut self,
+        vectactive: u8,
+        rettobase: bool,
+        vectpending: u8,
+        isrpending: bool,
+        systick_dev_pending: bool,
+    ) {
+        let mut s = u32::from(vectactive);
+        if rettobase {
+            s |= 1 << 11;
+        }
+        s |= u32::from(vectpending) << 12;
+        if isrpending {
+            s |= 1 << 22;
+        }
+        if systick_dev_pending {
+            s |= 1 << 26;
+        }
+        self.icsr_status = s;
+    }
+
+    /// Whether SysTick was software-pended via `ICSR.PENDSTSET`.
+    #[must_use]
+    pub const fn systick_pending(&self) -> bool {
+        self.systick_pending
+    }
+
+    /// Clear software-pended SysTick (on entry or `ICSR.PENDSTCLR`).
+    pub fn acknowledge_systick(&mut self) {
+        self.systick_pending = false;
+    }
+
+    /// Whether NMI was software-pended via `ICSR.NMIPENDSET`.
+    #[must_use]
+    pub const fn nmi_pending(&self) -> bool {
+        self.nmi_pending
     }
 
     /// Whether `SHCSR.SVCALLPENDED` is set: an SVC is pending and should be
@@ -915,6 +974,8 @@ impl Scb {
                     self.mpu_v8.rlar[self.secure as usize][r]
                 }
             }
+            0x30 => self.mpu_v8.mair[self.secure as usize][0],
+            0x34 => self.mpu_v8.mair[self.secure as usize][1],
             _ => 0,
         }
     }
@@ -957,6 +1018,14 @@ impl Scb {
                     self.mpu_v8.rlar[sec][r] =
                         (self.mpu_v8.rlar[sec][r] & !(0xFF << shift)) | (u32::from(val) << shift);
                 }
+            }
+            0x30 => {
+                self.mpu_v8.mair[sec][0] =
+                    (self.mpu_v8.mair[sec][0] & !(0xFF << shift)) | (u32::from(val) << shift);
+            }
+            0x34 => {
+                self.mpu_v8.mair[sec][1] =
+                    (self.mpu_v8.mair[sec][1] & !(0xFF << shift)) | (u32::from(val) << shift);
             }
             _ => {}
         }
@@ -1015,6 +1084,10 @@ impl Scb {
     /// architectural layout: `SAU_CTRL`/`SAU_TYPE`/`SAU_RNR`/`SAU_RBAR`/
     /// `SAU_RLAR` at offsets `0`/`4`/`8`/`12`/`16`.
     fn sau_write(&mut self, offset: u32, val: u8) {
+        // ARMv8-M: SAU registers are Secure-only (WI from Non-secure state).
+        if !self.secure {
+            return;
+        }
         let shift = 8 * (offset & 0x3);
         match offset & !0x3 {
             // Only `ENABLE` and `ALLNS` are implemented.
@@ -1032,8 +1105,8 @@ impl Scb {
                 let idx = self.sau_region_index();
                 self.sau_rbar[idx] =
                     (self.sau_rbar[idx] & !(0xFF << shift)) | (u32::from(val) << shift);
-                // `RBAR[7:0]` are reserved (bases are 256-byte aligned).
-                self.sau_rbar[idx] &= !0xFF;
+                // ARMv8-M `SAU_RBAR.BADDR` occupies bits [31:5] (32-byte aligned).
+                self.sau_rbar[idx] &= !0x1F;
             }
             16 => {
                 let idx = self.sau_region_index();
@@ -1050,7 +1123,19 @@ impl Scb {
             self.mpu_read(offset & !0x3)
         } else {
             match base {
-                ICSR => u32::from(self.pendsv) << 28,
+                CPUID => {
+                    if self.pmsav8 {
+                        0x410F_D214 // Cortex-M33 r0p4
+                    } else {
+                        0x410F_C241 // Cortex-M4 r0p1
+                    }
+                }
+                ICSR => {
+                    self.icsr_status
+                        | (u32::from(self.systick_pending) << 26)
+                        | (u32::from(self.pendsv) << 28)
+                        | (u32::from(self.nmi_pending) << 31)
+                }
                 VTOR => self.vtor,
                 // The read reports VECTKEYSTAT; the stored key bytes are never
                 // echoed back. `BFHFNMINS` (bit 1) is R/O from Non-secure
@@ -1085,16 +1170,30 @@ impl Scb {
                         0
                     }
                 }
-                SAU => match offset & !0x3 {
-                    // `SAU_CTRL` reads back the stored `ENABLE`/`ALLNS` bits.
-                    0 => self.sau_ctrl,
-                    // `SAU_TYPE`: eight regions on the Cortex-M33.
-                    4 => 0x0000_0008,
-                    8 => self.sau_rnr,
-                    12 => self.sau_rbar[self.sau_region_index()],
-                    16 => self.sau_rlar[self.sau_region_index()],
-                    _ => 0,
-                },
+                SFAR => {
+                    if self.secure {
+                        self.sfar
+                    } else {
+                        0
+                    }
+                }
+                SAU => {
+                    // ARMv8-M: SAU registers are RAZ from Non-secure state.
+                    if !self.secure {
+                        0
+                    } else {
+                        match offset & !0x3 {
+                            // `SAU_CTRL` reads back the stored `ENABLE`/`ALLNS` bits.
+                            0 => self.sau_ctrl,
+                            // `SAU_TYPE`: eight regions on the Cortex-M33.
+                            4 => 0x0000_0008,
+                            8 => self.sau_rnr,
+                            12 => self.sau_rbar[self.sau_region_index()],
+                            16 => self.sau_rlar[self.sau_region_index()],
+                            _ => 0,
+                        }
+                    }
+                }
                 FPCCR => self
                     .fpu_ctx
                     .lock()
@@ -1121,11 +1220,18 @@ impl Scb {
         match base {
             ICSR => {
                 if offset == 3 {
-                    // Only the PendSV set/clear bits are modeled.
+                    if val & NMIPENDSET != 0 {
+                        self.nmi_pending = true;
+                    }
                     if val & PENDSVSET != 0 {
                         self.pendsv = true;
                     } else if val & PENDSVCLR != 0 {
                         self.pendsv = false;
+                    }
+                    if val & PENDSTSET != 0 {
+                        self.systick_pending = true;
+                    } else if val & PENDSTCLR != 0 {
+                        self.systick_pending = false;
                     }
                 }
             }
@@ -1148,19 +1254,32 @@ impl Scb {
                     self.sfsr &= !(u32::from(val) << (8 * offset));
                 }
             }
+            SFAR => {
+                // Secure-only read/write (Non-secure writes are WI).
+                if self.secure {
+                    let shift = 8 * offset;
+                    self.sfar = (self.sfar & !(0xFF << shift)) | (u32::from(val) << shift);
+                }
+            }
             AIRCR => {
-                // Only a store whose bits 31:16 carry `VECTKEY` (0x05FA) is
-                // honored. The key bytes may arrive in any of the store's
-                // byte-writes, so the last word written (key included) is
-                // remembered; reads always report `VECTKEYSTAT`.
+                // Accumulate the full 32-bit write and commit ONLY when bits
+                // 31:16 carry `VECTKEY` (0x05FA), preserving latched PRIGROUP
+                // and BFHFNMINS across invalid writes.
                 let shift = 8 * offset;
-                self.aircr = (self.aircr & !(0xFF << shift)) | (u32::from(val) << shift);
-                if self.aircr & 0xFFFF_0000 == AIRCR_VECTKEY {
-                    // `VECTRESET` (bit 0) is reserved on the M3/M4 and
-                    // `VECTCLRACTIVE` (bit 1) is only meaningful inside a fault
-                    // handler; neither is modeled.
-                    if self.aircr & AIRCR_SYSRESETREQ != 0 {
-                        self.reset_requested = true;
+                self.aircr_pending =
+                    (self.aircr_pending & !(0xFF << shift)) | (u32::from(val) << shift);
+                if offset == 3 {
+                    let w = self.aircr_pending;
+                    self.aircr_pending = 0;
+                    if w & 0xFFFF_0000 == AIRCR_VECTKEY {
+                        self.aircr = (self.aircr & !AIRCR_PRIGROUP) | (w & AIRCR_PRIGROUP);
+                        // ARMv8-M: BFHFNMINS is writable only from Secure state.
+                        if self.secure {
+                            self.aircr = (self.aircr & !AIRCR_BFHFNMINS) | (w & AIRCR_BFHFNMINS);
+                        }
+                        if w & AIRCR_SYSRESETREQ != 0 {
+                            self.reset_requested = true;
+                        }
                     }
                 }
             }
@@ -1203,6 +1322,14 @@ impl Scb {
             }
             HFSR => {
                 self.hfsr &= !(u32::from(val) << (8 * offset));
+            }
+            MMFAR => {
+                let shift = 8 * offset;
+                self.mmfar = (self.mmfar & !(0xFF << shift)) | (u32::from(val) << shift);
+            }
+            BFAR => {
+                let shift = 8 * offset;
+                self.bfar = (self.bfar & !(0xFF << shift)) | (u32::from(val) << shift);
             }
             CPACR => {
                 let shift = 8 * offset;
@@ -1279,6 +1406,9 @@ impl Peripheral for Scb {
 
     fn reset(&mut self) {
         self.pendsv = false;
+        self.systick_pending = false;
+        self.nmi_pending = false;
+        self.icsr_status = 1 << 11;
         self.shpr1 = 0;
         self.shpr2 = 0;
         self.shpr3 = 0;
@@ -1286,16 +1416,19 @@ impl Peripheral for Scb {
         self.vtor = 0;
         self.s_vtor = 0;
         self.sfsr = 0;
+        self.sfar = 0;
         self.shcsr = 0;
         self.cfsr = 0;
         self.hfsr = 0;
         self.mmfar = 0;
+        self.bfar = 0;
         self.mpu = Mpu::default();
         self.mpu_v8 = MpuV8::default();
         self.secure = true;
         self.mpu_rnr_pending = 0;
         self.rbar_pending = 0;
         self.aircr = 0;
+        self.aircr_pending = 0;
         self.scr = 0;
         self.ccr = CCR_RESET;
         self.demcr = 0;
@@ -1357,7 +1490,7 @@ mod tests {
         // ICSR byte 3, bit 4 (PENDSVSET).
         write_word(&mut s, 0xE000_ED04, 0x1000_0000);
         assert!(s.pendsv_pending());
-        assert_eq!(read_word(&mut s, 0xE000_ED04), 0x1000_0000);
+        assert_eq!(read_word(&mut s, 0xE000_ED04) & 0x1000_0000, 0x1000_0000);
         // ICSR byte 3, bit 3 (PENDSVCLR).
         write_word(&mut s, 0xE000_ED04, 0x0800_0000);
         assert!(!s.pendsv_pending());
@@ -1912,10 +2045,10 @@ mod tests {
         // The other regions are untouched.
         write_word(&mut s, 0xE000_EDD8, 0);
         assert_eq!(read_word(&mut s, 0xE000_EDDC), 0);
-        // `RBAR[7:0]` are reserved: a write of a non-aligned base is masked.
+        // `RBAR[4:0]` are reserved (32-byte aligned per ARMv8-M).
         write_word(&mut s, 0xE000_EDD8, 3);
         write_word(&mut s, 0xE000_EDDC, 0x2000_00FF);
-        assert_eq!(read_word(&mut s, 0xE000_EDDC), 0x2000_0000);
+        assert_eq!(read_word(&mut s, 0xE000_EDDC), 0x2000_00E0);
         // Only `ENABLE`/`ALLNS` of `SAU_CTRL` are implemented.
         write_word(&mut s, 0xE000_EDD0, 0xFFFF_FFFF);
         assert_eq!(read_word(&mut s, 0xE000_EDD0), 0x0000_0003);
@@ -2239,5 +2372,97 @@ mod tests {
         assert!(!s.mpu_check(0x3000_0000, MpuAccess::Read, true, 0));
         write_word(&mut s, 0xE000_ED94, 0x3); // ENABLE | HFNMIENA
         assert!(!s.mpu_check(0x3000_0000, MpuAccess::Read, true, 2));
+    }
+
+    #[test]
+    fn aircr_invalid_vectkey_preserves_latched_bits_and_ns_gates_bfhfnmins() {
+        let mut s = Scb::new();
+        // Valid Secure write sets PRIGROUP=3 and BFHFNMINS=1.
+        write_word(&mut s, 0xE000_ED0C, 0x05FA_0302);
+        assert_eq!(s.prig(), 3);
+        assert!(s.bfhfnmins());
+        // Invalid VECTKEY write must NOT clobber PRIGROUP or BFHFNMINS.
+        write_word(&mut s, 0xE000_ED0C, 0x1234_0000);
+        assert_eq!(s.prig(), 3);
+        assert!(s.bfhfnmins());
+        // Non-secure write with valid VECTKEY may update PRIGROUP, not BFHFNMINS.
+        s.set_secure(false);
+        write_word(&mut s, 0xE000_ED0C, 0x05FA_0500);
+        assert_eq!(s.prig(), 5);
+        assert!(
+            s.bfhfnmins(),
+            "Non-secure AIRCR write must not clear BFHFNMINS"
+        );
+    }
+
+    #[test]
+    fn sau_is_secure_only_raz_wi() {
+        let mut s = Scb::new();
+        write_word(&mut s, 0xE000_EDD0, 1); // SAU_CTRL.ENABLE
+        write_word(&mut s, 0xE000_EDD8, 1);
+        write_word(&mut s, 0xE000_EDDC, 0x2000_0020);
+        s.set_secure(false);
+        assert_eq!(read_word(&mut s, 0xE000_EDD0), 0);
+        assert_eq!(read_word(&mut s, 0xE000_EDD4), 0);
+        assert_eq!(read_word(&mut s, 0xE000_EDDC), 0);
+        write_word(&mut s, 0xE000_EDD0, 0);
+        write_word(&mut s, 0xE000_EDDC, 0x3000_0000);
+        s.set_secure(true);
+        assert_eq!(read_word(&mut s, 0xE000_EDD0), 1);
+        assert_eq!(read_word(&mut s, 0xE000_EDDC), 0x2000_0020);
+    }
+
+    #[test]
+    fn pmsav7_mpu_supports_32b_minimum_region_size() {
+        let mut s = Scb::new();
+        // Region 0: 32 bytes (SIZE=4 -> 2^5 = 32 B) at 0x2000_0000, AP=0b011 (RW), ENABLE=1.
+        write_word(&mut s, 0xE000_ED98, 0);
+        write_word(&mut s, 0xE000_ED9C, 0x2000_0000);
+        write_word(&mut s, 0xE000_EDA0, (0b011 << 24) | (4 << 1) | 1);
+        write_word(&mut s, 0xE000_ED94, 1); // MPU_CTRL.ENABLE
+        assert!(s.mpu_check(0x2000_0000, MpuAccess::Read, true, 0));
+        assert!(s.mpu_check(0x2000_001C, MpuAccess::Write, false, 0));
+        assert!(!s.mpu_check(0x2000_0020, MpuAccess::Read, true, 0));
+    }
+
+    #[test]
+    fn pmsav8_mair0_mair1_banked_per_security_state() {
+        let mut s = Scb::new();
+        s.set_pmsav8();
+        s.set_secure(true);
+        write_word(&mut s, 0xE000_EDC0, 0x4433_2211);
+        write_word(&mut s, 0xE000_EDC4, 0x8877_6655);
+        s.set_secure(false);
+        assert_eq!(read_word(&mut s, 0xE000_EDC0), 0);
+        write_word(&mut s, 0xE000_EDC0, 0xDEAD_BEEF);
+        write_word(&mut s, 0xE000_EDC4, 0xCAFE_BABE);
+        assert_eq!(read_word(&mut s, 0xE000_EDC0), 0xDEAD_BEEF);
+        assert_eq!(read_word(&mut s, 0xE000_EDC4), 0xCAFE_BABE);
+        s.set_secure(true);
+        assert_eq!(read_word(&mut s, 0xE000_EDC0), 0x4433_2211);
+        assert_eq!(read_word(&mut s, 0xE000_EDC4), 0x8877_6655);
+    }
+
+    #[test]
+    fn mmfar_bfar_rw_reset_and_cpuid_sfar() {
+        let mut s = Scb::new();
+        assert_eq!(read_word(&mut s, 0xE000_ED00), 0x410F_C241);
+        s.set_pmsav8();
+        assert_eq!(read_word(&mut s, 0xE000_ED00), 0x410F_D214);
+        write_word(&mut s, 0xE000_ED34, 0x2000_1234);
+        write_word(&mut s, 0xE000_ED38, 0x4000_5678);
+        write_word(&mut s, 0xE002_ED2C, 0x1000_ABCD);
+        assert_eq!(read_word(&mut s, 0xE000_ED34), 0x2000_1234);
+        assert_eq!(read_word(&mut s, 0xE000_ED38), 0x4000_5678);
+        assert_eq!(read_word(&mut s, 0xE002_ED2C), 0x1000_ABCD);
+        s.set_secure(false);
+        assert_eq!(read_word(&mut s, 0xE002_ED2C), 0);
+        write_word(&mut s, 0xE002_ED2C, 0xFFFF_FFFF);
+        s.set_secure(true);
+        assert_eq!(read_word(&mut s, 0xE002_ED2C), 0x1000_ABCD);
+        s.reset();
+        assert_eq!(read_word(&mut s, 0xE000_ED34), 0);
+        assert_eq!(read_word(&mut s, 0xE000_ED38), 0);
+        assert_eq!(read_word(&mut s, 0xE002_ED2C), 0);
     }
 }

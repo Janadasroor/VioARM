@@ -10,15 +10,18 @@ use crate::device::Peripheral;
 use crate::error::BusError;
 use crate::mem::bus::Region;
 
+const ICTR: u32 = 0xE000_E004;
 const ISER: u32 = 0xE000_E100;
 const ICER: u32 = 0xE000_E180;
 const ISPR: u32 = 0xE000_E200;
 const ICPR: u32 = 0xE000_E280;
+const IABR: u32 = 0xE000_E300;
 /// `NVIC_ITNS<n>` (v8-M): the per-line security target. A set bit makes the
 /// line target Non-secure; a cleared bit targets Secure. Resets all-set (every
 /// external interrupt targets Non-secure, the ARMSSE default).
 const ITNS: u32 = 0xE000_E380;
 const IPR: u32 = 0xE000_E400;
+const STIR: u32 = 0xE000_EF00;
 
 /// Implemented priority bits: ARMv7-M implements priority bytes
 /// most-significant-bit first, and every STM32 in the board list wires four
@@ -41,6 +44,7 @@ const ISER_END: u32 = ISER + BANK_LEN;
 const ICER_END: u32 = ICER + BANK_LEN;
 const ISPR_END: u32 = ISPR + BANK_LEN;
 const ICPR_END: u32 = ICPR + BANK_LEN;
+const IABR_END: u32 = IABR + BANK_LEN;
 const ITNS_END: u32 = ITNS + BANK_LEN;
 const IPR_END: u32 = IPR + IPR_LEN;
 
@@ -52,11 +56,14 @@ const IPR_END: u32 = IPR + IPR_LEN;
 /// defines it.
 #[derive(Debug, Clone)]
 pub struct Nvic {
-    ranges: [Region; 6],
+    ranges: [Region; 9],
     enabled: [u32; WORDS],
     pending: [u32; WORDS],
+    active: [u32; WORDS],
     itns: [u32; WORDS],
     priority: [u8; WORDS * 32],
+    secure: bool,
+    stir_pending: u32,
 }
 
 impl Nvic {
@@ -65,21 +72,59 @@ impl Nvic {
     pub const fn new() -> Self {
         Self {
             ranges: [
+                Region::new(ICTR, 4),
                 Region::new(ISER, BANK_LEN),
                 Region::new(ICER, BANK_LEN),
                 Region::new(ISPR, BANK_LEN),
                 Region::new(ICPR, BANK_LEN),
+                Region::new(IABR, BANK_LEN),
                 Region::new(ITNS, BANK_LEN),
                 Region::new(IPR, IPR_LEN),
+                Region::new(STIR, 4),
             ],
             enabled: [0; WORDS],
             pending: [0; WORDS],
+            active: [0; WORDS],
             // Reset: all external interrupts target the Non-secure state (the
             // ARMSSE default), so firmware must clear an `ITNS` bit to claim a
             // line for the Secure state.
             itns: [!0; WORDS],
             priority: [0; WORDS * 32],
+            secure: true,
+            stir_pending: 0,
         }
+    }
+
+    /// Update the accessing security state (gates `ITNS` as RAZ/WI in Non-secure).
+    pub fn set_secure(&mut self, secure: bool) {
+        self.secure = secure;
+    }
+
+    /// Mark external interrupt `line` active (visible in `IABR`).
+    pub fn set_active(&mut self, line: u32) {
+        if line < MAX_LINES {
+            self.active[(line / 32) as usize] |= 1u32 << (line % 32);
+        }
+    }
+
+    /// Clear external interrupt `line` active bit (visible in `IABR`).
+    pub fn clear_active(&mut self, line: u32) {
+        if line < MAX_LINES {
+            self.active[(line / 32) as usize] &= !(1u32 << (line % 32));
+        }
+    }
+
+    /// Whether any external interrupt line is currently pending (for `ICSR.ISRPENDING`).
+    #[must_use]
+    pub const fn any_pending(&self) -> bool {
+        let mut i = 0;
+        while i < WORDS {
+            if self.pending[i] != 0 {
+                return true;
+            }
+            i += 1;
+        }
+        false
     }
 
     /// Per-word mask of lines that are both enabled and pending (covering all
@@ -169,7 +214,10 @@ impl Peripheral for Nvic {
             let word = bank[((addr - base) / 4) as usize];
             (word >> (8 * ((addr - base) % 4))) as u8
         };
-        if (ISER..ISER_END).contains(&addr) {
+        if (ICTR..ICTR + 4).contains(&addr) {
+            let ictr = (WORDS as u32) - 1;
+            Ok((ictr >> (8 * (addr - ICTR))) as u8)
+        } else if (ISER..ISER_END).contains(&addr) {
             Ok(pick(&self.enabled, ISER))
         } else if (ICER..ICER_END).contains(&addr) {
             Ok(pick(&self.enabled, ICER))
@@ -177,10 +225,20 @@ impl Peripheral for Nvic {
             Ok(pick(&self.pending, ISPR))
         } else if (ICPR..ICPR_END).contains(&addr) {
             Ok(pick(&self.pending, ICPR))
+        } else if (IABR..IABR_END).contains(&addr) {
+            Ok(pick(&self.active, IABR))
         } else if (ITNS..ITNS_END).contains(&addr) {
-            Ok(pick(&self.itns, ITNS))
+            // ARMv8-M: NVIC_ITNS is RAZ from Non-secure state.
+            if self.secure {
+                Ok(pick(&self.itns, ITNS))
+            } else {
+                Ok(0)
+            }
         } else if (IPR..IPR_END).contains(&addr) {
             Ok(self.priority[(addr - IPR) as usize])
+        } else if (STIR..STIR + 4).contains(&addr) {
+            // STIR is write-only (RAZ).
+            Ok(0)
         } else {
             Err(BusError::Reserved)
         }
@@ -190,20 +248,33 @@ impl Peripheral for Nvic {
         let word_idx = |base: u32| ((addr - base) / 4) as usize;
         let shift = |base: u32| 8 * ((addr - base) % 4);
         match addr {
+            ICTR..=0xE000_E007 => {} // ICTR is read-only.
             ISER..ISER_END => self.enabled[word_idx(ISER)] |= u32::from(val) << shift(ISER),
             ICER..ICER_END => self.enabled[word_idx(ICER)] &= !(u32::from(val) << shift(ICER)),
             ISPR..ISPR_END => self.pending[word_idx(ISPR)] |= u32::from(val) << shift(ISPR),
             ICPR..ICPR_END => self.pending[word_idx(ICPR)] &= !(u32::from(val) << shift(ICPR)),
-            // `ITNS`: direct per-bit assignment (QEMU's `nvic_writel`), each
-            // written bit sets or clears one line's target.
+            IABR..IABR_END => {} // IABR is read-only.
+            // `ITNS`: direct per-bit assignment, Secure-only (WI from Non-secure).
             ITNS..ITNS_END => {
-                let idx = word_idx(ITNS);
-                let s = shift(ITNS);
-                self.itns[idx] = (self.itns[idx] & !(0xFFu32 << s)) | (u32::from(val) << s);
+                if self.secure {
+                    let idx = word_idx(ITNS);
+                    let s = shift(ITNS);
+                    self.itns[idx] = (self.itns[idx] & !(0xFFu32 << s)) | (u32::from(val) << s);
+                }
             }
             // IPR: one priority byte per line, implemented bits kept
             // (top-aligned `PRIO_MASK`; unimplemented low bits read zero).
             IPR..IPR_END => self.priority[(addr - IPR) as usize] = val & PRIO_MASK,
+            STIR..=0xE000_EF03 => {
+                let off = addr - STIR;
+                let s = 8 * off;
+                self.stir_pending = (self.stir_pending & !(0xFF << s)) | (u32::from(val) << s);
+                if off == 3 {
+                    let line = self.stir_pending & 0x1FF;
+                    self.stir_pending = 0;
+                    self.latch_line(line);
+                }
+            }
             _ => return Err(BusError::Reserved),
         }
         Ok(())
@@ -212,8 +283,11 @@ impl Peripheral for Nvic {
     fn reset(&mut self) {
         self.enabled.fill(0);
         self.pending.fill(0);
+        self.active.fill(0);
         self.itns.fill(!0);
         self.priority.fill(0);
+        self.secure = true;
+        self.stir_pending = 0;
     }
 
     fn name(&self) -> &'static str {
@@ -310,5 +384,31 @@ mod tests {
         // Setting the bit back routes it to Non-secure again.
         write_word(&mut n, 0xE000_E380, 0xFFFF_FFFF);
         assert!(!n.targets_secure(0));
+    }
+
+    #[test]
+    fn ictr_stir_iabr_and_itns_secure_gating() {
+        let mut n = Nvic::new();
+        // ICTR reports WORDS - 1 = 6.
+        assert_eq!(read_word(&mut n, 0xE000_E004), 6);
+        // STIR pends IRQ 5.
+        write_word(&mut n, 0xE000_E100, 1 << 5);
+        write_word(&mut n, 0xE000_EF00, 5);
+        assert_eq!(n.ready() & (1 << 5), 1 << 5);
+        // IABR reflects active state and ignores writes.
+        n.set_active(5);
+        assert_eq!(read_word(&mut n, 0xE000_E300), 1 << 5);
+        write_word(&mut n, 0xE000_E300, 0);
+        assert_eq!(read_word(&mut n, 0xE000_E300), 1 << 5);
+        n.clear_active(5);
+        assert_eq!(read_word(&mut n, 0xE000_E300), 0);
+        // ITNS is RAZ/WI from Non-secure state.
+        write_word(&mut n, 0xE000_E380, 0xFFFF_FFFE); // IRQ0 -> Secure
+        assert!(n.targets_secure(0));
+        n.set_secure(false);
+        assert_eq!(read_word(&mut n, 0xE000_E380), 0);
+        write_word(&mut n, 0xE000_E380, 0xFFFF_FFFF);
+        n.set_secure(true);
+        assert!(n.targets_secure(0), "Non-secure ITNS write must be ignored");
     }
 }

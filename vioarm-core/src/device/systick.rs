@@ -84,7 +84,7 @@ impl SysTick {
     fn write_reg(&mut self, offset: u32, val: u8) {
         match offset {
             0..=3 => {
-                self.countflag = false;
+                // ARMv7-M B3.3.3: COUNTFLAG is RO; writing CSR does not clear it.
                 if offset == 0 {
                     self.enable = val & 1 != 0;
                     self.tickint = val & 0x2 != 0;
@@ -129,7 +129,9 @@ impl Peripheral for SysTick {
         // so a single word read still observes the flag.
         let offset = addr - BASE;
         let v = self.read_reg(offset);
-        if offset == 3 {
+        // Clear COUNTFLAG after reading byte 2 (which carries bit 16) or byte 3
+        // so both 32-bit word reads and byte reads of CSR+2 observe and clear it.
+        if offset == 2 || offset == 3 {
             self.countflag = false;
         }
         Ok(v)
@@ -173,14 +175,19 @@ impl Peripheral for SysTick {
         while n > 0 {
             n -= 1;
             if self.current == 0 {
+                if self.reload == 0 {
+                    // ARMv7-M B3.3.4: a zero RVR disables reload; the timer
+                    // stops at 0 without asserting COUNTFLAG or TICKINT.
+                    break;
+                }
                 self.current = self.reload;
             } else {
                 self.current -= 1;
-            }
-            if self.current == 0 {
-                self.countflag = true;
-                if self.tickint {
-                    self.int_pending = true;
+                if self.current == 0 {
+                    self.countflag = true;
+                    if self.tickint {
+                        self.int_pending = true;
+                    }
                 }
             }
         }
@@ -348,5 +355,32 @@ mod tests {
         // HCLK runs at 2x the H7 core: 2 cycles advance 4 (prime + 3).
         t.tick(2);
         assert_eq!(read_word(&mut t, CVR), 0x10 - 3);
+    }
+
+    #[test]
+    fn rvr_zero_halts_without_countflag_or_irq() {
+        let mut t = SysTick::new();
+        write_word(&mut t, RVR, 0);
+        write_word(&mut t, CSR, 0b111); // ENABLE | TICKINT | CLKSOURCE
+        t.tick(10);
+        assert_eq!(t.pending(), 0, "RVR == 0 must not assert TICKINT");
+        assert_eq!(
+            read_word(&mut t, CSR) >> 16 & 1,
+            0,
+            "RVR == 0 must not set COUNTFLAG"
+        );
+    }
+
+    #[test]
+    fn countflag_survives_csr_write_and_clears_on_byte2_read() {
+        let mut t = SysTick::new();
+        write_word(&mut t, RVR, 1);
+        write_word(&mut t, CSR, 0b101);
+        t.tick(2); // 0 -> 1 -> 0 sets COUNTFLAG
+                   // Writing CSR must NOT clear COUNTFLAG.
+        write_word(&mut t, CSR, 0b101);
+        // Byte read at CSR+2 (0xE000_E012) observes COUNTFLAG=1 and clears it.
+        assert_eq!(t.read(CSR + 2).unwrap() & 1, 1);
+        assert_eq!(t.read(CSR + 2).unwrap() & 1, 0);
     }
 }

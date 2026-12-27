@@ -78,6 +78,7 @@ pub struct SystemMemory<M: Bus> {
     /// snapshots (which already skip NVIC pending) need not persist it;
     /// resets clear it.
     active: [u32; crate::device::nvic::WORDS],
+    active_stack: Vec<u8>,
     nvic: Nvic,
     /// The ARMv7-M system control block: interrupt control/state, priority
     /// registers for the fixed exceptions, and the AIRCR reset bits.
@@ -202,6 +203,7 @@ impl<M: Bus> SystemMemory<M> {
             dev_index_max_len: 0,
             dev_apb: Vec::new(),
             active: [0; crate::device::nvic::WORDS],
+            active_stack: Vec::new(),
             nvic: Nvic::new(),
             scb: Scb::new(),
             flash: None,
@@ -500,6 +502,7 @@ impl<M: Bus> SystemMemory<M> {
     pub fn reset_devices(&mut self) {
         self.nvic.reset();
         self.active.fill(0);
+        self.active_stack.clear();
         self.scb.reset();
         self.itm.reset();
         // Fractional timer phases are simulation bookkeeping, not silicon
@@ -817,8 +820,15 @@ impl<M: Bus> SystemMemory<M> {
     /// bits. Preemption is decided on the group part alone; subpriority only
     /// orders which pending exception is activated within the same group.
     fn split_priority(&self, p: u8) -> (u8, u8) {
-        let sub = self.scb.prig() & 0x7;
-        (p >> sub, if sub == 0 { 0 } else { p & ((1u8 << sub) - 1) })
+        // ARMv7-M Table B4-2: PRIGROUP = k selects binary point between
+        // bit k+1 and bit k, giving (k + 1) subpriority bits and (7 - k)
+        // group-priority bits. PRIGROUP = 7 gives 0 group bits (no preemption).
+        let sub = (self.scb.prig() & 0x7) + 1;
+        if sub >= 8 {
+            (0, p)
+        } else {
+            (p >> sub, p & ((1u8 << sub) - 1))
+        }
     }
 
     /// Fold candidate exception `n` with priority parts `group`/`sub` and raw
@@ -874,12 +884,16 @@ impl<M: Bus> SystemMemory<M> {
         // Best pending candidate by group/subpriority; ties go to the lowest
         // exception number, which is exactly the M-profile preemption rule.
         let mut best: Option<(u8, u8, u8, u8)> = None;
+        let mut systick_pended = self.scb.systick_pending();
         for device in &self.devices {
             if device.exception_number() == Some(15) && device.pending() != 0 {
-                let p = self.scb.priority(15);
-                let (g, s) = self.split_priority(p);
-                Self::consider(&mut best, 15, g, s, p);
+                systick_pended = true;
             }
+        }
+        if systick_pended {
+            let p = self.scb.priority(15);
+            let (g, s) = self.split_priority(p);
+            Self::consider(&mut best, 15, g, s, p);
         }
         if self.scb.pendsv_pending() {
             let p = self.scb.priority(14);
@@ -920,10 +934,11 @@ impl<M: Bus> SystemMemory<M> {
             }
         }
         let (n, group, _sub, priority) = best?;
-        // BASEPRI masks the configurable-priority exceptions (SVCall, PendSV,
-        // SysTick, and external IRQs) whose priority number is `>=` its value.
-        // A zero BASEPRI never masks. Faults (3, 6) are not configurable.
-        if basepri != 0 && (n == 11 || n >= 14) && priority >= basepri {
+        // BASEPRI masks all configurable-priority exceptions (MemManage 4,
+        // BusFault 5, UsageFault 6, SVCall 11, PendSV 14, SysTick 15, and
+        // external IRQs >= 16) whose priority number is `>=` its value.
+        // A zero BASEPRI never masks.
+        if basepri != 0 && (matches!(n, 4..=6 | 11) || n >= 14) && priority >= basepri {
             return None;
         }
         // Only a strictly higher-priority (numerically lower) group preempts
@@ -950,6 +965,7 @@ impl<M: Bus> SystemMemory<M> {
     /// The two-phase "consume": the core is taking exception `n`; clear the
     /// NVIC pending latch and tell the source device to drop its line.
     fn consume_exception(&mut self, n: u8) {
+        self.active_stack.push(n);
         match n {
             4 => self.scb.acknowledge_memfault(),
             5 => self.scb.acknowledge_busfault(),
@@ -957,6 +973,7 @@ impl<M: Bus> SystemMemory<M> {
             11 => self.scb.acknowledge_svcall(),
             14 => self.scb.acknowledge(1),
             15 => {
+                self.scb.acknowledge_systick();
                 for device in &mut self.devices {
                     if device.exception_number() == Some(15) {
                         device.acknowledge(1);
@@ -966,6 +983,7 @@ impl<M: Bus> SystemMemory<M> {
             n if n >= 16 => {
                 let line = u32::from(n - 16);
                 self.nvic.take(line);
+                self.nvic.set_active(line);
                 // The source flag is still set: firmware clears it inside the
                 // handler, which has not run yet. Mark the line active so the
                 // entry and prologue ticks do not re-pend it (the core clears
@@ -1230,6 +1248,23 @@ impl<M: Bus> Bus for SystemMemory<M> {
         } else {
             Target::Backing
         };
+        if matches!(target, Target::Scb) && (0xE000_ED04..0xE000_ED08).contains(&addr) {
+            let vectactive = self.active_stack.last().copied().unwrap_or(0);
+            let rettobase = self.active_stack.len() <= 1;
+            let vectpending = self.peek_exception(false, false, 0, 0).unwrap_or(0);
+            let isrpending = self.nvic.any_pending();
+            let systick_dev_pending = self
+                .devices
+                .iter()
+                .any(|d| d.exception_number() == Some(15) && d.pending() != 0);
+            self.scb.set_icsr_snapshot(
+                vectactive,
+                rettobase,
+                vectpending,
+                isrpending,
+                systick_dev_pending,
+            );
+        }
         let value = match target {
             Target::Device(i) => self.devices[i].read(addr)?,
             Target::Scb => self.scb.read(addr)?,
@@ -1289,7 +1324,17 @@ impl<M: Bus> Bus for SystemMemory<M> {
         };
         match target {
             Target::Device(i) => self.devices[i].write(addr, val)?,
-            Target::Scb => self.scb.write(addr, val)?,
+            Target::Scb => {
+                self.scb.write(addr, val)?;
+                // ICSR.PENDSTCLR (byte 3, bit 1) also clears a latched SysTick device line.
+                if addr == 0xE000_ED07 && val & 0x02 != 0 && val & 0x04 == 0 {
+                    for device in &mut self.devices {
+                        if device.exception_number() == Some(15) {
+                            device.acknowledge(1);
+                        }
+                    }
+                }
+            }
             Target::Nvic => self.nvic.write(addr, val)?,
             Target::Itm => self.itm.write(addr, val)?,
             Target::Backing => self.write_backing(addr, val)?,
@@ -1297,7 +1342,10 @@ impl<M: Bus> Bus for SystemMemory<M> {
         // Every writer funnels through here — CPU stores, DMA/mailbox
         // drains, debugger writes — so one bump site covers all M5 sources.
         self.write_epoch = self.write_epoch.wrapping_add(1);
-        if (0xE000_ED00..0xE000_EE00).contains(&addr) {
+        if (0xE000_ED00..0xE000_EE00).contains(&addr)
+            || (0xE000_EF34..0xE000_EF40).contains(&addr)
+            || (0xE002_ED08..0xE002_ED0C).contains(&addr)
+        {
             self.config_epoch = self.config_epoch.wrapping_add(1);
         }
         if self.hooks.has_write() {
@@ -1466,8 +1514,12 @@ impl<M: Bus> PeripheralBus for SystemMemory<M> {
     }
 
     fn note_exception_return(&mut self, n: u8) {
+        if let Some(pos) = self.active_stack.iter().rposition(|&e| e == n) {
+            self.active_stack.remove(pos);
+        }
         if n >= 16 {
             let bit = u32::from(n - 16);
+            self.nvic.clear_active(bit);
             if bit < crate::device::nvic::MAX_LINES {
                 self.active[(bit / 32) as usize] &= !(1u32 << (bit % 32));
             }
@@ -1584,6 +1636,7 @@ impl<M: Bus> PeripheralBus for SystemMemory<M> {
 
     fn set_secure(&mut self, secure: bool) {
         self.scb.set_secure(secure);
+        self.nvic.set_secure(secure);
     }
 
     fn nvic_irq_targets_secure(&mut self, line: u32) -> bool {
@@ -2154,10 +2207,11 @@ mod tests {
     #[test]
     fn prigroup_subpriority_orders_same_group() {
         let mut sys = SystemMemory::new(ram());
-        // PRIGROUP = 5: group is bits[7:5], subpriority bits[4:0] — bit 4 is
-        // the only implemented subpriority bit. IRQ0 (group 7, sub 0x10) and
-        // IRQ7 (group 7, sub 0x00): same group, IRQ7's lower subpriority wins.
-        sys.write_word(0xE000_ED0C, 0x05FA_0500).unwrap();
+        // ARMv7-M Table B4-2: PRIGROUP = 4 gives group bits[7:5] and
+        // subpriority bits[4:0] (5 bits) — bit 4 is the implemented subpriority
+        // bit. IRQ0 (group 7, sub 0x10) and IRQ7 (group 7, sub 0x00): same
+        // group, IRQ7's lower subpriority wins.
+        sys.write_word(0xE000_ED0C, 0x05FA_0400).unwrap();
         sys.write(0xE000_E400, 0xF0).unwrap();
         sys.write(0xE000_E407, 0xE0).unwrap();
         sys.write_word(0xE000_E100, (1 << 0) | (1 << 7)).unwrap();
@@ -2521,5 +2575,74 @@ mod tests {
         assert_eq!(sys.read(0x4000_0000).unwrap(), 1);
         // Unmapped target faults instead of aliasing into the void.
         assert!(sys.read(0x42FF_FFFC).is_err());
+    }
+
+    #[test]
+    fn prigroup_7_disables_all_preemption() {
+        let mut sys = SystemMemory::new(ram());
+        // ARMv7-M Table B4-2: PRIGROUP = 7 -> 0 group bits, 8 subpriority bits.
+        sys.write_word(0xE000_ED0C, 0x05FA_0700).unwrap();
+        sys.write(0xE000_E400, 0x00).unwrap(); // IRQ0 highest priority
+        sys.write(0xE000_E407, 0xF0).unwrap(); // IRQ7 lowest priority
+        sys.write_word(0xE000_E100, (1 << 0) | (1 << 7)).unwrap();
+        sys.write_word(0xE000_E200, (1 << 0) | (1 << 7)).unwrap();
+        // IRQ0 must NOT preempt running IRQ7 when PRIGROUP == 7.
+        assert_eq!(sys.next_exception(false, false, 0, 23), None);
+        // In Thread mode, IRQ0 still wins on subpriority.
+        assert_eq!(sys.next_exception(false, false, 0, 0), Some(16));
+    }
+
+    #[test]
+    fn basepri_masks_configurable_faults_4_5_6() {
+        let mut sys = SystemMemory::new(ram());
+        // Enable MemManage (4), BusFault (5), UsageFault (6) and pend them via SHCSR.
+        sys.write_word(0xE000_ED24, 0x0007_7000).unwrap();
+        // Priorities: MemManage=0x60, BusFault=0x50, UsageFault=0x40.
+        sys.write_word(0xE000_ED18, 0x0040_5060).unwrap();
+        // BASEPRI=0x40 masks all three (0x40, 0x50, 0x60 >= 0x40).
+        assert_eq!(sys.next_exception(false, false, 0x40, 0), None);
+        // BASEPRI=0x50 allows UsageFault (0x40 < 0x50) while masking BusFault/MemManage.
+        assert_eq!(sys.next_exception(false, false, 0x50, 0), Some(6));
+    }
+
+    #[test]
+    fn nvic_iabr_and_icsr_dynamic_fields_track_active_and_pending() {
+        let mut sys = SystemMemory::new(ram());
+        sys.write_word(0xE000_E100, 1 << 2).unwrap(); // enable IRQ2 (exc 18)
+        sys.write_word(0xE000_E200, 1 << 2).unwrap(); // pend IRQ2
+        let icsr = sys.read_word(0xE000_ED04).unwrap();
+        assert_eq!(icsr & 0x1FF, 0, "VECTACTIVE=0 in Thread mode");
+        assert_ne!(icsr & (1 << 11), 0, "RETTOBASE=1 in Thread mode");
+        assert_eq!((icsr >> 12) & 0x1FF, 18, "VECTPENDING=18");
+        assert_ne!(icsr & (1 << 22), 0, "ISRPENDING=1");
+
+        // Consume IRQ2 -> active in IABR and ICSR.VECTACTIVE.
+        assert_eq!(sys.next_exception(false, false, 0, 0), Some(18));
+        sys.acknowledge_exception(18);
+        assert_eq!(sys.read_word(0xE000_E300).unwrap(), 1 << 2);
+        assert_eq!(sys.read_word(0xE000_ED04).unwrap() & 0x1FF, 18);
+
+        // Return -> clears IABR and VECTACTIVE.
+        sys.note_exception_return(18);
+        assert_eq!(sys.read_word(0xE000_E300).unwrap(), 0);
+        assert_eq!(sys.read_word(0xE000_ED04).unwrap() & 0x1FF, 0);
+
+        // ICSR.PENDSTSET / PENDSTCLR pends and clears SysTick (exc 15).
+        sys.write_word(0xE000_ED04, 1 << 26).unwrap();
+        assert_eq!(sys.next_exception(false, false, 0, 0), Some(15));
+        sys.write_word(0xE000_ED04, 1 << 25).unwrap();
+        assert_eq!(sys.next_exception(false, false, 0, 0), None);
+    }
+
+    #[test]
+    fn config_epoch_bumps_on_fpccr_and_svtor() {
+        let mut sys = SystemMemory::new(ram());
+        let e0 = sys.config_epoch();
+        sys.write_word(0xE000_EF34, 0x8000_0000).unwrap(); // FPCCR
+        let e1 = sys.config_epoch();
+        assert!(e1 > e0, "FPCCR write must bump config_epoch");
+        sys.write_word(0xE002_ED08, 0x0000_0200).unwrap(); // S_VTOR
+        let e2 = sys.config_epoch();
+        assert!(e2 > e1, "S_VTOR write must bump config_epoch");
     }
 }
