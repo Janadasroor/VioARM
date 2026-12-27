@@ -7346,23 +7346,92 @@ pub fn stm32f745() -> BoardMemory {
         crate::device::svd::stm32f746::PERIPHERALS,
     )
 }
-/// STM32C011 flash length in bytes.
-pub const STM32_C011_FLASH_LEN: u32 = 0x0000_8000;
-/// STM32C011 RAM length in bytes.
-pub const STM32_C011_RAM_LEN: u32 = 0x0000_3000;
-#[must_use]
-/// Construct the `stm32c011` (M0) board memory: flash/RAM regions plus its peripheral set.
-pub fn stm32c011() -> BoardMemory {
-    stm32f072()
+/// Build a full STM32C0 (Cortex-M0+, RM0490) board memory from the
+/// silicon-accurate `c0_tables::Stm32c0` definitions: exact Flash/RAM regions,
+/// IOPORT `GPIO` at `0x5000_0000`, `RccFamily::C0` (48 MHz HSI48/4 = 12 MHz,
+/// no PLL), `Pwr` (`SR2.FLASH_RDY`), `FlashL4::for_g0` (2 KB pages),
+/// `DBGMCU` at `0x4001_5800`, `SYSCFG`, `EXTI` (`0x4002_1800` IRQs 5/6/7),
+/// `RTC` v3 (IRQ 2), `IWDG`/`WWDG`/`CRC`.
+fn c0_full_board(flash_len: u32, ram_len: u32, idcode: u32, skip: &[&str]) -> BoardMemory {
+    use crate::device::stm32::c0_tables::{self, Stm32c0};
+    use crate::device::svd::Device as _;
+
+    let backing = FlatMemory::with_layout(
+        &[FLASH, STM32_MAIN_FLASH, RAM],
+        &[flash_len, flash_len, ram_len],
+    );
+    let gate = Arc::new(Mutex::new(FlashGate::new(
+        Region::new(STM32_MAIN_FLASH, flash_len),
+        2048,
+    )));
+    let mut mem = SystemMemory::new(backing);
+    mem.set_flash_gate(gate.clone());
+    let clock = ClockState::shared();
+    mem.set_clock(clock.clone());
+    let live = |name: &str| !skip.contains(&name) && Stm32c0::peripheral(name).is_some();
+
+    mem.attach(Box::new(FlashL4::for_g0::<Stm32c0>(gate)));
+    mem.attach(Box::new(Rcc::for_device::<Stm32c0>().with_clock(clock)));
+    mem.attach(Box::new(
+        Pwr::new_for::<Stm32c0>().with_vdd(mem.vdd_handle()),
+    ));
+    mem.attach(Box::new(Syscfg::for_device::<Stm32c0>()));
+    mem.attach(Box::new(Exti::for_device::<Stm32c0>()));
+    mem.attach(Box::new(Dbgmcu::new_for::<Stm32c0>(idcode)));
+    mem.attach(Box::new(Rtc::new_for::<Stm32c0>()));
+    let wdg_reset = Arc::new(Mutex::new(false));
+    mem.set_watchdog_reset(wdg_reset.clone());
+    mem.attach(Box::new(Iwdg::for_device::<Stm32c0>(wdg_reset.clone())));
+    mem.attach(Box::new(Wwdg::for_device::<Stm32c0>(wdg_reset)));
+    mem.attach(Box::new(Crc::new_for::<Stm32c0>()));
+
+    for (port, name) in [
+        ("GPIOA", "gpioa"),
+        ("GPIOB", "gpiob"),
+        ("GPIOC", "gpioc"),
+        ("GPIOD", "gpiod"),
+        ("GPIOF", "gpiof"),
+    ] {
+        if live(port) {
+            if let Some(def) = Stm32c0::peripheral(port) {
+                mem.attach(Box::new(GpioF4::at_in::<Stm32c0>(def.base, name)));
+            }
+        }
+    }
+
+    for def in c0_tables::PERIPHERALS {
+        if !skip.contains(&def.name) && !mem.window_claimed(def.base) {
+            mem.attach(Box::new(crate::device::svd::RegisterFile::new(
+                def,
+                crate::device::svd::NoBehavior,
+            )));
+        }
+    }
+    mem
 }
-/// STM32C031 flash length in bytes.
+
+/// STM32C011 flash length in bytes (32 KiB, DS13866).
+pub const STM32_C011_FLASH_LEN: u32 = 0x0000_8000;
+/// STM32C011 RAM length in bytes (6 KiB, DS13866).
+pub const STM32_C011_RAM_LEN: u32 = 0x0000_1800;
+#[must_use]
+/// Construct the `stm32c011` (M0+) board memory: flash/RAM regions plus its peripheral set.
+pub fn stm32c011() -> BoardMemory {
+    c0_full_board(
+        STM32_C011_FLASH_LEN,
+        STM32_C011_RAM_LEN,
+        0x1001_6443,
+        &["GPIOD"],
+    )
+}
+/// STM32C031 flash length in bytes (32 KiB, DS13867).
 pub const STM32_C031_FLASH_LEN: u32 = 0x0000_8000;
-/// STM32C031 RAM length in bytes.
+/// STM32C031 RAM length in bytes (12 KiB, DS13867).
 pub const STM32_C031_RAM_LEN: u32 = 0x0000_3000;
 #[must_use]
-/// Construct the `stm32c031` (M0) board memory: flash/RAM regions plus its peripheral set.
+/// Construct the `stm32c031` (M0+) board memory: flash/RAM regions plus its peripheral set.
 pub fn stm32c031() -> BoardMemory {
-    stm32f072()
+    c0_full_board(STM32_C031_FLASH_LEN, STM32_C031_RAM_LEN, 0x1001_6453, &[])
 }
 /// STM32U535 flash length in bytes.
 pub const STM32_U535_FLASH_LEN: u32 = 0x0020_0000;

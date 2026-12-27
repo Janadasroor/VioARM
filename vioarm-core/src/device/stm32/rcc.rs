@@ -115,6 +115,8 @@ pub const CSI_HZ: u32 = 4_000_000;
 pub const HSI_F1_HZ: u32 = 8_000_000;
 /// HSI oscillator frequency on F4, in Hz.
 pub const HSI_F4_HZ: u32 = 16_000_000;
+/// STM32C0 internal 48 MHz oscillator (`HSI48`, RM0490 §5.2.2).
+const HSI_C0_HZ: u32 = 48_000_000;
 /// STM32L4 MSI frequency ladder by `CR.MSIRANGE[3:0]` (RM0351 §6.4.1).
 const MSI_L4_HZ: [u32; 12] = [
     100_000, 200_000, 400_000, 800_000, 1_000_000, 2_000_000, 4_000_000, 8_000_000, 16_000_000,
@@ -164,6 +166,9 @@ pub enum RccFamily {
     /// `CRRCR@0x08` (`HSI48ON@0`/`HSI48RDY@1`), `CFGR@0x0C` (`SW[1:0]`/`SWS[3:2]`/`PLLMUL`/`PLLDIV`),
     /// `IOPENR@0x2C`, `CSR@0x50` (`LSION@0`/`LSIRDY@1`, `LSEON@8`/`LSERDY@9`, `RMVF@23`).
     L0,
+    /// STM32C0 (`RM0490` §5: 48 MHz `HSI48` with `HSIDIV[13:11]` reset `0b010`
+    /// -> 12 MHz default, no PLL, `CFGR@0x08`, `CSR1@0x5C`, `CSR2@0x60`).
+    C0,
 }
 
 /// STM32L0 MSI frequency ladder by `ICSCR.MSIRANGE[15:13]` (RM0367 §7.3.2).
@@ -680,6 +685,12 @@ impl RccBehavior {
                 }
                 _ => HSI_F4_HZ >> self.hsidiv_g0.min(7),
             },
+            RccFamily::C0 => match self.sw {
+                1 => hse,
+                3 => 32_000,
+                4 => 32_768,
+                _ => HSI_C0_HZ >> self.hsidiv_g0.min(7),
+            },
             RccFamily::U5 => {
                 let msis = MSIS_U5_HZ[(self.msis_range_u5 as usize).min(MSIS_U5_HZ.len() - 1)];
                 match self.sw {
@@ -1028,7 +1039,7 @@ impl Behavior for RccBehavior {
         self.pll2_startup = 0;
         self.pll3_startup = 0;
         self.pllcfgr_h7 = PLLCFGR_H7_RESET;
-        self.hsidiv_g0 = 0;
+        self.hsidiv_g0 = if self.family == RccFamily::C0 { 2 } else { 0 };
         self.msi_range_l4 = MSI_L4_DEFAULT_RANGE;
         self.pllsrc_l4 = 0;
         self.prediv_f3 = 1;
@@ -1065,6 +1076,12 @@ impl Behavior for RccBehavior {
                     0
                 };
                 return value | HSION_G0 | HSIRDY_G0 | hse | pll | hsi48;
+            }
+            if self.family == RccFamily::C0 {
+                // RM0490 §5.4.1: HSION@8->HSIRDY@10, HSEON@16->HSERDY@17 (no PLL, no HSI48ON).
+                let hsi = if value & HSION_G0 != 0 { HSIRDY_G0 } else { 0 };
+                let rdy_mask = HSIRDY_G0 | HSERDY;
+                return (value & !rdy_mask) | hsi | hse;
             }
             if self.family == RccFamily::L4 {
                 // RM0351 §6.4.1: MSION@0->MSIRDY@1, HSION@8->HSIRDY@10.
@@ -1150,7 +1167,7 @@ impl Behavior for RccBehavior {
             value | HSION | self.hsi_rdy | hse | pll | pll2 | pll3 | csi | h7_extra
         } else if (offset == CSR_F1_OFFSET && self.family == RccFamily::F1)
             || (offset == CSR_F4_OFFSET && self.family == RccFamily::F4)
-            || (offset == CSR_G0_OFFSET && self.family == RccFamily::G0)
+            || (offset == CSR_G0_OFFSET && matches!(self.family, RccFamily::G0 | RccFamily::C0))
             || (offset == CSR_G4_OFFSET && matches!(self.family, RccFamily::G4 | RccFamily::L4))
             || (offset == 0x74 && self.family == RccFamily::H7)
         {
@@ -1209,7 +1226,7 @@ impl Behavior for RccBehavior {
             out
         } else if (offset == BDCR_F1_OFFSET && self.family == RccFamily::F1)
             || (offset == BDCR_F4_OFFSET && self.family == RccFamily::F4)
-            || (offset == BDCR_G0_OFFSET && self.family == RccFamily::G0)
+            || (offset == BDCR_G0_OFFSET && matches!(self.family, RccFamily::G0 | RccFamily::C0))
             || (offset == BDCR_G4_OFFSET && matches!(self.family, RccFamily::G4 | RccFamily::L4))
             || (offset == CRRCR_G4_OFFSET && matches!(self.family, RccFamily::G4 | RccFamily::L4))
             || (offset == 0x70 && self.family == RccFamily::H7)
@@ -1232,7 +1249,7 @@ impl Behavior for RccBehavior {
         } else if offset == self.cfgr_offset() {
             // SW selects SYSCLK; SWS reports it on the next read.
             match self.family {
-                RccFamily::H7 | RccFamily::G0 | RccFamily::H5 => {
+                RccFamily::H7 | RccFamily::G0 | RccFamily::C0 | RccFamily::H5 => {
                     let sw = value & 0x7;
                     (value & !0x38) | (sw << 3)
                 }
@@ -1282,7 +1299,7 @@ impl Behavior for RccBehavior {
                     return word & !(CSR_RESET_FLAGS | CSR_RMVF);
                 }
             }
-            (RccFamily::G0, CSR_G0_OFFSET) => {
+            (RccFamily::G0 | RccFamily::C0, CSR_G0_OFFSET) => {
                 let old = view.get(CSR_G0_OFFSET);
                 if old & LSION == 0 && word & LSION != 0 {
                     self.lsi_startup = LSI_STARTUP_TICKS;
@@ -1350,7 +1367,7 @@ impl Behavior for RccBehavior {
                 if old & PLL3ON == 0 && word & PLL3ON != 0 {
                     self.pll3_startup = PLL_STARTUP_TICKS;
                 }
-                if self.family == RccFamily::G0 {
+                if matches!(self.family, RccFamily::G0 | RccFamily::C0) {
                     self.hsidiv_g0 = (word >> 11) & 0x7;
                     self.push_sysclk();
                 }
@@ -1376,7 +1393,7 @@ impl Behavior for RccBehavior {
             (RccFamily::H7, PLL1DIVR_OFFSET) => self.note_pll1divr(word),
             (RccFamily::H7, PLL2DIVR_OFFSET) => self.note_pll23divr(true, word, view),
             (RccFamily::H7, PLL3DIVR_OFFSET) => self.note_pll23divr(false, word, view),
-            (RccFamily::G0, CFGR_G0_OFFSET) => self.note_cfgr_g0(word),
+            (RccFamily::G0 | RccFamily::C0, CFGR_G0_OFFSET) => self.note_cfgr_g0(word),
             (RccFamily::G0, PLLSYSCFGR_OFFSET) => self.note_pllsyscfgr(word),
             (RccFamily::U5, U5_ICSCR1_OFFSET) => {
                 if word & (1 << 23) != 0 {
@@ -1514,7 +1531,7 @@ impl RccBehavior {
             RccFamily::F1 => CFGR_F1_OFFSET,
             RccFamily::F4 | RccFamily::G4 | RccFamily::L4 => CFGR_F4_OFFSET,
             RccFamily::H7 => CFGR_H7_OFFSET,
-            RccFamily::G0 => CFGR_G0_OFFSET,
+            RccFamily::G0 | RccFamily::C0 => CFGR_G0_OFFSET,
             RccFamily::L0 => L0_CFGR_OFFSET,
             RccFamily::U5 | RccFamily::H5 | RccFamily::Wba => U5_CFGR1_OFFSET,
         }
@@ -1570,6 +1587,8 @@ impl Rcc {
                 .any(|r| r.name == "CFGR" && r.offset == L0_CFGR_OFFSET)
         {
             RccFamily::L0
+        } else if has("IOPENR") && has("CSR1") && has("CSR2") {
+            RccFamily::C0
         } else if has("IOPENR") {
             RccFamily::G0
         } else if has("PLLSAI1CFGR") {
@@ -1611,6 +1630,7 @@ impl Rcc {
                     } else {
                         0
                     },
+                    hsidiv_g0: if family == RccFamily::C0 { 2 } else { 0 },
                     msi_range_l0: 5,
                     pll_l0: (false, 3, 2),
                     hse_hz: if h7 {
@@ -1655,6 +1675,7 @@ impl Rcc {
             RccFamily::L4 | RccFamily::U5 => MSI_L4_DEFAULT_HZ,
             RccFamily::H7 => HSI_H7_HZ,
             RccFamily::H5 => HSI_H7_HZ >> hsidiv_h5.min(3),
+            RccFamily::C0 => HSI_C0_HZ >> 2,
         };
         let hse_hz = if h7 {
             HSE_H7_HZ

@@ -216,6 +216,18 @@ impl Behavior for ExtiBehavior {
             let active = (view.get(G0_RPR1) | view.get(G0_FPR1)) & view.get(G0_IMR1);
             if self.has_16_irqs {
                 active & 0xFFFF
+            } else if self.is_f0_shared {
+                let mut mask = 0u32;
+                if active & 0x0003 != 0 {
+                    mask |= 1 << 0; // lines 0..=1 -> EXTI0_1 (IRQ 5)
+                }
+                if active & 0x000C != 0 {
+                    mask |= 1 << 1; // lines 2..=3 -> EXTI2_3 (IRQ 6)
+                }
+                if active & 0xFFF0 != 0 {
+                    mask |= 1 << 2; // lines 4..=15 -> EXTI4_15 (IRQ 7)
+                }
+                mask
             } else {
                 u32::from(active & 0x3 != 0)
             }
@@ -323,7 +335,7 @@ impl Exti {
             .iter()
             .any(|r| r.name == "RPR1" || r.name == "EXTI_RPR1");
         behavior.has_16_irqs = def.irqs.iter().any(|i| i.name == "EXTI15");
-        behavior.is_f0_shared = !behavior.is_g0 && def.irqs.iter().any(|i| i.name == "EXTI0_1");
+        behavior.is_f0_shared = def.irqs.iter().any(|i| i.name == "EXTI0_1");
         behavior.has_bank2 =
             !behavior.is_h7 && !behavior.is_g0 && def.registers.iter().any(|r| r.name == "PR2");
         behavior.f3_bank2_remap = behavior.has_bank2
