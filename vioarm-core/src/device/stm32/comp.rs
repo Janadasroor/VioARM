@@ -26,12 +26,18 @@ const H7_SR_C2VAL: u32 = 1 << 1;
 const H7_SR_C1IF: u32 = 1 << 16;
 const H7_SR_C2IF: u32 = 1 << 17;
 const H7_CFGR_EN: u32 = 1 << 0;
+const L1_CSR_EN1: u32 = 1 << 4;
+const L1_CSR_OUT1: u32 = 1 << 7;
+const L1_CSR_OUT2: u32 = 1 << 13;
+const L1_CSR_INSEL_MASK: u32 = 0x7 << 18;
 
 #[derive(Clone, Debug, Default)]
 struct CompBehavior {
     pending_out1: bool,
     pending_out2: bool,
     is_h7: bool,
+    /// STM32L1 single `CSR@0x00`: `CMP1EN@4`, `CMP1OUT@7`, `INSEL[20:18]`, `CMP2OUT@13`.
+    is_l1: bool,
     /// Separate per-comparator CSRs (`COMP1_CSR@0x00`..`COMPn_CSR`, `EN@0`, `OUT/VALUE@30`),
     /// used on STM32G0 (3 slots) and STM32F3 (7 slots).
     is_g0: bool,
@@ -107,8 +113,17 @@ impl CompBehavior {
             }
             return;
         }
-        let en1 = view.get(0x00) & CSR_EN1 != 0;
-        let en2 = view.get(0x00) & CSR_EN2 != 0;
+        let raw = view.get(0x00);
+        let (en1, en2, out1_bit, out2_bit) = if self.is_l1 {
+            (
+                raw & L1_CSR_EN1 != 0,
+                raw & L1_CSR_INSEL_MASK != 0,
+                L1_CSR_OUT1,
+                L1_CSR_OUT2,
+            )
+        } else {
+            (raw & CSR_EN1 != 0, raw & CSR_EN2 != 0, CSR_OUT1, CSR_OUT2)
+        };
         let n1 = if en1 {
             comp_level(mv, self.out1)
         } else {
@@ -119,12 +134,12 @@ impl CompBehavior {
         } else {
             false
         };
-        let mut csr = view.get(0x00) & !(CSR_OUT1 | CSR_OUT2);
+        let mut csr = raw & !(out1_bit | out2_bit);
         if n1 {
-            csr |= CSR_OUT1;
+            csr |= out1_bit;
         }
         if n2 {
-            csr |= CSR_OUT2;
+            csr |= out2_bit;
         }
         view.set(0x00, csr);
         self.out1 = n1;
@@ -161,19 +176,35 @@ impl Behavior for CompBehavior {
                 // H7 SR is read-only (C1VAL/C1IF) — ignore writes
                 return view.get(0x00);
             }
-            let en1 = word & CSR_EN1 != 0;
-            let en2 = word & CSR_EN2 != 0;
+            let prev = view.get(0x00);
+            let (en1, prev_en1, en2, prev_en2, out_mask) = if self.is_l1 {
+                (
+                    word & L1_CSR_EN1 != 0,
+                    prev & L1_CSR_EN1 != 0,
+                    word & L1_CSR_INSEL_MASK != 0,
+                    prev & L1_CSR_INSEL_MASK != 0,
+                    L1_CSR_OUT1 | L1_CSR_OUT2,
+                )
+            } else {
+                (
+                    word & CSR_EN1 != 0,
+                    prev & CSR_EN1 != 0,
+                    word & CSR_EN2 != 0,
+                    prev & CSR_EN2 != 0,
+                    CSR_OUT1 | CSR_OUT2,
+                )
+            };
             // Clear OUT immediately on disable, schedule set on enable
-            let cur = word & !(CSR_OUT1 | CSR_OUT2);
+            let cur = word & !out_mask;
             if !en1 {
                 self.pending_out1 = false;
-            } else if view.get(0x00) & CSR_EN1 == 0 {
+            } else if !prev_en1 {
                 // rising EN1
                 self.pending_out1 = true;
             }
             if !en2 {
                 self.pending_out2 = false;
-            } else if view.get(0x00) & CSR_EN2 == 0 {
+            } else if !prev_en2 {
                 self.pending_out2 = true;
             }
             // Keep OUT cleared until tick
@@ -250,6 +281,8 @@ impl Behavior for CompBehavior {
             let cur = view.get(0x00);
             if self.is_h7 {
                 view.set(0x00, cur | H7_SR_C1VAL | H7_SR_C1IF);
+            } else if self.is_l1 {
+                view.set(0x00, cur | L1_CSR_OUT1);
             } else {
                 view.set(0x00, cur | CSR_OUT1);
             }
@@ -259,6 +292,8 @@ impl Behavior for CompBehavior {
             let cur = view.get(0x00);
             if self.is_h7 {
                 view.set(0x00, cur | H7_SR_C2VAL | H7_SR_C2IF);
+            } else if self.is_l1 {
+                view.set(0x00, cur | L1_CSR_OUT2);
             } else {
                 view.set(0x00, cur | CSR_OUT2);
             }
@@ -313,6 +348,12 @@ impl Comp {
                 .iter()
                 .any(|r| r.name == "COMP_CFGR1" || r.name == "CFGR1");
         let is_g0 = !is_h7 && def.registers.iter().any(|r| r.name == "COMP1_CSR");
+        let is_l1 = !is_h7
+            && !is_g0
+            && def
+                .registers
+                .iter()
+                .any(|r| r.name == "CSR" && r.fields.iter().any(|f| f.name == "CMP1EN"));
         let g0_slots: Vec<u32> = if is_g0 {
             def.registers
                 .iter()
@@ -325,6 +366,7 @@ impl Comp {
         let n_slots = g0_slots.len();
         let beh = CompBehavior {
             is_h7,
+            is_l1,
             is_g0,
             g0_slots,
             g0_pending: vec![false; n_slots],

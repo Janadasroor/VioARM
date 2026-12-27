@@ -252,6 +252,324 @@ const CRC_REGS: &[RegisterDef] = &[
     rw("CR", 0x08, 0),
 ];
 
+const DMA1_REGS: &[RegisterDef] = &[
+    ro("ISR", 0x00, 0),
+    wo("IFCR", 0x04),
+    rw("CCR1", 0x08, 0),
+    rw("CNDTR1", 0x0C, 0),
+    rw("CPAR1", 0x10, 0),
+    rw("CMAR1", 0x14, 0),
+    rw("CCR2", 0x1C, 0),
+    rw("CNDTR2", 0x20, 0),
+    rw("CPAR2", 0x24, 0),
+    rw("CMAR2", 0x28, 0),
+    rw("CCR3", 0x30, 0),
+    rw("CNDTR3", 0x34, 0),
+    rw("CPAR3", 0x38, 0),
+    rw("CMAR3", 0x3C, 0),
+    rw("CCR4", 0x44, 0),
+    rw("CNDTR4", 0x48, 0),
+    rw("CPAR4", 0x4C, 0),
+    rw("CMAR4", 0x50, 0),
+    rw("CCR5", 0x58, 0),
+    rw("CNDTR5", 0x5C, 0),
+    rw("CPAR5", 0x60, 0),
+    rw("CMAR5", 0x64, 0),
+    rw("CCR6", 0x6C, 0),
+    rw("CNDTR6", 0x70, 0),
+    rw("CPAR6", 0x74, 0),
+    rw("CMAR6", 0x78, 0),
+    rw("CCR7", 0x80, 0),
+    rw("CNDTR7", 0x84, 0),
+    rw("CPAR7", 0x88, 0),
+    rw("CMAR7", 0x8C, 0),
+];
+
+const DMA2_REGS: &[RegisterDef] = &[
+    ro("ISR", 0x00, 0),
+    wo("IFCR", 0x04),
+    rw("CCR1", 0x08, 0),
+    rw("CNDTR1", 0x0C, 0),
+    rw("CPAR1", 0x10, 0),
+    rw("CMAR1", 0x14, 0),
+    rw("CCR2", 0x1C, 0),
+    rw("CNDTR2", 0x20, 0),
+    rw("CPAR2", 0x24, 0),
+    rw("CMAR2", 0x28, 0),
+    rw("CCR3", 0x30, 0),
+    rw("CNDTR3", 0x34, 0),
+    rw("CPAR3", 0x38, 0),
+    rw("CMAR3", 0x3C, 0),
+    rw("CCR4", 0x44, 0),
+    rw("CNDTR4", 0x48, 0),
+    rw("CPAR4", 0x4C, 0),
+    rw("CMAR4", 0x50, 0),
+    rw("CCR5", 0x58, 0),
+    rw("CNDTR5", 0x5C, 0),
+    rw("CPAR5", 0x60, 0),
+    rw("CMAR5", 0x64, 0),
+];
+
+// RM0038 §27.6: legacy STM32F1/L1 USART/UART register map.
+const USART_REGS: &[RegisterDef] = &[
+    rw("SR", 0x00, 0x00C0),
+    rw("DR", 0x04, 0),
+    rw("BRR", 0x08, 0),
+    rw("CR1", 0x0C, 0),
+    rw("CR2", 0x10, 0),
+    rw("CR3", 0x14, 0),
+    rw("GTPR", 0x18, 0),
+];
+
+// RM0038 §26.5: SPI v1 (CR1.DFF@11, CR2 reset 0x0000).
+const SPI_REGS: &[RegisterDef] = &[
+    rw("CR1", 0x00, 0),
+    rw("CR2", 0x04, 0),
+    rw("SR", 0x08, 0x0002),
+    rw("DR", 0x0C, 0),
+    rw("CRCPR", 0x10, 0x0007),
+    ro("RXCRCR", 0x14, 0),
+    ro("TXCRCR", 0x18, 0),
+    rw("I2SCFGR", 0x1C, 0),
+    rw("I2SPR", 0x20, 0x0002),
+];
+
+// RM0038 §25.6: legacy I2C v1 register map.
+const I2C_REGS: &[RegisterDef] = &[
+    rw("CR1", 0x00, 0),
+    rw("CR2", 0x04, 0),
+    rw("OAR1", 0x08, 0),
+    rw("OAR2", 0x0C, 0),
+    rw("DR", 0x10, 0),
+    rw("SR1", 0x14, 0),
+    ro("SR2", 0x18, 0),
+    rw("CCR", 0x1C, 0),
+    rw("TRISE", 0x20, 0x0002),
+];
+
+// RM0038 §23.5: USB_FS device controller (1 KB PMA at 0x4000_6000).
+const USB_REGS: &[RegisterDef] = &[
+    rw("EP0R", 0x00, 0),
+    rw("EP1R", 0x04, 0),
+    rw("EP2R", 0x08, 0),
+    rw("EP3R", 0x0C, 0),
+    rw("EP4R", 0x10, 0),
+    rw("EP5R", 0x14, 0),
+    rw("EP6R", 0x18, 0),
+    rw("EP7R", 0x1C, 0),
+    rw("CNTR", 0x40, 0x0003),
+    rw("ISTR", 0x44, 0),
+    ro("FNR", 0x48, 0),
+    rw("DADDR", 0x4C, 0),
+    rw("BTABLE", 0x50, 0),
+];
+
+const TIM_GP4_REGS: &[RegisterDef] = &[
+    rw("CR1", 0x00, 0),
+    rw("CR2", 0x04, 0),
+    rw("SMCR", 0x08, 0),
+    rw("DIER", 0x0C, 0),
+    rw("SR", 0x10, 0),
+    wo("EGR", 0x14),
+    rw("CCMR1", 0x18, 0),
+    rw("CCMR2", 0x1C, 0),
+    rw("CCER", 0x20, 0),
+    rw("CNT", 0x24, 0),
+    rw("PSC", 0x28, 0),
+    rw("ARR", 0x2C, 0),
+    rw("CCR1", 0x34, 0),
+    rw("CCR2", 0x38, 0),
+    rw("CCR3", 0x3C, 0),
+    rw("CCR4", 0x40, 0),
+    rw("DCR", 0x48, 0),
+    rw("DMAR", 0x4C, 0),
+    rw("OR", 0x50, 0),
+];
+
+const TIM_BASIC_REGS: &[RegisterDef] = &[
+    rw("CR1", 0x00, 0),
+    rw("CR2", 0x04, 0),
+    rw("DIER", 0x0C, 0),
+    rw("SR", 0x10, 0),
+    wo("EGR", 0x14),
+    rw("CNT", 0x24, 0),
+    rw("PSC", 0x28, 0),
+    rw("ARR", 0x2C, 0xFFFF),
+];
+
+const TIM_GP2_REGS: &[RegisterDef] = &[
+    rw("CR1", 0x00, 0),
+    rw("SMCR", 0x08, 0),
+    rw("DIER", 0x0C, 0),
+    rw("SR", 0x10, 0),
+    wo("EGR", 0x14),
+    rw("CCMR1", 0x18, 0),
+    rw("CCER", 0x20, 0),
+    rw("CNT", 0x24, 0),
+    rw("PSC", 0x28, 0),
+    rw("ARR", 0x2C, 0),
+    rw("CCR1", 0x34, 0),
+    rw("CCR2", 0x38, 0),
+    rw("OR", 0x50, 0),
+];
+
+const TIM_GP1_REGS: &[RegisterDef] = &[
+    rw("CR1", 0x00, 0),
+    rw("DIER", 0x0C, 0),
+    rw("SR", 0x10, 0),
+    wo("EGR", 0x14),
+    rw("CCMR1", 0x18, 0),
+    rw("CCER", 0x20, 0),
+    rw("CNT", 0x24, 0),
+    rw("PSC", 0x28, 0),
+    rw("ARR", 0x2C, 0),
+    rw("CCR1", 0x34, 0),
+    rw("OR", 0x50, 0),
+];
+
+// RM0038 §11.12: STM32L1 ADC1 (SR.ADONS@6, SQR1..5@0x30..0x40, JSQR@0x44, JDR1..4@0x48..0x54, DR@0x58).
+const ADC_SR_FIELDS: &[FieldDef] = &[
+    f("AWD", 0, 1, Access::ReadWrite),
+    f("EOC", 1, 1, Access::ReadWrite),
+    f("JEOC", 2, 1, Access::ReadWrite),
+    f("JSTRT", 3, 1, Access::ReadWrite),
+    f("STRT", 4, 1, Access::ReadWrite),
+    f("OVR", 5, 1, Access::ReadWrite),
+    f("ADONS", 6, 1, Access::ReadOnly),
+    f("RCNR", 8, 1, Access::ReadOnly),
+    f("JCNR", 9, 1, Access::ReadOnly),
+];
+
+const ADC_CR2_FIELDS: &[FieldDef] = &[
+    f("ADON", 0, 1, Access::ReadWrite),
+    f("CONT", 1, 1, Access::ReadWrite),
+    f("DMA", 8, 1, Access::ReadWrite),
+    f("DDS", 9, 1, Access::ReadWrite),
+    f("EOCS", 10, 1, Access::ReadWrite),
+    f("ALIGN", 11, 1, Access::ReadWrite),
+    f("JEXTEN", 20, 2, Access::ReadWrite),
+    f("JSWSTART", 22, 1, Access::ReadWrite),
+    f("EXTEN", 28, 2, Access::ReadWrite),
+    f("SWSTART", 30, 1, Access::ReadWrite),
+];
+
+const ADC_REGS: &[RegisterDef] = &[
+    RegisterDef {
+        name: "SR",
+        offset: 0x00,
+        width: 32,
+        access: Access::ReadWrite,
+        reset: 0,
+        fields: ADC_SR_FIELDS,
+    },
+    rw("CR1", 0x04, 0),
+    RegisterDef {
+        name: "CR2",
+        offset: 0x08,
+        width: 32,
+        access: Access::ReadWrite,
+        reset: 0,
+        fields: ADC_CR2_FIELDS,
+    },
+    rw("SMPR1", 0x0C, 0),
+    rw("SMPR2", 0x10, 0),
+    rw("SMPR3", 0x14, 0),
+    rw("JOFR1", 0x18, 0),
+    rw("JOFR2", 0x1C, 0),
+    rw("JOFR3", 0x20, 0),
+    rw("JOFR4", 0x24, 0),
+    rw("HTR", 0x28, 0x0FFF),
+    rw("LTR", 0x2C, 0),
+    rw("SQR1", 0x30, 0),
+    rw("SQR2", 0x34, 0),
+    rw("SQR3", 0x38, 0),
+    rw("SQR4", 0x3C, 0),
+    rw("SQR5", 0x40, 0),
+    rw("JSQR", 0x44, 0),
+    ro("JDR1", 0x48, 0),
+    ro("JDR2", 0x4C, 0),
+    ro("JDR3", 0x50, 0),
+    ro("JDR4", 0x54, 0),
+    ro("DR", 0x58, 0),
+    rw("SMPR0", 0x5C, 0),
+];
+
+const ADC_COMMON_REGS: &[RegisterDef] = &[ro("CSR", 0x00, 0), rw("CCR", 0x04, 0)];
+
+const DAC_REGS: &[RegisterDef] = &[
+    rw("CR", 0x00, 0),
+    wo("SWTRIGR", 0x04),
+    rw("DHR12R1", 0x08, 0),
+    rw("DHR12L1", 0x0C, 0),
+    rw("DHR8R1", 0x10, 0),
+    rw("DHR12R2", 0x14, 0),
+    rw("DHR12L2", 0x18, 0),
+    rw("DHR8R2", 0x1C, 0),
+    rw("DHR12RD", 0x20, 0),
+    rw("DHR12LD", 0x24, 0),
+    rw("DHR8RD", 0x28, 0),
+    ro("DOR1", 0x2C, 0),
+    ro("DOR2", 0x30, 0),
+    rw("SR", 0x34, 0),
+];
+
+// RM0038 §14.6: COMP->CSR@0x00 (CMP1EN@4, CMP1OUT@7, CMP2OUT@13, INSEL[20:18]).
+const COMP_CSR_FIELDS: &[FieldDef] = &[
+    f("CMP1EN", 4, 1, Access::ReadWrite),
+    f("CMP1OUT", 7, 1, Access::ReadOnly),
+    f("CMP2OUT", 13, 1, Access::ReadOnly),
+    f("INSEL", 18, 3, Access::ReadWrite),
+];
+
+const COMP_REGS: &[RegisterDef] = &[RegisterDef {
+    name: "CSR",
+    offset: 0x00,
+    width: 32,
+    access: Access::ReadWrite,
+    reset: 0,
+    fields: COMP_CSR_FIELDS,
+}];
+
+// RM0038 §15.7: LCD controller (16 RAM words at 0x14..=0x50).
+const LCD_REGS: &[RegisterDef] = &[
+    rw("CR", 0x00, 0),
+    rw("FCR", 0x04, 0),
+    rw("SR", 0x08, 0x0000_0020),
+    wo("CLR", 0x0C),
+    rw("RAM_COM0L", 0x14, 0),
+    rw("RAM_COM0H", 0x18, 0),
+    rw("RAM_COM1L", 0x1C, 0),
+    rw("RAM_COM1H", 0x20, 0),
+    rw("RAM_COM2L", 0x24, 0),
+    rw("RAM_COM2H", 0x28, 0),
+    rw("RAM_COM3L", 0x2C, 0),
+    rw("RAM_COM3H", 0x30, 0),
+    rw("RAM_COM4L", 0x34, 0),
+    rw("RAM_COM4H", 0x38, 0),
+    rw("RAM_COM5L", 0x3C, 0),
+    rw("RAM_COM5H", 0x40, 0),
+    rw("RAM_COM6L", 0x44, 0),
+    rw("RAM_COM6H", 0x48, 0),
+    rw("RAM_COM7L", 0x4C, 0),
+    rw("RAM_COM7H", 0x50, 0),
+];
+
+// RM0038 §28.7: AES-128 hardware accelerator (STM32L162 only).
+const AES_REGS: &[RegisterDef] = &[
+    rw("CR", 0x00, 0),
+    ro("SR", 0x04, 0),
+    wo("DINR", 0x08),
+    ro("DOUTR", 0x0C, 0),
+    rw("KEYR0", 0x10, 0),
+    rw("KEYR1", 0x14, 0),
+    rw("KEYR2", 0x18, 0),
+    rw("KEYR3", 0x1C, 0),
+    rw("IVR0", 0x20, 0),
+    rw("IVR1", 0x24, 0),
+    rw("IVR2", 0x28, 0),
+    rw("IVR3", 0x2C, 0),
+];
+
 /// Complete STM32L1 peripheral table (`RM0038` / `stm32l152xe.h`).
 pub const PERIPHERALS: &[PeripheralDef] = &[
     // AHB GPIO ports: note GPIOH at 0x4002_1400 precedes GPIOF (0x1800) and GPIOG (0x1C00).
@@ -438,6 +756,355 @@ pub const PERIPHERALS: &[PeripheralDef] = &[
         window: 0x400,
         registers: IWDG_REGS,
         irqs: &[],
+    },
+    PeripheralDef {
+        name: "DMA1",
+        base: 0x4002_6000,
+        window: 0x400,
+        registers: DMA1_REGS,
+        irqs: &[
+            IrqDef {
+                name: "DMA1_Channel1",
+                number: 11,
+            },
+            IrqDef {
+                name: "DMA1_Channel2",
+                number: 12,
+            },
+            IrqDef {
+                name: "DMA1_Channel3",
+                number: 13,
+            },
+            IrqDef {
+                name: "DMA1_Channel4",
+                number: 14,
+            },
+            IrqDef {
+                name: "DMA1_Channel5",
+                number: 15,
+            },
+            IrqDef {
+                name: "DMA1_Channel6",
+                number: 16,
+            },
+            IrqDef {
+                name: "DMA1_Channel7",
+                number: 17,
+            },
+        ],
+    },
+    PeripheralDef {
+        name: "DMA2",
+        base: 0x4002_6400,
+        window: 0x400,
+        registers: DMA2_REGS,
+        irqs: &[
+            IrqDef {
+                name: "DMA2_Channel1",
+                number: 50,
+            },
+            IrqDef {
+                name: "DMA2_Channel2",
+                number: 51,
+            },
+            IrqDef {
+                name: "DMA2_Channel3",
+                number: 52,
+            },
+            IrqDef {
+                name: "DMA2_Channel4",
+                number: 53,
+            },
+            IrqDef {
+                name: "DMA2_Channel5",
+                number: 54,
+            },
+        ],
+    },
+    PeripheralDef {
+        name: "USART1",
+        base: 0x4001_3800,
+        window: 0x400,
+        registers: USART_REGS,
+        irqs: &[IrqDef {
+            name: "USART1",
+            number: 37,
+        }],
+    },
+    PeripheralDef {
+        name: "USART2",
+        base: 0x4000_4400,
+        window: 0x400,
+        registers: USART_REGS,
+        irqs: &[IrqDef {
+            name: "USART2",
+            number: 38,
+        }],
+    },
+    PeripheralDef {
+        name: "USART3",
+        base: 0x4000_4800,
+        window: 0x400,
+        registers: USART_REGS,
+        irqs: &[IrqDef {
+            name: "USART3",
+            number: 39,
+        }],
+    },
+    PeripheralDef {
+        name: "UART4",
+        base: 0x4000_4C00,
+        window: 0x400,
+        registers: USART_REGS,
+        irqs: &[IrqDef {
+            name: "UART4",
+            number: 48,
+        }],
+    },
+    PeripheralDef {
+        name: "UART5",
+        base: 0x4000_5000,
+        window: 0x400,
+        registers: USART_REGS,
+        irqs: &[IrqDef {
+            name: "UART5",
+            number: 49,
+        }],
+    },
+    PeripheralDef {
+        name: "SPI1",
+        base: 0x4001_3000,
+        window: 0x400,
+        registers: SPI_REGS,
+        irqs: &[IrqDef {
+            name: "SPI1",
+            number: 35,
+        }],
+    },
+    PeripheralDef {
+        name: "SPI2",
+        base: 0x4000_3800,
+        window: 0x400,
+        registers: SPI_REGS,
+        irqs: &[IrqDef {
+            name: "SPI2",
+            number: 36,
+        }],
+    },
+    PeripheralDef {
+        name: "SPI3",
+        base: 0x4000_3C00,
+        window: 0x400,
+        registers: SPI_REGS,
+        irqs: &[IrqDef {
+            name: "SPI3",
+            number: 47,
+        }],
+    },
+    PeripheralDef {
+        name: "I2C1",
+        base: 0x4000_5400,
+        window: 0x400,
+        registers: I2C_REGS,
+        irqs: &[
+            IrqDef {
+                name: "I2C1_EV",
+                number: 31,
+            },
+            IrqDef {
+                name: "I2C1_ER",
+                number: 32,
+            },
+        ],
+    },
+    PeripheralDef {
+        name: "I2C2",
+        base: 0x4000_5800,
+        window: 0x400,
+        registers: I2C_REGS,
+        irqs: &[
+            IrqDef {
+                name: "I2C2_EV",
+                number: 33,
+            },
+            IrqDef {
+                name: "I2C2_ER",
+                number: 34,
+            },
+        ],
+    },
+    PeripheralDef {
+        name: "USB",
+        base: 0x4000_5C00,
+        window: 0x400,
+        registers: USB_REGS,
+        irqs: &[
+            IrqDef {
+                name: "USB_HP",
+                number: 19,
+            },
+            IrqDef {
+                name: "USB_LP",
+                number: 20,
+            },
+            IrqDef {
+                name: "USB_FS_WKUP",
+                number: 42,
+            },
+        ],
+    },
+    PeripheralDef {
+        name: "TIM2",
+        base: 0x4000_0000,
+        window: 0x400,
+        registers: TIM_GP4_REGS,
+        irqs: &[IrqDef {
+            name: "TIM2",
+            number: 28,
+        }],
+    },
+    PeripheralDef {
+        name: "TIM3",
+        base: 0x4000_0400,
+        window: 0x400,
+        registers: TIM_GP4_REGS,
+        irqs: &[IrqDef {
+            name: "TIM3",
+            number: 29,
+        }],
+    },
+    PeripheralDef {
+        name: "TIM4",
+        base: 0x4000_0800,
+        window: 0x400,
+        registers: TIM_GP4_REGS,
+        irqs: &[IrqDef {
+            name: "TIM4",
+            number: 30,
+        }],
+    },
+    PeripheralDef {
+        name: "TIM5",
+        base: 0x4000_0C00,
+        window: 0x400,
+        registers: TIM_GP4_REGS,
+        irqs: &[IrqDef {
+            name: "TIM5",
+            number: 46,
+        }],
+    },
+    PeripheralDef {
+        name: "TIM6",
+        base: 0x4000_1000,
+        window: 0x400,
+        registers: TIM_BASIC_REGS,
+        irqs: &[IrqDef {
+            name: "TIM6",
+            number: 43,
+        }],
+    },
+    PeripheralDef {
+        name: "TIM7",
+        base: 0x4000_1400,
+        window: 0x400,
+        registers: TIM_BASIC_REGS,
+        irqs: &[IrqDef {
+            name: "TIM7",
+            number: 44,
+        }],
+    },
+    PeripheralDef {
+        name: "TIM9",
+        base: 0x4001_0800,
+        window: 0x400,
+        registers: TIM_GP2_REGS,
+        irqs: &[IrqDef {
+            name: "TIM9",
+            number: 25,
+        }],
+    },
+    PeripheralDef {
+        name: "TIM10",
+        base: 0x4001_0C00,
+        window: 0x400,
+        registers: TIM_GP1_REGS,
+        irqs: &[IrqDef {
+            name: "TIM10",
+            number: 26,
+        }],
+    },
+    PeripheralDef {
+        name: "TIM11",
+        base: 0x4001_1000,
+        window: 0x400,
+        registers: TIM_GP1_REGS,
+        irqs: &[IrqDef {
+            name: "TIM11",
+            number: 27,
+        }],
+    },
+    PeripheralDef {
+        name: "ADC1",
+        base: 0x4001_2400,
+        window: 0x300,
+        registers: ADC_REGS,
+        irqs: &[IrqDef {
+            name: "ADC1",
+            number: 18,
+        }],
+    },
+    PeripheralDef {
+        name: "ADC_Common",
+        base: 0x4001_2700,
+        window: 0x100,
+        registers: ADC_COMMON_REGS,
+        irqs: &[],
+    },
+    PeripheralDef {
+        name: "DAC",
+        base: 0x4000_7400,
+        window: 0x400,
+        registers: DAC_REGS,
+        irqs: &[IrqDef {
+            name: "DAC",
+            number: 21,
+        }],
+    },
+    PeripheralDef {
+        name: "COMP",
+        base: 0x4000_7C00,
+        window: 0x400,
+        registers: COMP_REGS,
+        irqs: &[
+            IrqDef {
+                name: "COMP",
+                number: 22,
+            },
+            IrqDef {
+                name: "COMP_ACQ",
+                number: 56,
+            },
+        ],
+    },
+    PeripheralDef {
+        name: "LCD",
+        base: 0x4000_2400,
+        window: 0x400,
+        registers: LCD_REGS,
+        irqs: &[IrqDef {
+            name: "LCD",
+            number: 24,
+        }],
+    },
+    PeripheralDef {
+        name: "AES",
+        base: 0x5006_0000,
+        window: 0x400,
+        registers: AES_REGS,
+        irqs: &[IrqDef {
+            name: "AES",
+            number: 55,
+        }],
     },
 ];
 

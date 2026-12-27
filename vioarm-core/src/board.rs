@@ -6340,6 +6340,144 @@ fn l1_full_board(
     mem.attach(Box::new(Wwdg::for_device::<Stm32l1>(wdg_reset)));
     mem.attach(Box::new(Crc::new_for::<Stm32l1>()));
 
+    let dma = Arc::new(Mutex::new(Vec::new()));
+    let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
+    mem.set_dma_mailbox(dma.clone());
+    mem.attach(Box::new(DmaF1::dma_for::<Stm32l1>(
+        "DMA1",
+        dma.clone(),
+        dma_requests.clone(),
+    )));
+    mem.attach(Box::new(DmaF1::dma_for::<Stm32l1>(
+        "DMA2",
+        dma,
+        dma_requests.clone(),
+    )));
+
+    // Legacy USART1..3 + UART4..5 with RM0038 Table 55/56 static DMA1/DMA2 routing.
+    if live("USART1") {
+        mem.attach(Box::new(
+            Usart::for_name::<Stm32l1>("USART1", "usart1").with_dma_routed(
+                dma_requests.clone(),
+                0,
+                4,
+                5,
+            ),
+        ));
+    }
+    if live("USART2") {
+        mem.attach(Box::new(
+            Usart::for_name::<Stm32l1>("USART2", "usart2").with_dma_routed(
+                dma_requests.clone(),
+                0,
+                7,
+                6,
+            ),
+        ));
+    }
+    if live("USART3") {
+        mem.attach(Box::new(
+            Usart::for_name::<Stm32l1>("USART3", "usart3").with_dma_routed(
+                dma_requests.clone(),
+                0,
+                2,
+                3,
+            ),
+        ));
+    }
+    if live("UART4") {
+        mem.attach(Box::new(
+            Usart::for_name::<Stm32l1>("UART4", "uart4").with_dma_routed(
+                dma_requests.clone(),
+                1,
+                5,
+                3,
+            ),
+        ));
+    }
+    if live("UART5") {
+        // RM0038 Table 56: UART5 uses DMA2 Ch1 TX / Ch2 RX on STM32L1.
+        mem.attach(Box::new(
+            Usart::for_name::<Stm32l1>("UART5", "uart5").with_dma_routed(
+                dma_requests.clone(),
+                1,
+                1,
+                2,
+            ),
+        ));
+    }
+
+    if live("SPI1") {
+        mem.attach(Box::new(Spi::spi1_for::<Stm32l1>().with_dma(
+            Some((dma_requests.clone(), 0, 3)),
+            Some((dma_requests.clone(), 0, 2)),
+        )));
+    }
+    if live("SPI2") {
+        mem.attach(Box::new(Spi::spi2_for::<Stm32l1>().with_dma(
+            Some((dma_requests.clone(), 0, 5)),
+            Some((dma_requests.clone(), 0, 4)),
+        )));
+    }
+    if live("SPI3") {
+        mem.attach(Box::new(Spi::spi3_for::<Stm32l1>().with_dma(
+            Some((dma_requests.clone(), 1, 2)),
+            Some((dma_requests.clone(), 1, 1)),
+        )));
+    }
+
+    if live("I2C1") {
+        mem.attach(Box::new(I2c::for_device::<Stm32l1>()));
+    }
+    if live("I2C2") {
+        mem.attach(Box::new(I2c::i2c2_for::<Stm32l1>()));
+    }
+
+    if live("USB") {
+        // RM0038 §23.5: 1 KiB USB packet buffer memory at 0x4000_6000; USB_LP = IRQ 20.
+        mem.attach(Box::new(FdcanRam::at(0x4000_6000, 0x400)));
+        mem.attach(Box::new(UsbFs::new_for::<Stm32l1>().with_irq(20)));
+    }
+
+    // Timers: TIM2 is 16-bit on STM32L1; TIM5 is 32-bit (absent on L100).
+    if live("TIM2") {
+        mem.attach(Box::new(Timer::tim2_16_for::<Stm32l1>()));
+    }
+    for name in [
+        "TIM3", "TIM4", "TIM5", "TIM6", "TIM7", "TIM9", "TIM10", "TIM11",
+    ] {
+        if live(name) {
+            mem.attach(Box::new(Timer::new_for_name::<Stm32l1>(name)));
+        }
+    }
+
+    if live("ADC1") {
+        mem.attach(Box::new(
+            Adc::adc1_for::<Stm32l1>()
+                .with_dma(dma_requests.clone(), 0, 1)
+                .with_analog_bus(mem.analog_handle()),
+        ));
+    }
+    if live("DAC") {
+        mem.attach(Box::new(
+            Dac::new_for::<Stm32l1>().with_analog_bus(mem.analog_handle()),
+        ));
+    }
+    if live("COMP") {
+        mem.attach(Box::new(
+            crate::device::stm32::comp::Comp::new_for::<Stm32l1>()
+                .with_analog_bus(mem.analog_handle()),
+        ));
+    }
+    if live("LCD") {
+        mem.attach(Box::new(
+            crate::device::stm32::lcd::Lcd::new_for::<Stm32l1>(),
+        ));
+    }
+    if live("AES") {
+        mem.attach(Box::new(Aes::new_for::<Stm32l1>()));
+    }
+
     for (port, name) in [
         ("GPIOA", "gpioa"),
         ("GPIOB", "gpiob"),

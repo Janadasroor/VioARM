@@ -54,7 +54,7 @@ impl LcdBehavior {
     }
 
     fn is_ram(offset: u32) -> bool {
-        (0x14..0x50).contains(&offset) && (offset - 0x14) % 8 == 0
+        (0x14..=0x50).contains(&offset) && (offset - 0x14) % 4 == 0
     }
 }
 

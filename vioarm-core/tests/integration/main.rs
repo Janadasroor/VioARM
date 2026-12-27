@@ -88,6 +88,7 @@ mod i2c_eeprom;
 mod l0_audit_p0a;
 mod l0_audit_p0b_p1;
 mod l1_audit_p0a;
+mod l1_audit_p0b_p1;
 mod l476_closeout;
 mod l4_audit_p0a;
 mod l4_audit_p0b;

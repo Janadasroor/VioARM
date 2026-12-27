@@ -109,6 +109,9 @@ struct AdcConfig {
     has_chselr: bool,
     /// STM32H7/G4/L4 ADC v3 (`ISR@0x00`/`IER@0x04`/`CR@0x08`/`CFGR@0x0C`/`SQR1@0x30`).
     is_v3: bool,
+    /// STM32L1 ADC1 (`RM0038 §11.12`): `SR.ADONS@6`, `SQR1..5@0x30..0x40`,
+    /// `JSQR@0x44`, `JDR1..4@0x48..0x54`, `DR@0x58`, `HTR@0x28`, `LTR@0x2C`.
+    is_l1: bool,
     /// STM32H7 16-bit native ADC (`PCSEL` present, `ISR.LDORDY@12`).
     is_16bit: bool,
     is_14bit: bool,
@@ -124,6 +127,10 @@ struct AdcConfig {
     cr_off: u32,
     sr_off: u32,
     sqr1_off: u32,
+    jsqr_off: u32,
+    jdr1_off: u32,
+    htr_off: u32,
+    ltr_off: u32,
     chselr_off: u32,
     dr_off: u32,
     eoc_bit: u32,
@@ -201,6 +208,8 @@ impl AdcBehavior {
             view.get(self.config.chselr_off).count_ones().max(1)
         } else if self.config.is_v3 {
             (view.get(self.config.sqr1_off) & 0x0F) + 1
+        } else if self.config.is_l1 {
+            ((view.get(self.config.sqr1_off) >> 20) & 0x1F) + 1
         } else {
             ((view.get(self.config.sqr1_off) >> 20) & 0x0F) + 1
         }
@@ -245,6 +254,16 @@ impl AdcBehavior {
             };
             return ((view.get(reg) >> shift) & 0x1F) as u8;
         }
+        if self.config.is_l1 {
+            let (reg, shift) = match index {
+                0..=5 => (sqr1 + 0x10, index * 5),
+                6..=11 => (sqr1 + 0x0C, (index - 6) * 5),
+                12..=17 => (sqr1 + 0x08, (index - 12) * 5),
+                18..=23 => (sqr1 + 0x04, (index - 18) * 5),
+                _ => (sqr1, (index - 24) * 5),
+            };
+            return ((view.get(reg) >> shift) & 0x1F) as u8;
+        }
         let (reg, shift) = match index {
             0..=5 => (sqr1 + 8, index * 5),
             6..=11 => (sqr1 + 4, (index - 6) * 5),
@@ -258,7 +277,7 @@ impl AdcBehavior {
         if self.config.is_v3 {
             (view.try_get(0x4C).unwrap_or(0) & 0x3) + 1
         } else {
-            ((view.get(JSQR) >> 20) & 0x3) + 1
+            ((view.get(self.config.jsqr_off) >> 20) & 0x3) + 1
         }
     }
 
@@ -271,7 +290,7 @@ impl AdcBehavior {
             ((jsqr >> shift) & 0x1F) as u8
         } else {
             // RM0090 §13.13.12 / RM0008 §11.12.12: JSQR is right-aligned ending at JSQ4.
-            let jsqr = view.get(JSQR);
+            let jsqr = view.get(self.config.jsqr_off);
             let jl = (jsqr >> 20) & 0x3;
             let start = 3 - jl;
             let shift = (start + index) * 5;
@@ -441,8 +460,8 @@ impl AdcBehavior {
         if cr1 & AWDSGL != 0 && (cr1 & AWDCH_MASK) as u8 != channel {
             return;
         }
-        let ht = view.get(HTR) & 0x0FFF;
-        let lt = view.get(LTR) & 0x0FFF;
+        let ht = view.get(self.config.htr_off) & 0x0FFF;
+        let lt = view.get(self.config.ltr_off) & 0x0FFF;
         if value > ht || value < lt {
             view.set(self.config.sr_off, view.get(self.config.sr_off) | AWD);
         }
@@ -593,6 +612,15 @@ impl Behavior for AdcBehavior {
                 value & !(1 << 29)
             };
         }
+        if self.config.is_l1 && offset == self.config.sr_off {
+            // RM0038 §11.12.1: SR.ADONS@6 mirrors CR2.ADON@0.
+            let adon = view.get(self.config.cr_off) & self.config.adon_bit != 0;
+            return if adon {
+                value | (1 << 6)
+            } else {
+                value & !(1 << 6)
+            };
+        }
         if self.config.has_ldordy && offset == self.config.sr_off {
             let cr = view.get(self.config.cr_off);
             if (cr & (1 << 28) != 0) && (cr & (1 << 29) == 0) {
@@ -616,7 +644,7 @@ impl Behavior for AdcBehavior {
                     view.get(self.config.sr_off) & !((1 << 5) | (1 << 6)),
                 );
             }
-        } else if (JDR1..JDR1 + 16).contains(&offset) {
+        } else if (self.config.jdr1_off..self.config.jdr1_off + 16).contains(&offset) {
             // Reading an injected data register clears JEOC/JSTRT
             // (RM0008 §11.7.5).
             view.set(
@@ -654,7 +682,11 @@ impl Behavior for AdcBehavior {
             } else {
                 value
             };
-            let jdr_base = if self.config.is_v3 { 0x80 } else { JDR1 };
+            let jdr_base = if self.config.is_v3 {
+                0x80
+            } else {
+                self.config.jdr1_off
+            };
             let jeoc_flags = if self.config.is_v3 {
                 (1 << 5) | (1 << 6) // JEOC@5 | JEOS@6
             } else {
@@ -1305,6 +1337,27 @@ fn config_from(def: &'static PeripheralDef) -> AdcConfig {
         .find(|r| r.name == "DR" || r.name == "ADC_DR")
         .expect("ADC table contains DR");
     let is_v3 = has_adrdy && !has_chselr;
+    let is_l1 = !is_v3 && !has_chselr && sr.fields.iter().any(|f| f.name == "ADONS");
+    let jsqr_off = def
+        .registers
+        .iter()
+        .find(|r| r.name == "JSQR" || r.name == "ADC_JSQR")
+        .map_or(JSQR, |r| r.offset);
+    let jdr1_off = def
+        .registers
+        .iter()
+        .find(|r| r.name == "JDR1" || r.name == "ADC_JDR1")
+        .map_or(JDR1, |r| r.offset);
+    let htr_off = def
+        .registers
+        .iter()
+        .find(|r| r.name == "HTR")
+        .map_or(HTR, |r| r.offset);
+    let ltr_off = def
+        .registers
+        .iter()
+        .find(|r| r.name == "LTR")
+        .map_or(LTR, |r| r.offset);
     let is_16bit = is_v3 && !is_u5_prefixed && def.registers.iter().any(|r| r.name == "PCSEL");
     let is_14bit = is_v3 && is_u5_prefixed && def.registers.iter().any(|r| r.name == "ADC_PCSEL");
     let has_ldordy = is_16bit || sr.fields.iter().any(|f| f.name == "LDORDY");
@@ -1333,6 +1386,7 @@ fn config_from(def: &'static PeripheralDef) -> AdcConfig {
         adon_restarts,
         has_chselr,
         is_v3,
+        is_l1,
         is_16bit,
         is_14bit,
         has_ldordy,
@@ -1344,6 +1398,10 @@ fn config_from(def: &'static PeripheralDef) -> AdcConfig {
         cr_off: cr.offset,
         sr_off: sr.offset,
         sqr1_off,
+        jsqr_off,
+        jdr1_off,
+        htr_off,
+        ltr_off,
         chselr_off,
         dr_off: dr.offset,
         eoc_bit,
