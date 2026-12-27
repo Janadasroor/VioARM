@@ -1760,12 +1760,16 @@ impl InterruptSource for FlashL4 {
 
 // ---- STM32L0 NVM / Flash controller (RM0367 §3) ----
 
+const L0_ACR: u32 = 0x00;
 const L0_PECR: u32 = 0x04;
+const L0_PDKEYR: u32 = 0x08;
 const L0_PEKEYR: u32 = 0x0C;
 const L0_PRGKEYR: u32 = 0x10;
 const L0_OPTKEYR: u32 = 0x14;
 const L0_SR: u32 = 0x18;
 
+const L0_PDKEY1: u32 = 0x0415_2637;
+const L0_PDKEY2: u32 = 0xFAFB_FCFD;
 const L0_PEKEY1: u32 = 0x89AB_CDEF;
 const L0_PEKEY2: u32 = 0x0203_0405;
 const L0_PRGKEY1: u32 = 0x8C9D_AEBF;
@@ -1773,6 +1777,7 @@ const L0_PRGKEY2: u32 = 0x1314_1516;
 const L0_OPTKEY1: u32 = 0xFBEA_D9C8;
 const L0_OPTKEY2: u32 = 0x2425_2627;
 
+const L0_ACR_RUN_PD: u32 = 1 << 4;
 const L0_PELOCK: u32 = 1 << 0;
 const L0_PRGLOCK: u32 = 1 << 1;
 const L0_OPTLOCK: u32 = 1 << 2;
@@ -1788,7 +1793,9 @@ struct FlashL0Behavior {
     pelock: bool,
     prglock: bool,
     optlock: bool,
+    pd_unlocked: bool,
     key_word: u32,
+    pd_step: u8,
     pe_step: u8,
     prg_step: u8,
     opt_step: u8,
@@ -1801,7 +1808,9 @@ impl FlashL0Behavior {
             pelock: true,
             prglock: true,
             optlock: true,
+            pd_unlocked: false,
             key_word: 0,
+            pd_step: 0,
             pe_step: 0,
             prg_step: 0,
             opt_step: 0,
@@ -1822,6 +1831,29 @@ impl Behavior for FlashL0Behavior {
         shift: u32,
     ) -> u32 {
         match offset {
+            L0_ACR => {
+                let mut word = view.merged(L0_ACR, val, shift);
+                if !self.pd_unlocked {
+                    word &= !L0_ACR_RUN_PD;
+                } else if word & L0_ACR_RUN_PD == 0 {
+                    self.pd_unlocked = false;
+                }
+                word
+            }
+            L0_PDKEYR => {
+                self.key_word = (self.key_word & !(0xFF << shift)) | (u32::from(val) << shift);
+                if shift == 24 {
+                    match (self.pd_step, self.key_word) {
+                        (0, L0_PDKEY1) => self.pd_step = 1,
+                        (1, L0_PDKEY2) => {
+                            self.pd_unlocked = true;
+                            self.pd_step = 0;
+                        }
+                        _ => self.pd_step = 0,
+                    }
+                }
+                0
+            }
             L0_PEKEYR => {
                 self.key_word = (self.key_word & !(0xFF << shift)) | (u32::from(val) << shift);
                 if shift == 24 {
@@ -1939,7 +1971,9 @@ impl Behavior for FlashL0Behavior {
         self.pelock = true;
         self.prglock = true;
         self.optlock = true;
+        self.pd_unlocked = false;
         self.key_word = 0;
+        self.pd_step = 0;
         self.pe_step = 0;
         self.prg_step = 0;
         self.opt_step = 0;

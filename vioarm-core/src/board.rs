@@ -6293,14 +6293,95 @@ pub const STM32_F358_RAM_LEN: u32 = 0x0000_4000;
 pub fn stm32f358() -> BoardMemory {
     stm32f303xe()
 }
+/// Construct an STM32L1 (Cortex-M3, RM0038) board directly from the
+/// silicon-accurate `l1_tables::Stm32l1` definitions: exact Flash/RAM/Data
+/// EEPROM regions (no L4 SRAM2), AHB `GPIO` (`A..E, H, F, G` with `BRR@0x28`),
+/// `RccFamily::L1`, `Pwr` L0/L1, `FlashL0` (256 B pages + `PDKEYR@0x08`),
+/// `SYSCFG`, `Exti` M3 IRQs, `DBGMCU` at `0xE004_2000`, `RTC` v2 (32 BKP),
+/// `IWDG` (no `WINR`), `WWDG`, `CRC`.
+fn l1_full_board(
+    flash_len: u32,
+    ram_len: u32,
+    eeprom_len: u32,
+    idcode: u32,
+    skip: &[&str],
+) -> BoardMemory {
+    use crate::device::stm32::l1_tables::{self, Stm32l1};
+    use crate::device::svd::Device as _;
+
+    let backing = FlatMemory::with_layout(
+        &[FLASH, STM32_MAIN_FLASH, STM32_L0_EEPROM, RAM],
+        &[flash_len, flash_len, eeprom_len, ram_len],
+    );
+    let gate = Arc::new(Mutex::new(FlashGate::new(
+        Region::new(STM32_MAIN_FLASH, flash_len),
+        256,
+    )));
+    let mut mem = SystemMemory::new(backing);
+    mem.set_flash_gate(gate.clone());
+    let clock = ClockState::shared();
+    mem.set_clock(clock.clone());
+    let live = |name: &str| !skip.contains(&name) && Stm32l1::peripheral(name).is_some();
+
+    mem.attach(Box::new(
+        crate::device::stm32::flash::FlashL0::for_device::<Stm32l1>(gate),
+    ));
+    mem.attach(Box::new(Rcc::for_device::<Stm32l1>().with_clock(clock)));
+    mem.attach(Box::new(
+        Pwr::new_for::<Stm32l1>().with_vdd(mem.vdd_handle()),
+    ));
+    mem.attach(Box::new(Syscfg::for_device::<Stm32l1>()));
+    mem.attach(Box::new(Exti::for_device::<Stm32l1>()));
+    mem.attach(Box::new(Dbgmcu::new_for::<Stm32l1>(idcode)));
+    mem.attach(Box::new(Rtc::new_for::<Stm32l1>()));
+    let wdg_reset = Arc::new(Mutex::new(false));
+    mem.set_watchdog_reset(wdg_reset.clone());
+    mem.attach(Box::new(Iwdg::for_device::<Stm32l1>(wdg_reset.clone())));
+    mem.attach(Box::new(Wwdg::for_device::<Stm32l1>(wdg_reset)));
+    mem.attach(Box::new(Crc::new_for::<Stm32l1>()));
+
+    for (port, name) in [
+        ("GPIOA", "gpioa"),
+        ("GPIOB", "gpiob"),
+        ("GPIOC", "gpioc"),
+        ("GPIOD", "gpiod"),
+        ("GPIOE", "gpioe"),
+        ("GPIOH", "gpioh"),
+        ("GPIOF", "gpiof"),
+        ("GPIOG", "gpiog"),
+    ] {
+        if live(port) {
+            if let Some(def) = Stm32l1::peripheral(port) {
+                mem.attach(Box::new(GpioF4::at_in::<Stm32l1>(def.base, name)));
+            }
+        }
+    }
+
+    for def in l1_tables::PERIPHERALS {
+        if !skip.contains(&def.name) && !mem.window_claimed(def.base) {
+            mem.attach(Box::new(crate::device::svd::RegisterFile::new(
+                def,
+                crate::device::svd::NoBehavior,
+            )));
+        }
+    }
+    mem
+}
+
 /// STM32L152 flash length in bytes.
-pub const STM32_L152_FLASH_LEN: u32 = 0x0004_0000;
+pub const STM32_L152_FLASH_LEN: u32 = 0x0008_0000;
 /// STM32L152 RAM length in bytes.
 pub const STM32_L152_RAM_LEN: u32 = 0x0001_4000;
 #[must_use]
-/// Construct the `stm32l152` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
+/// Construct the `stm32l152` (M3) board memory: flash/RAM/EEPROM regions plus its peripheral set.
 pub fn stm32l152() -> BoardMemory {
-    stm32l476()
+    l1_full_board(
+        STM32_L152_FLASH_LEN,
+        STM32_L152_RAM_LEN,
+        0x4000,
+        0x1038_6437,
+        &["AES"],
+    )
 }
 /// STM32F070 flash length in bytes.
 pub const STM32_F070_FLASH_LEN: u32 = 0x0002_0000;
@@ -6959,9 +7040,15 @@ pub const STM32_L151_FLASH_LEN: u32 = 0x0008_0000;
 /// STM32L151 RAM length in bytes.
 pub const STM32_L151_RAM_LEN: u32 = 0x0001_4000;
 #[must_use]
-/// Construct the `stm32l151` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
+/// Construct the `stm32l151` (M3) board memory: flash/RAM/EEPROM regions plus its peripheral set.
 pub fn stm32l151() -> BoardMemory {
-    stm32l476()
+    l1_full_board(
+        STM32_L151_FLASH_LEN,
+        STM32_L151_RAM_LEN,
+        0x4000,
+        0x1038_6437,
+        &["LCD", "AES"],
+    )
 }
 /// STM32F777 flash length in bytes.
 pub const STM32_F777_FLASH_LEN: u32 = 0x0020_0000;
@@ -7022,13 +7109,19 @@ pub fn stm32u5a5() -> BoardMemory {
     )
 }
 /// STM32L162 flash length in bytes.
-pub const STM32_L162_FLASH_LEN: u32 = 0x0004_0000;
+pub const STM32_L162_FLASH_LEN: u32 = 0x0008_0000;
 /// STM32L162 RAM length in bytes.
 pub const STM32_L162_RAM_LEN: u32 = 0x0001_4000;
 #[must_use]
-/// Construct the `stm32l162` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
+/// Construct the `stm32l162` (M3) board memory: flash/RAM/EEPROM regions plus its peripheral set.
 pub fn stm32l162() -> BoardMemory {
-    stm32l476()
+    l1_full_board(
+        STM32_L162_FLASH_LEN,
+        STM32_L162_RAM_LEN,
+        0x4000,
+        0x1038_6437,
+        &[],
+    )
 }
 /// STM32WL55 flash length in bytes.
 pub const STM32_WL55_FLASH_LEN: u32 = 0x0004_0000;
@@ -7219,13 +7312,21 @@ pub fn stm32l041() -> BoardMemory {
     )
 }
 /// STM32L100 flash length in bytes.
-pub const STM32_L100_FLASH_LEN: u32 = 0x0008_0000;
+pub const STM32_L100_FLASH_LEN: u32 = 0x0004_0000;
 /// STM32L100 RAM length in bytes.
-pub const STM32_L100_RAM_LEN: u32 = 0x0001_4000;
+pub const STM32_L100_RAM_LEN: u32 = 0x0000_4000;
 #[must_use]
-/// Construct the `stm32l100` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
+/// Construct the `stm32l100` (M3) board memory: flash/RAM/EEPROM regions plus its peripheral set.
 pub fn stm32l100() -> BoardMemory {
-    stm32l476()
+    l1_full_board(
+        STM32_L100_FLASH_LEN,
+        STM32_L100_RAM_LEN,
+        0x1000,
+        0x1008_6427,
+        &[
+            "GPIOE", "GPIOF", "GPIOG", "AES", "TIM5", "UART4", "UART5", "OPAMP",
+        ],
+    )
 }
 /// STM32L471 flash length in bytes.
 pub const STM32_L471_FLASH_LEN: u32 = 0x0010_0000;

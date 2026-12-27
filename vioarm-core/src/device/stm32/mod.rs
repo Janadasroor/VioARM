@@ -49,6 +49,7 @@ pub mod i2c;
 pub mod i3c;
 pub mod jpeg;
 pub mod l0_tables;
+pub mod l1_tables;
 pub mod lcd;
 pub mod lptim;
 pub mod mdios;
