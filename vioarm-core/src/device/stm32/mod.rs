@@ -54,6 +54,7 @@ pub mod l1_tables;
 pub mod lcd;
 pub mod lptim;
 pub mod mdios;
+pub mod mp1_tables;
 /// STM32 OCTOSPI peripheral.
 pub mod octospi;
 pub mod opamp;

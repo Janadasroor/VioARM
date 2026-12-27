@@ -301,7 +301,16 @@ impl Iwdg {
     /// Panics if `D`'s generated tables do not contain the `IWDG` peripheral.
     #[must_use]
     pub fn for_device<D: Device>(reset: Arc<Mutex<bool>>) -> Self {
-        let def = D::peripheral("IWDG").expect("generated tables contain IWDG");
+        Self::for_name::<D>("IWDG", reset)
+    }
+
+    /// A named `IWDG` instance (e.g. `IWDG1`, `IWDG2`) on another chip's device tables.
+    ///
+    /// # Panics
+    /// Panics if `D`'s generated tables do not contain `name`.
+    #[must_use]
+    pub fn for_name<D: Device>(name: &str, reset: Arc<Mutex<bool>>) -> Self {
+        let def = D::peripheral(name).expect("generated tables contain IWDG");
         let winr_svd_zero = def
             .registers
             .iter()
@@ -336,7 +345,16 @@ impl Wwdg {
     /// Panics if `D`'s generated tables do not contain the `WWDG` peripheral.
     #[must_use]
     pub fn for_device<D: Device>(reset: Arc<Mutex<bool>>) -> Self {
-        let def = D::peripheral("WWDG").expect("generated tables contain WWDG");
+        Self::for_name::<D>("WWDG", reset)
+    }
+
+    /// A named `WWDG` instance (e.g. `WWDG1`) on another chip's device tables.
+    ///
+    /// # Panics
+    /// Panics if `D`'s generated tables do not contain `name`.
+    #[must_use]
+    pub fn for_name<D: Device>(name: &str, reset: Arc<Mutex<bool>>) -> Self {
+        let def = D::peripheral(name).expect("generated tables contain WWDG");
         let (wdgtb_shift, wdgtb_mask) = def
             .registers
             .iter()

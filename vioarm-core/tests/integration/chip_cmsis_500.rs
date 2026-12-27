@@ -25,7 +25,11 @@ fn all_500_boards_boot_to_bkpt() {
         let mut code = Vec::new();
         code.extend_from_slice(&NOP);
         code.extend_from_slice(&BKPT);
-        let ram_base = 0x2000_0000u32;
+        let ram_base = if m.core.mem().read(0x2000_0000).is_ok() {
+            0x2000_0000u32
+        } else {
+            0x1000_0000u32
+        };
         let img = load_flat(ram_base, &code);
         m.load_image(&img);
         m.core.regs.pc = ram_base;

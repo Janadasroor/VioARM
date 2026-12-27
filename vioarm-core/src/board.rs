@@ -8182,14 +8182,91 @@ pub fn stm32u5f9() -> BoardMemory {
         crate::device::svd::stm32u5g9::PERIPHERALS,
     )
 }
-/// STM32MP157 flash length in bytes.
-pub const STM32_MP157_FLASH_LEN: u32 = 0x0010_0000;
-/// STM32MP157 RAM length in bytes.
-pub const STM32_MP157_RAM_LEN: u32 = 0x0004_0000;
+/// STM32MP157 has no internal Flash (MPU; Cortex-M4 executes from RETRAM / MCU SRAM).
+pub const STM32_MP157_FLASH_LEN: u32 = 0;
+/// STM32MP157 MCU SRAM1–4 length in bytes (`0x1000_0000`, 384 KB).
+pub const STM32_MP157_RAM_LEN: u32 = 0x0006_0000;
+
+fn mp157_full_board() -> BoardMemory {
+    use crate::device::stm32::ipcc::Ipcc;
+    use crate::device::stm32::mp1_tables::Stm32mp157;
+
+    // RM0436 Cortex-M4 memory map (no internal Flash):
+    // - RETRAM:    0x0000_0000 (64 KB) + 0x3800_0000 (64 KB A7/D-bus alias)
+    // - MCU SRAM:  0x1000_0000 (384 KB) + 0x3000_0000 (384 KB A7/S-bus alias)
+    // - AXI SYSRAM: 0x2FFC_0000 (256 KB)
+    // - BKPSRAM:   0x5400_0000 (4 KB)
+    let backing = FlatMemory::with_layout(
+        &[
+            0x0000_0000,
+            0x1000_0000,
+            0x2FFC_0000,
+            0x3000_0000,
+            0x3800_0000,
+            0x5400_0000,
+        ],
+        &[
+            0x0001_0000,
+            0x0006_0000,
+            0x0004_0000,
+            0x0006_0000,
+            0x0001_0000,
+            0x0000_1000,
+        ],
+    );
+    let mut mem = SystemMemory::new(backing);
+    let clock = ClockState::shared();
+    mem.set_clock(clock.clone());
+
+    mem.attach(Box::new(Rcc::for_device::<Stm32mp157>().with_clock(clock)));
+    mem.attach(Box::new(
+        Pwr::new_for::<Stm32mp157>().with_vdd(mem.vdd_handle()),
+    ));
+    mem.attach(Box::new(SyscfgH7::new_for::<Stm32mp157>()));
+    mem.attach(Box::new(Exti::for_device::<Stm32mp157>()));
+    mem.attach(Box::new(Dbgmcu::new_for::<Stm32mp157>(0x2000_0500)));
+    mem.attach(Box::new(Rtc::new_for::<Stm32mp157>()));
+    mem.attach(Box::new(Tamp::new_for::<Stm32mp157>()));
+    let wdg_reset = Arc::new(Mutex::new(false));
+    mem.set_watchdog_reset(wdg_reset.clone());
+    mem.attach(Box::new(Iwdg::for_name::<Stm32mp157>(
+        "IWDG1",
+        wdg_reset.clone(),
+    )));
+    mem.attach(Box::new(Iwdg::for_name::<Stm32mp157>(
+        "IWDG2",
+        wdg_reset.clone(),
+    )));
+    mem.attach(Box::new(Wwdg::for_name::<Stm32mp157>("WWDG1", wdg_reset)));
+    mem.attach(Box::new(crate::device::stm32::hsem::Hsem::new_for::<
+        Stm32mp157,
+    >()));
+    mem.attach(Box::new(Ipcc::new_for::<Stm32mp157>()));
+
+    // GPIOA..GPIOK (AHB4 0x5000_2000..0x5000_C000) + GPIOZ (AHB5 0x5400_4000).
+    for (base, n) in [
+        (0x5000_2000u32, "gpioa"),
+        (0x5000_3000, "gpiob"),
+        (0x5000_4000, "gpioc"),
+        (0x5000_5000, "gpiod"),
+        (0x5000_6000, "gpioe"),
+        (0x5000_7000, "gpiof"),
+        (0x5000_8000, "gpiog"),
+        (0x5000_9000, "gpioh"),
+        (0x5000_A000, "gpioi"),
+        (0x5000_B000, "gpioj"),
+        (0x5000_C000, "gpiok"),
+        (0x5400_4000, "gpioz"),
+    ] {
+        mem.attach(Box::new(GpioF4::at_in::<Stm32mp157>(base, n)));
+    }
+    mem
+}
+
 #[must_use]
-/// Construct the `stm32mp157` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
+/// Construct the `stm32mp157` (Cortex-M4) board memory: RETRAM/SRAM regions plus its peripheral set.
 pub fn stm32mp157() -> BoardMemory {
-    stm32h743()
+    mp157_full_board()
 }
 /// STM32F103C8 flash length in bytes.
 pub const STM32_F103C8_FLASH_LEN: u32 = 0x0001_0000;

@@ -24,6 +24,8 @@ struct PwrBehavior {
     /// STM32H7 PWR (`D3CR` present at `0x18`): `CSR1.ACTVOSRDY@13`,
     /// `D3CR.VOSRDY@13`, `CR2.BRRDY@16`, `CR3.USB33RDY@26`, `CPUCR.CSSF@9`.
     is_h7: bool,
+    /// STM32MP157 PWR (`MCUCR` at `0x14`, `WKUPCR` at `0x20`, `WKUPFR` at `0x24`).
+    is_mp1: bool,
     /// New-gen `SR1@0x10`/`SR2@0x14`/`SCR@0x18` PWR (G0/G4/L4): `CR1@0x00`
     /// and `CR2@0x04` do not carry F1/F4 `CWUF`/`CSR` semantics.
     is_sr2: bool,
@@ -119,6 +121,30 @@ impl Behavior for PwrBehavior {
                 return 0;
             }
             return word;
+        }
+        if self.is_mp1 {
+            let word = view.merged(offset, val, shift);
+            let bits = u32::from(val) << shift;
+            match offset {
+                // MPUCR@0x10 / MCUCR@0x14: CSSF@9 W1C clears STOPF@5 & SBF@6 and self-clears.
+                0x10 | 0x14 => {
+                    if bits & (1 << 9) != 0 {
+                        return word & !((1 << 5) | (1 << 6) | (1 << 9));
+                    }
+                    return word;
+                }
+                // WKUPCR@0x20: bits [5:0] W1C clear WKUPFR@0x24 and self-clear.
+                0x20 => {
+                    let clr = bits & 0x3F;
+                    if clr != 0 {
+                        if let Some(fr) = view.try_get(0x24) {
+                            view.try_set(0x24, fr & !clr);
+                        }
+                    }
+                    return word & !0x3F;
+                }
+                _ => return word,
+            }
         }
         if self.is_h7 {
             let word = view.merged(offset, val, shift);
@@ -279,6 +305,44 @@ impl Behavior for PwrBehavior {
                 _ => value,
             };
         }
+        if self.is_mp1 {
+            return match offset {
+                // CSR1@0x04: PVDO@4 when PVD tripped.
+                0x04 => {
+                    let mut out = value;
+                    if self.pvd_tripped(view) {
+                        out |= 1 << 4;
+                    }
+                    out
+                }
+                // CR2@0x08: BREN@0 -> BRRDY@16, RREN@1 -> RRRDY@17.
+                0x08 => {
+                    let mut out = value & !((1 << 16) | (1 << 17));
+                    if value & (1 << 0) != 0 {
+                        out |= 1 << 16;
+                    }
+                    if value & (1 << 1) != 0 {
+                        out |= 1 << 17;
+                    }
+                    out
+                }
+                // CR3@0x0C: USB33DEN@24 -> USB33RDY@26, REG18EN@28 -> REG18RDY@29, REG11EN@30 -> REG11RDY@31.
+                0x0C => {
+                    let mut out = value & !((1 << 26) | (1 << 29) | (1 << 31));
+                    if value & (1 << 24) != 0 {
+                        out |= 1 << 26;
+                    }
+                    if value & (1 << 28) != 0 {
+                        out |= 1 << 29;
+                    }
+                    if value & (1 << 30) != 0 {
+                        out |= 1 << 31;
+                    }
+                    out
+                }
+                _ => value,
+            };
+        }
         if self.is_h7 {
             return match offset {
                 // CSR1@0x04: ACTVOSRDY (bit 13) + ACTVOS[15:14] mirrored from D3CR.VOS[15:14].
@@ -387,9 +451,17 @@ impl Pwr {
         let has_radioscr = def.registers.iter().any(|r| r.name == "PWR_RADIOSCR");
         behavior.is_wba = !behavior.is_h5 && has_vosr && has_radioscr;
         behavior.is_u5 = !behavior.is_h5 && has_vosr && !has_radioscr;
+        behavior.is_mp1 = !behavior.is_h5
+            && !behavior.is_u5
+            && !behavior.is_wba
+            && def
+                .registers
+                .iter()
+                .any(|r| r.name == "MCUCR" && r.offset == 0x14);
         behavior.is_h7 = !behavior.is_h5
             && !behavior.is_u5
             && !behavior.is_wba
+            && !behavior.is_mp1
             && def.registers.iter().any(|r| r.name == "D3CR");
         let sr2 = def
             .registers

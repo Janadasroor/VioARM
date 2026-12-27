@@ -181,9 +181,22 @@ const H7_CCCSR_READY: u32 = 1 << 8;
 #[derive(Clone, Debug, Default)]
 struct SyscfgH7Behavior {
     ready_at: Option<u64>,
+    is_mp1: bool,
 }
 
 impl Behavior for SyscfgH7Behavior {
+    fn on_read(&mut self, view: &mut Registers<&mut [u32]>, offset: u32, value: u32) -> u32 {
+        if self.is_mp1 {
+            return match offset {
+                0x44 => view.try_get(0x04).unwrap_or(0),
+                0x58 => view.try_get(0x18).unwrap_or(0),
+                0x28 => view.try_get(0x24).unwrap_or(0),
+                _ => value,
+            };
+        }
+        value
+    }
+
     fn on_write(
         &mut self,
         view: &mut Registers<&mut [u32]>,
@@ -191,6 +204,42 @@ impl Behavior for SyscfgH7Behavior {
         val: u8,
         shift: u32,
     ) -> u32 {
+        if self.is_mp1 {
+            let bits = u32::from(val) << shift;
+            return match offset {
+                0x04 | 0x18 => view.try_get(offset).unwrap_or(0) | bits,
+                0x44 => {
+                    let v = view.try_get(0x04).unwrap_or(0) & !bits;
+                    view.try_set(0x04, v);
+                    0
+                }
+                0x58 => {
+                    let v = view.try_get(0x18).unwrap_or(0) & !bits;
+                    view.try_set(0x18, v);
+                    0
+                }
+                0x24 => {
+                    let v = view.try_get(0x24).unwrap_or(0) | bits;
+                    if v & 0x3 != 0 {
+                        if let Some(cmp) = view.try_get(0x20) {
+                            view.try_set(0x20, cmp | H7_CCCSR_READY);
+                        }
+                    }
+                    v
+                }
+                0x28 => {
+                    let v = view.try_get(0x24).unwrap_or(0) & !bits;
+                    view.try_set(0x24, v);
+                    if v & 0x3 == 0 {
+                        if let Some(cmp) = view.try_get(0x20) {
+                            view.try_set(0x20, cmp & !H7_CCCSR_READY);
+                        }
+                    }
+                    0
+                }
+                _ => view.merged(offset, val, shift),
+            };
+        }
         let new = view.merged(offset, val, shift);
         if offset == H7_CCCSR {
             if new & H7_CCCSR_EN == 0 {
@@ -243,8 +292,18 @@ impl SyscfgH7 {
     #[must_use]
     pub fn new_for<D: Device>() -> Self {
         let def = D::peripheral("SYSCFG").expect("generated tables contain SYSCFG");
+        let is_mp1 = def
+            .registers
+            .iter()
+            .any(|r| r.name == "PMCSETR" && r.offset == 0x04);
         Self {
-            inner: RegisterFile::new(def, SyscfgH7Behavior::default()),
+            inner: RegisterFile::new(
+                def,
+                SyscfgH7Behavior {
+                    ready_at: None,
+                    is_mp1,
+                },
+            ),
         }
     }
 }

@@ -80,6 +80,8 @@ struct ExtiBehavior {
     is_h7: bool,
     /// STM32G0/U5 EXTI (`RPR1@0x0C` & `FPR1@0x10` separate rising/falling pending).
     is_g0: bool,
+    /// STM32MP157 AIEC EXTI (3-bank RPR/FPR + Cortex-M4 mask `C2IMR1@0xC0`).
+    is_mp1: bool,
     /// STM32WL/WB EXTI (`PR1@0x0C`, `PR2@0x2C`, `IMR1@0x80`, multiline CM4 IRQs).
     is_wl_wb: bool,
     /// STM32U5/L5 EXTI with 16 individual `EXTI0`..`EXTI15` IRQs.
@@ -217,7 +219,31 @@ impl Behavior for ExtiBehavior {
                     }
                     return 0;
                 }
+                0x48 if self.is_mp1 => {
+                    let rtsr = view.try_get(0x40).unwrap_or(0);
+                    let ftsr = view.try_get(0x44).unwrap_or(0);
+                    let r = bits & rtsr;
+                    let f = bits & ftsr;
+                    if r != 0 {
+                        if let Some(rpr3) = view.try_get(0x4C) {
+                            view.try_set(0x4C, rpr3 | r);
+                        }
+                    }
+                    if f != 0 {
+                        if let Some(fpr3) = view.try_get(0x50) {
+                            view.try_set(0x50, fpr3 | f);
+                        }
+                    }
+                    let neither = bits & !(rtsr | ftsr);
+                    if neither != 0 {
+                        if let Some(rpr3) = view.try_get(0x4C) {
+                            view.try_set(0x4C, rpr3 | neither);
+                        }
+                    }
+                    return 0;
+                }
                 G0_RPR1 | G0_FPR1 | G0_RPR2 | G0_FPR2 => return view.get(offset) & !bits,
+                0x4C | 0x50 if self.is_mp1 => return view.get(offset) & !bits,
                 _ => return view.merged(offset, val, shift),
             }
         }
@@ -257,7 +283,12 @@ impl Behavior for ExtiBehavior {
         if self.is_h7 {
             u32::from(view.get(H7_CPUPR1) & view.get(H7_CPUIMR1) & 1 != 0)
         } else if self.is_g0 {
-            let active = (view.get(G0_RPR1) | view.get(G0_FPR1)) & view.get(G0_IMR1);
+            let imr = if self.is_mp1 {
+                view.try_get(0xC0).unwrap_or(0)
+            } else {
+                view.get(G0_IMR1)
+            };
+            let active = (view.get(G0_RPR1) | view.get(G0_FPR1)) & imr;
             if self.has_16_irqs {
                 active & 0xFFFF
             } else if self.is_f0_shared {
@@ -378,6 +409,11 @@ impl Exti {
             .registers
             .iter()
             .any(|r| r.name == "RPR1" || r.name == "EXTI_RPR1");
+        behavior.is_mp1 = behavior.is_g0
+            && def
+                .registers
+                .iter()
+                .any(|r| r.name == "C2IMR1" && r.offset == 0xC0);
         behavior.has_16_irqs = def.irqs.iter().any(|i| i.name == "EXTI15");
         behavior.is_f0_shared = def.irqs.iter().any(|i| i.name == "EXTI0_1");
         behavior.is_wl_wb = !behavior.is_h7

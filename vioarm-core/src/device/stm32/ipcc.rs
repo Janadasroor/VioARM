@@ -18,6 +18,8 @@ const C1CR: u32 = 0x00;
 const C1MR: u32 = 0x04;
 const C1SCR: u32 = 0x08;
 const C1TOC2SR: u32 = 0x0C;
+const C2CR: u32 = 0x10;
+const C2MR: u32 = 0x14;
 const C2SCR: u32 = 0x18;
 const C2TOC1SR: u32 = 0x1C;
 const CH_MASK: u32 = 0x3F;
@@ -70,10 +72,18 @@ impl Behavior for IpccBehavior {
         let c1mr = view.get(C1MR);
         let mut mask = 0u32;
         if c1cr & (1 << 0) != 0 && (view.get(C2TOC1SR) & !c1mr & CH_MASK) != 0 {
-            mask |= 1 << 0; // IPCC_C1_RX
+            mask |= 1 << 0; // IPCC_C1_RX / IPCC_RX0
         }
         if c1cr & (1 << 16) != 0 && (!view.get(C1TOC2SR) & !(c1mr >> 16) & CH_MASK) != 0 {
-            mask |= 1 << 1; // IPCC_C1_TX
+            mask |= 1 << 1; // IPCC_C1_TX / IPCC_TX0
+        }
+        let c2cr = view.try_get(C2CR).unwrap_or(0);
+        let c2mr = view.try_get(C2MR).unwrap_or(0xFFFF_FFFF);
+        if c2cr & (1 << 0) != 0 && (view.get(C1TOC2SR) & !c2mr & CH_MASK) != 0 {
+            mask |= 1 << 2; // IPCC_RX1 (Cortex-M4 on MP157)
+        }
+        if c2cr & (1 << 16) != 0 && (!view.get(C2TOC1SR) & !(c2mr >> 16) & CH_MASK) != 0 {
+            mask |= 1 << 3; // IPCC_TX1 (Cortex-M4 on MP157)
         }
         mask
     }
@@ -122,12 +132,20 @@ impl InterruptSource for Ipcc {
         self.exception_for_line(0)
     }
     fn lines(&self) -> u32 {
-        0b11
+        0b1111
     }
     fn exception_for_line(&self, line: u32) -> Option<u8> {
         match line {
-            0 => self.inner.irq_exception("IPCC_C1_RX"),
-            1 => self.inner.irq_exception("IPCC_C1_TX"),
+            0 => self
+                .inner
+                .irq_exception("IPCC_C1_RX")
+                .or_else(|| self.inner.irq_exception("IPCC_RX0")),
+            1 => self
+                .inner
+                .irq_exception("IPCC_C1_TX")
+                .or_else(|| self.inner.irq_exception("IPCC_TX0")),
+            2 => self.inner.irq_exception("IPCC_RX1"),
+            3 => self.inner.irq_exception("IPCC_TX1"),
             _ => None,
         }
     }

@@ -173,6 +173,8 @@ pub enum RccFamily {
     /// `HSEON@16`/`HSERDY@17`, `PLLON@24`/`PLLRDY@25`; `ICSCR@0x04` `MSIRANGE[15:13]`;
     /// `CFGR@0x08` `SW[1:0]`/`PLLMUL`/`PLLDIV`; `CSR@0x34` `LSION@0`/`LSEON@8`/`RMVF@24`).
     L1,
+    /// STM32MP157 (`RM0436` §10.7: SET/CLR oscillator & peripheral clock gates at `0x5000_0000`).
+    Mp1,
 }
 
 /// STM32L0 MSI frequency ladder by `ICSCR.MSIRANGE[15:13]` (RM0367 §7.3.2).
@@ -782,6 +784,16 @@ impl RccBehavior {
                     _ => hsi,
                 }
             }
+            RccFamily::Mp1 => {
+                // RM0436 §10.7.15: MSSCKSELR.MCUSSRC[1:0]: 0=HSI (64 MHz), 1=HSE (24 MHz),
+                // 2=CSI (4 MHz), 3=PLL3_P (default 209 MHz).
+                match self.sw {
+                    1 => hse,
+                    2 => CSI_HZ,
+                    3 => 209_000_000,
+                    _ => HSI_H7_HZ,
+                }
+            }
         };
         self.push(|clock| {
             clock.sysclk_hz = clock.apply_jitter(sysclk);
@@ -1066,7 +1078,61 @@ impl Behavior for RccBehavior {
         self.pllsrc_l4 = 0;
         self.prediv_f3 = 1;
     }
-    fn on_read(&mut self, _view: &mut Registers<&mut [u32]>, offset: u32, value: u32) -> u32 {
+    fn on_read(&mut self, view: &mut Registers<&mut [u32]>, offset: u32, value: u32) -> u32 {
+        if self.family == RccFamily::Mp1 {
+            return match offset {
+                // OCENCLRR@0x10 reads the same state as OCENSETR@0x0C.
+                0x10 => view.try_get(0x0C).unwrap_or(0),
+                // OCRDYR@0x808: HSIRDY@0, HSIDIVRDY@2, CSIRDY@4, HSERDY@8 mirror OCENSETR@0x0C.
+                0x808 => {
+                    let en = view.try_get(0x0C).unwrap_or(0);
+                    let mut rdy = 0u32;
+                    if en & (1 << 0) != 0 {
+                        rdy |= (1 << 0) | (1 << 2);
+                    }
+                    if en & (1 << 4) != 0 {
+                        rdy |= 1 << 4;
+                    }
+                    if en & (1 << 8) != 0 {
+                        rdy |= 1 << 8;
+                    }
+                    rdy
+                }
+                // MSSCKSELR@0x48, MPCKSELR@0x20, ASSCKSELR@0x24, RCK12SELR@0x28: bit 31 RDY.
+                0x20 | 0x24 | 0x28 | 0x48 | 0x2C | 0x30 | 0x3C | 0x40 | 0x830 | 0x834 | 0x838
+                | 0x83C => value | (1 << 31),
+                // PLL1..4 CR: PLLON@0 -> PLLRDY@1.
+                0x80 | 0x94 | 0x880 | 0x894 => {
+                    if value & 1 != 0 {
+                        value | (1 << 1)
+                    } else {
+                        value & !(1 << 1)
+                    }
+                }
+                // BDCR@0x140: LSEON@0 -> LSERDY@2.
+                0x140 => {
+                    if value & 1 != 0 {
+                        value | (1 << 2)
+                    } else {
+                        value & !(1 << 2)
+                    }
+                }
+                // RDLSICR@0x144: LSION@0 -> LSIRDY@1.
+                0x144 => {
+                    if value & 1 != 0 {
+                        value | (1 << 1)
+                    } else {
+                        value & !(1 << 1)
+                    }
+                }
+                // ENCLRR / RSTCLRR registers read the paired ENSETR / RSTSETR at offset - 4.
+                0x184 | 0x18C | 0x194 | 0x19C | 0x204 | 0x20C | 0x214 | 0x21C | 0xA84 | 0xA8C
+                | 0xA94 | 0xA9C | 0xAA4 | 0xAAC | 0xAB4 | 0xABC | 0xAC4 | 0xACC | 0xAD4 | 0xADC => {
+                    view.try_get(offset - 4).unwrap_or(0)
+                }
+                _ => value,
+            };
+        }
         if offset == CR_OFFSET {
             // Ready follows ON after the modeled startup delay; HSI/CSI
             // (internal RCs) stay instant.
@@ -1318,6 +1384,55 @@ impl Behavior for RccBehavior {
         // with the stored lanes first) so the shared clock tracks firmware.
         // CFGR is fully writable; SW/SWS handling is in on_read.
         let word = view.merged(offset, val, shift);
+        if self.family == RccFamily::Mp1 {
+            let bits = u32::from(val) << shift;
+            match offset {
+                // OCENSETR@0x0C: write-1-to-set oscillator enables.
+                0x0C => {
+                    let cur = view.try_get(0x0C).unwrap_or(0) | bits;
+                    return cur;
+                }
+                // OCENCLRR@0x10: write-1-to-clear bits in OCENSETR@0x0C.
+                0x10 => {
+                    let cur = view.try_get(0x0C).unwrap_or(0) & !bits;
+                    view.try_set(0x0C, cur);
+                    return 0;
+                }
+                // MSSCKSELR@0x48: select MCU subsystem clock source (0=HSI,1=HSE,2=CSI,3=PLL3).
+                0x48 => {
+                    self.sw = word & 0x3;
+                    self.push_sysclk();
+                    return word | (1 << 31);
+                }
+                // MCUDIVR@0x830: MCU prescaler 1 << (div & 0xF).
+                0x830 => {
+                    let div = 1u32 << (word & 0xF).min(9);
+                    if let Some(ref clk) = self.clock {
+                        if let Ok(mut c) = clk.lock() {
+                            c.hpre = div;
+                        }
+                    }
+                    return word | (1 << 31);
+                }
+                // SET registers: write-1-to-set.
+                0x180 | 0x188 | 0x190 | 0x198 | 0x200 | 0x208 | 0x210 | 0x218 | 0xA80 | 0xA88
+                | 0xA90 | 0xA98 | 0xAA0 | 0xAA8 | 0xAB0 | 0xAB8 | 0xAC0 | 0xAC8 | 0xAD0 | 0xAD8 => {
+                    return view.try_get(offset).unwrap_or(0) | bits;
+                }
+                // CLR registers: write-1-to-clear paired SET register at offset - 4.
+                0x184 | 0x18C | 0x194 | 0x19C | 0x204 | 0x20C | 0x214 | 0x21C | 0xA84 | 0xA8C
+                | 0xA94 | 0xA9C | 0xAA4 | 0xAAC | 0xAB4 | 0xABC | 0xAC4 | 0xACC | 0xAD4 | 0xADC => {
+                    let cur = view.try_get(offset - 4).unwrap_or(0) & !bits;
+                    view.try_set(offset - 4, cur);
+                    return 0;
+                }
+                // MC_RSTSCLRR@0xC00: write-1-to-clear reset status flags.
+                0xC00 => {
+                    return view.try_get(0xC00).unwrap_or(0) & !bits;
+                }
+                _ => return word,
+            }
+        }
         match (self.family, offset) {
             (RccFamily::F1, 0x2C) if self.has_cfgr2 => {
                 // RM0316 §9.4.12: CFGR2.PREDIV[3:0] divides HSE by 1..=16.
@@ -1606,6 +1721,7 @@ impl RccBehavior {
             RccFamily::L0 => L0_CFGR_OFFSET,
             RccFamily::L1 => L1_CFGR_OFFSET,
             RccFamily::U5 | RccFamily::H5 | RccFamily::Wba => U5_CFGR1_OFFSET,
+            RccFamily::Mp1 => 0x48,
         }
     }
 }
@@ -1646,6 +1762,8 @@ impl Rcc {
         let has = |name: &str| def.registers.iter().any(|r| r.name == name);
         let family = if h7 {
             RccFamily::H7
+        } else if def.base == 0x5000_0000 && has("OCENSETR") {
+            RccFamily::Mp1
         } else if has("RCC_PLL1CFGR") && has("RCC_CFGR1") && has("RCC_CSICFGR") {
             RccFamily::H5
         } else if has("RCC_PLL1CFGR") && has("RCC_CFGR1") && has("RCC_BDCR1") {
@@ -1717,6 +1835,8 @@ impl Rcc {
                     pll_l0: (false, 3, 2),
                     hse_hz: if h7 {
                         HSE_H7_HZ
+                    } else if family == RccFamily::Mp1 {
+                        24_000_000
                     } else if family == RccFamily::Wba || has("EXTCFGR") {
                         HSE_WBA_HZ
                     } else {
@@ -1760,7 +1880,7 @@ impl Rcc {
             RccFamily::F4 | RccFamily::G0 | RccFamily::G4 | RccFamily::Wba => HSI_F4_HZ,
             RccFamily::L0 | RccFamily::L1 => MSI_L0_DEFAULT_HZ,
             RccFamily::L4 | RccFamily::U5 => MSI_L4_DEFAULT_HZ,
-            RccFamily::H7 => HSI_H7_HZ,
+            RccFamily::H7 | RccFamily::Mp1 => HSI_H7_HZ,
             RccFamily::H5 => HSI_H7_HZ >> hsidiv_h5.min(3),
             RccFamily::C0 => HSI_C0_HZ >> 2,
         };
