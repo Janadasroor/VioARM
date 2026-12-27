@@ -9,6 +9,7 @@ mod analog_extras;
 mod analog_pair;
 mod backtrace;
 mod c0_audit_p0a;
+mod c0_audit_p0b_p1;
 mod chip_cmsis_500;
 mod comp_hyst;
 mod cosim_cycles;
