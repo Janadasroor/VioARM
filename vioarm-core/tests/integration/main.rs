@@ -124,4 +124,5 @@ mod wba_audit_p0b_p1;
 mod wdg_reset;
 mod wfi_primask_wake;
 mod wl_audit_p0a;
+mod wl_audit_p0b_p1;
 mod zephyr_blinky;

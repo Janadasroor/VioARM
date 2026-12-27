@@ -13,8 +13,8 @@ const CR_OFF: u32 = 0x00;
 const SR_OFF: u32 = 0x04;
 const CLRFR_OFF: u32 = 0x08;
 const RAM_START: u32 = 0x0400;
-const RAM_LEN: usize = 1334 * 4;
-const RAM_END: u32 = RAM_START + RAM_LEN as u32;
+const WBA_RAM_WORDS: usize = 1334;
+const WL_RAM_WORDS: usize = 894;
 
 const CR_EN: u32 = 1 << 0;
 const CR_START: u32 = 1 << 1;
@@ -38,18 +38,34 @@ pub struct Pka {
 }
 
 impl Pka {
-    /// STM32WBA5xxx `PKA` at `0x420C_2000` (window `0x2000`, `PKA_IRQn = 62`).
+    /// Construct a `PKA` at `base` (window `0x2000`) with `irq` and `ram_words` 32-bit operand RAM words.
     #[must_use]
-    pub fn new_wba() -> Self {
+    pub fn new_at(base: u32, irq: u8, ram_words: usize) -> Self {
         Self {
-            range: [Region::new(0x420C_2000, 0x2000)],
-            irq: 62,
+            range: [Region::new(base, 0x2000)],
+            irq,
             cr: 0,
             procendf: false,
             ramerrf: false,
             addrerrf: false,
-            ram: vec![0u8; RAM_LEN],
+            ram: vec![0u8; ram_words * 4],
         }
+    }
+
+    /// STM32WBA5xxx `PKA` at `0x420C_2000` (window `0x2000`, `PKA_IRQn = 62`, 1,334 words).
+    #[must_use]
+    pub fn new_wba() -> Self {
+        Self::new_at(0x420C_2000, 62, WBA_RAM_WORDS)
+    }
+
+    /// STM32WL `PKA` at `0x5800_2000` (window `0x2000`, `PKA_IRQn = 53`, 894 words = 3,576 B).
+    #[must_use]
+    pub fn new_wl() -> Self {
+        Self::new_at(0x5800_2000, 53, WL_RAM_WORDS)
+    }
+
+    fn ram_end(&self) -> u32 {
+        RAM_START + self.ram.len() as u32
     }
 
     fn sr_word(&self) -> u32 {
@@ -77,7 +93,7 @@ impl Peripheral for Pka {
 
     fn read(&mut self, addr: u32) -> Result<u8, BusError> {
         let off = addr.wrapping_sub(self.range[0].base);
-        if (RAM_START..RAM_END).contains(&off) {
+        if (RAM_START..self.ram_end()).contains(&off) {
             return Ok(self.ram[(off - RAM_START) as usize]);
         }
         let aligned = off & !3;
@@ -93,7 +109,7 @@ impl Peripheral for Pka {
 
     fn write(&mut self, addr: u32, val: u8) -> Result<(), BusError> {
         let off = addr.wrapping_sub(self.range[0].base);
-        if (RAM_START..RAM_END).contains(&off) {
+        if (RAM_START..self.ram_end()).contains(&off) {
             self.ram[(off - RAM_START) as usize] = val;
             return Ok(());
         }
