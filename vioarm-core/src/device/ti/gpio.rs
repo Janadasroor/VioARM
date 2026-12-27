@@ -238,6 +238,7 @@ impl GpioBehavior {
 pub struct Gpio {
     ranges: [Region; 1],
     exception: Option<u8>,
+    pin_irqs: Option<[u8; 8]>,
     port: &'static str,
     inner: Mutex<GpioBehavior>,
 }
@@ -281,9 +282,24 @@ impl Gpio {
                 core.regs = vec![0; n];
             }
         }
+        let pin_irqs = if def.irqs.len() == 8 {
+            Some([
+                16 + def.irqs[0].number,
+                16 + def.irqs[1].number,
+                16 + def.irqs[2].number,
+                16 + def.irqs[3].number,
+                16 + def.irqs[4].number,
+                16 + def.irqs[5].number,
+                16 + def.irqs[6].number,
+                16 + def.irqs[7].number,
+            ])
+        } else {
+            None
+        };
         let mut gpio = Self {
             ranges: [Region::new(def.base, def.window)],
             exception: def.irqs.first().map(|irq| 16 + irq.number),
+            pin_irqs,
             port,
             inner: Mutex::new(GpioBehavior {
                 def,
@@ -473,10 +489,33 @@ impl InterruptSource for Gpio {
         self.exception
     }
 
+    fn lines(&self) -> u32 {
+        if self.pin_irqs.is_some() {
+            0xFF
+        } else {
+            1
+        }
+    }
+
+    fn exception_for_line(&self, line: u32) -> Option<u8> {
+        if let Some(irqs) = self.pin_irqs {
+            irqs.get(line as usize).copied()
+        } else if line == 0 {
+            self.exception
+        } else {
+            None
+        }
+    }
+
     fn pending(&self) -> u32 {
         let b = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let core = b.shared.lock().unwrap_or_else(|e| e.into_inner());
-        u32::from(b.ris(&core) & (b.get(&core, IM_OFF) as u8) != 0)
+        let mis = b.ris(&core) & (b.get(&core, IM_OFF) as u8);
+        if self.pin_irqs.is_some() {
+            u32::from(mis)
+        } else {
+            u32::from(mis != 0)
+        }
     }
 }
 

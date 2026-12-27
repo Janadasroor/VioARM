@@ -38,22 +38,27 @@ const DONE_NOPERM: u32 = 1 << 4;
 const DONE_WORKING: u32 = 1 << 0;
 /// `EESUPP.START` bit 0.
 const SUPP_START: u32 = 1 << 0;
-/// Geometry: 32 blocks × 16 words; erased words read all-ones.
-const N_BLOCKS: usize = 32;
+/// Geometry: 32 blocks × 16 words (2 KB, TM4C123) or 96 blocks × 16 words (6 KB, TM4C129).
+const N_BLOCKS_123: usize = 32;
+const N_BLOCKS_129: usize = 96;
 const WORDS_PER_BLOCK: usize = 16;
 const ERASED: u32 = 0xFFFF_FFFF;
+const EEHIDE1_OFF: u32 = 0x054;
+const EEHIDE2_OFF: u32 = 0x058;
 
 /// Nonzero datasheet resets stamped over the SVD zeros.
-const RESETS: &[(u32, u32)] = &[(EESIZE_OFF, 0x0020_0200), (PP_OFF, 0x0000_001F)];
+const RESETS_123: &[(u32, u32)] = &[(EESIZE_OFF, 0x0020_0200), (PP_OFF, 0x0000_001F)];
+const RESETS_129: &[(u32, u32)] = &[(EESIZE_OFF, 0x0060_0600), (PP_OFF, 0x0000_005F)];
 
 /// Behavior behind the EEPROM window (instant completion).
 #[derive(Debug)]
 pub struct EepromBehavior {
-    blocks: [[u32; WORDS_PER_BLOCK]; N_BLOCKS],
+    blocks: Vec<[u32; WORDS_PER_BLOCK]>,
+    n_blocks: usize,
     /// Sticky `EEDONE` error bits (reads 0 = success).
     done: u32,
-    /// Hidden-block mask (`EEHIDE` state).
-    hidden: u32,
+    /// Hidden-block masks (`EEHIDE0..2` state; 32 blocks per word).
+    hidden: [u32; 3],
     /// Last `EERDWRINC` lane-0 word (upper lanes serve the latch; `OFFSET`
     /// already advanced — firmware word-reads ascending, like the ADC FIFO).
     inc_latch: u32,
@@ -63,7 +68,7 @@ pub struct EepromBehavior {
 
 impl EepromBehavior {
     fn block(&self, view: &Registers<&mut [u32]>) -> usize {
-        (view.get(EEBLOCK_OFF) & 0x1F) as usize
+        (view.get(EEBLOCK_OFF) & 0xFFFF) as usize
     }
 
     fn offset(&self, view: &Registers<&mut [u32]>) -> usize {
@@ -71,7 +76,7 @@ impl EepromBehavior {
     }
 
     fn accessible(&self, block: usize) -> bool {
-        block < N_BLOCKS && self.hidden & (1 << block) == 0
+        block < self.n_blocks && (self.hidden[block / 32] & (1 << (block % 32))) == 0
     }
 
     /// Program the selected word (instant completion, like silicon after
@@ -113,7 +118,7 @@ impl Behavior for EepromBehavior {
 
     fn reset(&mut self) {
         self.done = 0;
-        self.hidden = 0;
+        self.hidden = [0; 3];
         self.inc_latch = ERASED;
     }
 
@@ -170,7 +175,19 @@ impl Behavior for EepromBehavior {
             EEHIDE_OFF => {
                 let word = view.merged(offset, val, shift);
                 view.set(offset, word);
-                self.hidden |= word & 0xFFFF_FFFE;
+                self.hidden[0] |= word & 0xFFFF_FFFE;
+                word
+            }
+            EEHIDE1_OFF => {
+                let word = view.merged(offset, val, shift);
+                view.set(offset, word);
+                self.hidden[1] |= word;
+                word
+            }
+            EEHIDE2_OFF => {
+                let word = view.merged(offset, val, shift);
+                view.set(offset, word);
+                self.hidden[2] |= word;
                 word
             }
             _ => {
@@ -185,6 +202,7 @@ impl Behavior for EepromBehavior {
 /// A Tiva C EEPROM.
 pub struct Eeprom {
     inner: RegisterFile<EepromBehavior>,
+    is_129: bool,
 }
 
 impl Eeprom {
@@ -196,17 +214,21 @@ impl Eeprom {
     #[must_use]
     pub fn for_device<D: Device>(name: &str, flash_link: Arc<Mutex<bool>>) -> Self {
         let def = D::peripheral(name).expect("generated tables contain EEPROM");
+        let is_129 = def.registers.iter().any(|r| r.offset == EEHIDE1_OFF);
+        let n_blocks = if is_129 { N_BLOCKS_129 } else { N_BLOCKS_123 };
         let mut eeprom = Self {
             inner: RegisterFile::new(
                 def,
                 EepromBehavior {
-                    blocks: [[ERASED; WORDS_PER_BLOCK]; N_BLOCKS],
+                    blocks: vec![[ERASED; WORDS_PER_BLOCK]; n_blocks],
+                    n_blocks,
                     done: 0,
-                    hidden: 0,
+                    hidden: [0; 3],
                     inc_latch: ERASED,
                     flash_link,
                 },
             ),
+            is_129,
         };
         eeprom.stamp_resets();
         eeprom
@@ -215,7 +237,8 @@ impl Eeprom {
     /// Stamp the nonzero datasheet resets over the SVD zeros.
     fn stamp_resets(&mut self) {
         let def = self.inner.def();
-        let stamped: Vec<(usize, u32)> = RESETS
+        let resets = if self.is_129 { RESETS_129 } else { RESETS_123 };
+        let stamped: Vec<(usize, u32)> = resets
             .iter()
             .filter_map(|&(offset, value)| {
                 def.registers
@@ -234,7 +257,7 @@ impl Eeprom {
     #[must_use]
     pub fn raw_word(&mut self, block: usize, offset: usize) -> u32 {
         self.inner.with_view(|_, b| {
-            if block < N_BLOCKS && offset < WORDS_PER_BLOCK {
+            if block < b.n_blocks && offset < WORDS_PER_BLOCK {
                 b.blocks[block][offset]
             } else {
                 ERASED

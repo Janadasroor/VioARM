@@ -874,9 +874,17 @@ impl Behavior for SysctlBehavior {
     }
 }
 
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum Tm4c123Pkg {
+    Pm,
+    Pz,
+    Zrb,
+}
+
 /// The Tiva C `SYSCTL` peripheral.
 pub struct Sysctl {
     inner: RegisterFile<SysctlBehavior>,
+    pkg: Tm4c123Pkg,
 }
 
 impl Sysctl {
@@ -887,8 +895,16 @@ impl Sysctl {
     #[must_use]
     pub fn for_device<D: Device>() -> Self {
         let def = D::peripheral("SYSCTL").expect("generated tables contain SYSCTL");
+        let pkg = if D::peripheral("GPIOQ").is_some() {
+            Tm4c123Pkg::Zrb
+        } else if D::peripheral("GPIOK").is_some() {
+            Tm4c123Pkg::Pz
+        } else {
+            Tm4c123Pkg::Pm
+        };
         let mut sys = Self {
             inner: RegisterFile::new(def, SysctlBehavior::default()),
+            pkg,
         };
         sys.stamp_resets();
         sys
@@ -902,10 +918,28 @@ impl Sysctl {
         let idx_of = |offset: u32| def.registers.iter().position(|r| r.offset == offset);
         let rcc_idx = idx_of(RCC_OFF).expect("SYSCTL has RCC");
         let rcc2_idx = idx_of(RCC2_OFF).expect("SYSCTL has RCC2");
-        let stamped: Vec<(usize, u32)> = RESETS
+        let mut stamped: Vec<(usize, u32)> = RESETS
             .iter()
             .filter_map(|&(offset, value)| idx_of(offset).map(|idx| (idx, value)))
             .collect();
+        let overrides: &[(u32, u32)] = match self.pkg {
+            Tm4c123Pkg::Pm => &[],
+            Tm4c123Pkg::Pz => &[
+                (DID1_OFF, 0x10C1_606E),
+                (0x308, 0x0000_03FF),
+                (0x320, 0x0000_003F),
+            ],
+            Tm4c123Pkg::Zrb => &[
+                (DID1_OFF, 0x10E3_606E),
+                (0x308, 0x0000_7FFF),
+                (0x320, 0x0000_003F),
+            ],
+        };
+        for &(offset, value) in overrides {
+            if let Some(idx) = idx_of(offset) {
+                stamped.push((idx, value));
+            }
+        }
         let words = self.inner.regs_mut();
         for (idx, value) in stamped {
             words[idx] = value;

@@ -94,6 +94,7 @@ const SR_BASE_OFF: u32 = 0x500;
 const RCGC_BASE_OFF: u32 = 0x600;
 const SCGC_BASE_OFF: u32 = 0x700;
 const DCGC_BASE_OFF: u32 = 0x800;
+const PR_BASE_OFF: u32 = 0xA00;
 /// Group strides present on TM4C1294NCPDT (SVD).
 const GROUP_OFFS: &[u32] = &[
     0x00, 0x04, 0x08, 0x0C, 0x10, 0x14, 0x18, 0x1C, 0x20, 0x28, 0x30, 0x34, 0x38, 0x3C, 0x40, 0x44,
@@ -266,6 +267,7 @@ fn is_writable(offset: u32) -> bool {
         || offset == 0x298
         || offset == 0x2A0
         || (0x300..=0x3A4).contains(&offset)
+        || (PR_BASE_OFF..=PR_BASE_OFF + 0x9C).contains(&offset)
     {
         return false;
     }
@@ -468,6 +470,13 @@ impl Behavior for Sysctl129Behavior {
             // Applied value only (writes stage until `MEMTIMU`).
             return self.memtim_active;
         }
+        if (PR_BASE_OFF..=PR_BASE_OFF + 0x9C).contains(&offset) {
+            let g = offset - PR_BASE_OFF;
+            let rcgc = view.try_get(RCGC_BASE_OFF + g).unwrap_or(0);
+            let pp = view.try_get(0x300 + g).unwrap_or(0xFFFF_FFFF);
+            let sr = view.try_get(SR_BASE_OFF + g).unwrap_or(0);
+            return rcgc & pp & !sr;
+        }
         value
     }
 
@@ -576,6 +585,7 @@ impl Behavior for Sysctl129Behavior {
 /// A Tiva C 129-family system controller.
 pub struct Sysctl129 {
     inner: RegisterFile<Sysctl129Behavior>,
+    is_129x: bool,
 }
 
 impl Sysctl129 {
@@ -586,8 +596,10 @@ impl Sysctl129 {
     #[must_use]
     pub fn for_device<D: Device>() -> Self {
         let def = D::peripheral("SYSCTL").expect("generated tables contain SYSCTL");
+        let is_129x = D::peripheral("LCD0").is_some();
         let mut sys = Self {
             inner: RegisterFile::new(def, Sysctl129Behavior::default()),
+            is_129x,
         };
         sys.stamp_resets();
         sys
@@ -596,7 +608,7 @@ impl Sysctl129 {
     /// Stamp the datasheet (Table 5-11) reset words over the SVD zeros.
     fn stamp_resets(&mut self) {
         let def = self.inner.def();
-        let stamped: Vec<(usize, u32)> = RESETS
+        let mut stamped: Vec<(usize, u32)> = RESETS
             .iter()
             .filter_map(|&(offset, value)| {
                 def.registers
@@ -605,6 +617,19 @@ impl Sysctl129 {
                     .map(|idx| (idx, value))
             })
             .collect();
+        if self.is_129x {
+            // SPMS444B: TM4C129XNCZAD (PARTNO=0x32, 212-BGA, 18 GPIO ports A-T, LCD0, ONEWIRE0).
+            for &(offset, value) in &[
+                (DID1_OFF, 0x1032_E06Eu32),
+                (0x308, 0x0003_FFFF),
+                (0x390, 0x0000_0001),
+                (0x398, 0x0000_0001),
+            ] {
+                if let Some(idx) = def.registers.iter().position(|r| r.offset == offset) {
+                    stamped.push((idx, value));
+                }
+            }
+        }
         let words = self.inner.regs_mut();
         for (idx, value) in stamped {
             words[idx] = value;

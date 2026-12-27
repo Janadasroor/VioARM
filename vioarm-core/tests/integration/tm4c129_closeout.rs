@@ -54,7 +54,7 @@ fn sysctl_ids_and_clock() {
     assert_eq!(rw(mem, SYSCTL + DID0), 0x100A_0001, "Snowflake/A1");
     assert_eq!(rw(mem, SYSCTL + DID1), 0x101F_C06E, "1294/128-TQFP");
     assert_eq!(rw(mem, SYSCTL + PPUART), 0xFF, "8 UARTs present");
-    // `RCGC` latches (no `PRn` on this family — ready is immediate).
+    // `RCGC` latches and mirrors into read-only `PRn` (`0xA00..0xA9C`).
     ww(mem, SYSCTL + RCGCUART, 0x01);
     assert_eq!(rw(mem, SYSCTL + RCGCUART), 0x01, "RCGC latches");
     // LaunchPad 120 MHz path: MOSC PLL, MINT=96, N=4, PSYSDIV=3.
