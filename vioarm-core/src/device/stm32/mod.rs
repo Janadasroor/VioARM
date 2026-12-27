@@ -47,6 +47,7 @@ pub mod i2c;
 /// STM32 I3C peripheral.
 pub mod i3c;
 pub mod jpeg;
+pub mod l0_tables;
 pub mod lcd;
 pub mod lptim;
 pub mod mdios;

@@ -32,6 +32,7 @@ struct PwrBehavior {
     /// STM32U5 PWR (`PWR_VOSR@0x0C`, `PWR_SVMCR@0x10`, `PWR_SR@0x38`, `PWR_SVMSR@0x3C`).
     is_u5: bool,
     is_wba: bool,
+    is_l0: bool,
     /// STM32H5 PWR (RM0481/RM0492): `PMCR@0x00`, `PMSR@0x04`, `VOSCR@0x10`,
     /// `VOSSR@0x14` (`VOSRDY@3`, `ACTVOSRDY@13`, `ACTVOS[15:14]`), `WUSCR@0x40`/`WUSR@0x44`.
     is_h5: bool,
@@ -199,6 +200,24 @@ impl Behavior for PwrBehavior {
                 0x14 => {
                     let vos = (view.try_get(0x10).unwrap_or(0) >> 4) & 0x3;
                     (value & !(0x3 << 14)) | (vos << 14) | (1 << 3) | (1 << 13)
+                }
+                _ => value,
+            };
+        }
+        if self.is_l0 {
+            return match offset {
+                // RM0367 §6.4.2: PWR_CSR@0x04 VOSF@4=0 (ready), VREFINTRDYF@3=1,
+                // REGLPF@5 mirrors CR.LPSDSR@0, PVDO@2 reflects rail under PLS.
+                0x04 => {
+                    let cr = view.try_get(0x00).unwrap_or(0);
+                    let mut out = (value & !((1 << 2) | (1 << 4) | (1 << 5))) | (1 << 3);
+                    if cr & (1 << 0) != 0 {
+                        out |= 1 << 5;
+                    }
+                    if self.pvd_tripped(view) {
+                        out |= 1 << 2;
+                    }
+                    out
                 }
                 _ => value,
             };
@@ -394,6 +413,15 @@ impl Pwr {
                 .registers
                 .iter()
                 .any(|r| r.name == "CSR2" && r.offset == 0x0C);
+        behavior.is_l0 = !behavior.is_h5
+            && !behavior.is_u5
+            && !behavior.is_wba
+            && !behavior.is_h7
+            && !behavior.is_sr2
+            && !behavior.is_f7
+            && def.registers.iter().any(|r| {
+                r.name == "CSR" && r.offset == 0x04 && r.fields.iter().any(|f| f.name == "VOSF")
+            });
         behavior.has_vos = true;
         behavior.has_flash_rdy = sr2.is_some_and(|r| {
             r.fields.iter().any(|f| f.name == "FLASH_RDY")

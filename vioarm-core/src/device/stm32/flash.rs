@@ -1758,6 +1758,243 @@ impl InterruptSource for FlashL4 {
     }
 }
 
+// ---- STM32L0 NVM / Flash controller (RM0367 §3) ----
+
+const L0_PECR: u32 = 0x04;
+const L0_PEKEYR: u32 = 0x0C;
+const L0_PRGKEYR: u32 = 0x10;
+const L0_OPTKEYR: u32 = 0x14;
+const L0_SR: u32 = 0x18;
+
+const L0_PEKEY1: u32 = 0x89AB_CDEF;
+const L0_PEKEY2: u32 = 0x0203_0405;
+const L0_PRGKEY1: u32 = 0x8C9D_AEBF;
+const L0_PRGKEY2: u32 = 0x1314_1516;
+const L0_OPTKEY1: u32 = 0xFBEA_D9C8;
+const L0_OPTKEY2: u32 = 0x2425_2627;
+
+const L0_PELOCK: u32 = 1 << 0;
+const L0_PRGLOCK: u32 = 1 << 1;
+const L0_OPTLOCK: u32 = 1 << 2;
+const L0_PROG: u32 = 1 << 3;
+const L0_SR_EOP: u32 = 1 << 1;
+const L0_SR_ENDHV: u32 = 1 << 2;
+const L0_SR_READY: u32 = 1 << 3;
+const L0_SR_WRPERR: u32 = 1 << 8;
+
+#[derive(Debug)]
+struct FlashL0Behavior {
+    gate: Arc<Mutex<FlashGate>>,
+    pelock: bool,
+    prglock: bool,
+    optlock: bool,
+    key_word: u32,
+    pe_step: u8,
+    prg_step: u8,
+    opt_step: u8,
+}
+
+impl FlashL0Behavior {
+    const fn new(gate: Arc<Mutex<FlashGate>>) -> Self {
+        Self {
+            gate,
+            pelock: true,
+            prglock: true,
+            optlock: true,
+            key_word: 0,
+            pe_step: 0,
+            prg_step: 0,
+            opt_step: 0,
+        }
+    }
+}
+
+impl Behavior for FlashL0Behavior {
+    fn needs_tick() -> bool {
+        false
+    }
+
+    fn on_write(
+        &mut self,
+        view: &mut Registers<&mut [u32]>,
+        offset: u32,
+        val: u8,
+        shift: u32,
+    ) -> u32 {
+        match offset {
+            L0_PEKEYR => {
+                self.key_word = (self.key_word & !(0xFF << shift)) | (u32::from(val) << shift);
+                if shift == 24 {
+                    match (self.pe_step, self.key_word) {
+                        (0, L0_PEKEY1) => self.pe_step = 1,
+                        (1, L0_PEKEY2) => {
+                            self.pelock = false;
+                            self.pe_step = 0;
+                        }
+                        _ => self.pe_step = 0,
+                    }
+                }
+                0
+            }
+            L0_PRGKEYR => {
+                self.key_word = (self.key_word & !(0xFF << shift)) | (u32::from(val) << shift);
+                if shift == 24 && !self.pelock {
+                    match (self.prg_step, self.key_word) {
+                        (0, L0_PRGKEY1) => self.prg_step = 1,
+                        (1, L0_PRGKEY2) => {
+                            self.prglock = false;
+                            self.prg_step = 0;
+                            let mut g = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+                            g.unlocked = true;
+                        }
+                        _ => self.prg_step = 0,
+                    }
+                }
+                0
+            }
+            L0_OPTKEYR => {
+                self.key_word = (self.key_word & !(0xFF << shift)) | (u32::from(val) << shift);
+                if shift == 24 && !self.pelock {
+                    match (self.opt_step, self.key_word) {
+                        (0, L0_OPTKEY1) => self.opt_step = 1,
+                        (1, L0_OPTKEY2) => {
+                            self.optlock = false;
+                            self.opt_step = 0;
+                        }
+                        _ => self.opt_step = 0,
+                    }
+                }
+                0
+            }
+            L0_PECR => {
+                if self.pelock {
+                    return view.get(L0_PECR);
+                }
+                let lane = u32::from(val) << shift;
+                let word = view.merged(L0_PECR, val, shift);
+                if shift == 0 && (lane & L0_PELOCK != 0) {
+                    self.pelock = true;
+                    self.prglock = true;
+                    self.optlock = true;
+                    let mut g = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+                    g.unlocked = false;
+                    g.program = false;
+                } else if shift == 0 && (lane & L0_PRGLOCK != 0) {
+                    self.prglock = true;
+                    let mut g = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+                    g.unlocked = false;
+                    g.program = false;
+                } else {
+                    let mut g = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+                    g.program = !self.prglock && (word & L0_PROG != 0);
+                }
+                word
+            }
+            L0_SR => {
+                let mask = u32::from(val) << shift;
+                let mut g = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+                if mask & L0_SR_EOP != 0 {
+                    g.eop = false;
+                }
+                if mask & L0_SR_WRPERR != 0 {
+                    g.wrprterr = false;
+                }
+                view.get(L0_SR) & !mask
+            }
+            _ => view.merged(offset, val, shift),
+        }
+    }
+
+    fn on_read(&mut self, _view: &mut Registers<&mut [u32]>, offset: u32, value: u32) -> u32 {
+        match offset {
+            L0_PECR => {
+                let mut v = value & !(L0_PELOCK | L0_PRGLOCK | L0_OPTLOCK);
+                if self.pelock {
+                    v |= L0_PELOCK;
+                }
+                if self.prglock {
+                    v |= L0_PRGLOCK;
+                }
+                if self.optlock {
+                    v |= L0_OPTLOCK;
+                }
+                v
+            }
+            L0_SR => {
+                let g = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+                let mut v = (value & !(L0_SR_EOP | L0_SR_WRPERR)) | L0_SR_ENDHV | L0_SR_READY;
+                if g.eop {
+                    v |= L0_SR_EOP;
+                }
+                if g.wrprterr {
+                    v |= L0_SR_WRPERR;
+                }
+                v
+            }
+            _ => value,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.pelock = true;
+        self.prglock = true;
+        self.optlock = true;
+        self.key_word = 0;
+        self.pe_step = 0;
+        self.prg_step = 0;
+        self.opt_step = 0;
+        let mut g = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        g.reset();
+    }
+}
+
+/// STM32L0 NVM / Flash controller (`RM0367 §3`).
+#[derive(Debug)]
+pub struct FlashL0 {
+    inner: RegisterFile<FlashL0Behavior>,
+}
+
+impl FlashL0 {
+    /// Construct an STM32L0 NVM controller from device tables.
+    #[must_use]
+    pub fn for_device<D: Device>(gate: Arc<Mutex<FlashGate>>) -> Self {
+        let def = D::peripheral("FLASH").expect("generated tables contain FLASH");
+        Self {
+            inner: RegisterFile::new(def, FlashL0Behavior::new(gate)),
+        }
+    }
+}
+
+impl Peripheral for FlashL0 {
+    fn ranges(&self) -> &[Region] {
+        self.inner.ranges()
+    }
+    fn read(&mut self, addr: u32) -> Result<u8, BusError> {
+        self.inner.read(addr)
+    }
+    fn write(&mut self, addr: u32, val: u8) -> Result<(), BusError> {
+        self.inner.write(addr, val)
+    }
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+    fn name(&self) -> &'static str {
+        "flash"
+    }
+}
+
+impl InterruptSource for FlashL0 {
+    fn exception_number(&self) -> Option<u8> {
+        self.inner.exception_number()
+    }
+    fn pending(&self) -> u32 {
+        self.inner.pending()
+    }
+    fn acknowledge(&mut self, lines: u32) {
+        self.inner.acknowledge(lines);
+    }
+}
+
 #[cfg(test)]
 mod f4_tests {
     use super::{FlashErase, FlashF4, FlashGate, Region, KEY1, KEY2};

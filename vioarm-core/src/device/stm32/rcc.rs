@@ -159,7 +159,22 @@ pub enum RccFamily {
     /// `CFGR2@0x20`, `PLL1CFGR@0x28` (3-bit `PLL1M[10:8]`), `PLL1DIVR@0x34`,
     /// `BDCR1@0xF0` (`LSEON@0`, `LSESYSEN@7`, `LSI1ON@26`, `LSI2ON@29`), `CSR@0xF4`.
     Wba,
+    /// L0 (RM0367 §7): `CR@0x00` (`HSION@0`/`HSIRDY@2`, `MSION@8`/`MSIRDY@9`,
+    /// `HSEON@16`/`HSERDY@17`, `PLLON@24`/`PLLRDY@25`), `ICSCR@0x04` (`MSIRANGE[15:13]`),
+    /// `CRRCR@0x08` (`HSI48ON@0`/`HSI48RDY@1`), `CFGR@0x0C` (`SW[1:0]`/`SWS[3:2]`/`PLLMUL`/`PLLDIV`),
+    /// `IOPENR@0x2C`, `CSR@0x50` (`LSION@0`/`LSIRDY@1`, `LSEON@8`/`LSERDY@9`, `RMVF@23`).
+    L0,
 }
+
+/// STM32L0 MSI frequency ladder by `ICSCR.MSIRANGE[15:13]` (RM0367 §7.3.2).
+const MSI_L0_HZ: [u32; 7] = [
+    65_536, 131_072, 262_144, 524_288, 1_048_576, 2_097_152, 4_194_304,
+];
+const MSI_L0_DEFAULT_HZ: u32 = MSI_L0_HZ[5]; // 2.097 MHz reset value (ICSCR = 0xB000)
+const L0_ICSCR_OFFSET: u32 = 0x04;
+const L0_CRRCR_OFFSET: u32 = 0x08;
+const L0_CFGR_OFFSET: u32 = 0x0C;
+const L0_CSR_OFFSET: u32 = 0x50;
 
 /// STM32U5 MSIS frequency table by `ICSCR1.MSISRANGE[31:28]` (RM0456 §11.8.2).
 const MSIS_U5_HZ: [u32; 16] = [
@@ -485,6 +500,8 @@ struct RccBehavior {
     pllsrc_l4: u32,
     /// U5 `ICSCR1.MSISRANGE[31:28]` (reset 4 = 4 MHz).
     msis_range_u5: u32,
+    msi_range_l0: u32,
+    pll_l0: (bool, u32, u32),
     /// U5 PLL1 parameters: `(pll1src, pll1m, pll1n, pll1r)`.
     pll_u5: (u32, u32, u32, u32),
     /// H5 `CR.HSIDIV[4:3]` exponent (`HSI = 64 MHz >> hsidiv_h5`).
@@ -522,6 +539,8 @@ impl Default for RccBehavior {
             msi_range_l4: MSI_L4_DEFAULT_RANGE,
             pllsrc_l4: 0,
             msis_range_u5: 4,
+            msi_range_l0: 5,
+            pll_l0: (false, 3, 2),
             pll_u5: (0, 1, 129, 2),
             hsidiv_h5: 0,
             pll_h5: (0, 0, 129, 2),
@@ -678,6 +697,19 @@ impl RccBehavior {
                         ref_ck.saturating_mul(n.max(1)) / r.max(1)
                     }
                     _ => msis,
+                }
+            }
+            RccFamily::L0 => {
+                let msi = MSI_L0_HZ[(self.msi_range_l0 as usize).min(MSI_L0_HZ.len() - 1)];
+                match self.sw {
+                    1 => HSI_F4_HZ,
+                    2 => hse,
+                    3 => {
+                        let (src_hse, mul, div) = self.pll_l0;
+                        let src = if src_hse { hse } else { HSI_F4_HZ };
+                        src.saturating_mul(mul.max(3)) / div.max(2)
+                    }
+                    _ => msi,
                 }
             }
             RccFamily::Wba => match self.sw {
@@ -1064,6 +1096,14 @@ impl Behavior for RccBehavior {
                     | pll2
                     | pll3;
             }
+            if self.family == RccFamily::L0 {
+                // RM0367 §7.3.1: HSION@0->HSIRDY@2, MSION@8->MSIRDY@9,
+                // HSEON@16->HSERDY@17, PLLON@24->PLLRDY@25.
+                let hsi = if value & (1 << 0) != 0 { 1 << 2 } else { 0 };
+                let msi = if value & (1 << 8) != 0 { 1 << 9 } else { 0 };
+                let rdy_mask = (1 << 2) | (1 << 9) | HSERDY | PLLRDY;
+                return (value & !rdy_mask) | hsi | msi | hse | pll;
+            }
             if self.family == RccFamily::Wba {
                 // RM0493 §12.8.1: HSION@8->HSIRDY@10, HSEON@16->HSERDY@17,
                 // PLL1ON@24->PLL1RDY@25 (no MSI, HSI48, SHSI, PLL2, or PLL3).
@@ -1120,6 +1160,23 @@ impl Behavior for RccBehavior {
             } else {
                 value & !LSIRDY
             }
+        } else if offset == L0_CRRCR_OFFSET && self.family == RccFamily::L0 {
+            // RM0367 §7.3.3: HSI48ON@0 -> HSI48RDY@1.
+            if value & (1 << 0) != 0 {
+                value | (1 << 1)
+            } else {
+                value & !(1 << 1)
+            }
+        } else if offset == L0_CSR_OFFSET && self.family == RccFamily::L0 {
+            // RM0367 §7.3.21: LSION@0 -> LSIRDY@1, LSEON@8 -> LSERDY@9.
+            let mut v = value & !((1 << 1) | (1 << 9));
+            if value & (1 << 0) != 0 && self.lsi_startup == 0 {
+                v |= 1 << 1;
+            }
+            if value & (1 << 8) != 0 {
+                v |= 1 << 9;
+            }
+            v
         } else if offset == U5_BDCR_OFFSET && self.family == RccFamily::Wba {
             // RM0493 §12.8.23: BDCR1 LSEON@0->LSERDY@1, LSESYSEN@7->LSESYSRDY@11,
             // LSI1ON@26->LSI1RDY@27, LSI2ON@29->LSI2RDY@30.
@@ -1327,6 +1384,37 @@ impl Behavior for RccBehavior {
                     self.push_sysclk();
                 }
             }
+            (RccFamily::L0, L0_ICSCR_OFFSET) => {
+                self.msi_range_l0 = (word >> 13) & 0x7;
+                self.push_sysclk();
+            }
+            (RccFamily::L0, L0_CFGR_OFFSET) => {
+                const L0_PLLMUL: [u32; 9] = [3, 4, 6, 8, 12, 16, 24, 32, 48];
+                self.sw = word & 0x3;
+                let hpre = decode_hpre((word >> 4) & 0xF);
+                let ppre1 = decode_ppre((word >> 8) & 0x7);
+                let ppre2 = decode_ppre((word >> 11) & 0x7);
+                let src_hse = word & (1 << 16) != 0;
+                let mul_idx = ((word >> 18) & 0xF) as usize;
+                let mul = *L0_PLLMUL.get(mul_idx).unwrap_or(&3);
+                let div = (((word >> 22) & 0x3) + 1).max(2);
+                self.pll_l0 = (src_hse, mul, div);
+                self.push(|clock| {
+                    clock.hpre = hpre;
+                    clock.ppre1 = ppre1;
+                    clock.ppre2 = ppre2;
+                });
+                self.push_sysclk();
+            }
+            (RccFamily::L0, L0_CSR_OFFSET) => {
+                let old = view.get(L0_CSR_OFFSET);
+                if old & (1 << 0) == 0 && word & (1 << 0) != 0 {
+                    self.lsi_startup = LSI_STARTUP_TICKS;
+                }
+                if word & CSR_G4_RMVF != 0 {
+                    return word & !(CSR_RESET_FLAGS | CSR_G4_RMVF);
+                }
+            }
             (RccFamily::U5 | RccFamily::Wba, U5_CFGR1_OFFSET) => {
                 self.sw = word & 0x3;
                 self.push_sysclk();
@@ -1427,6 +1515,7 @@ impl RccBehavior {
             RccFamily::F4 | RccFamily::G4 | RccFamily::L4 => CFGR_F4_OFFSET,
             RccFamily::H7 => CFGR_H7_OFFSET,
             RccFamily::G0 => CFGR_G0_OFFSET,
+            RccFamily::L0 => L0_CFGR_OFFSET,
             RccFamily::U5 | RccFamily::H5 | RccFamily::Wba => U5_CFGR1_OFFSET,
         }
     }
@@ -1474,6 +1563,13 @@ impl Rcc {
             RccFamily::Wba
         } else if has("RCC_PLL1CFGR") && has("RCC_CFGR1") {
             RccFamily::U5
+        } else if has("IOPENR")
+            && def
+                .registers
+                .iter()
+                .any(|r| r.name == "CFGR" && r.offset == L0_CFGR_OFFSET)
+        {
+            RccFamily::L0
         } else if has("IOPENR") {
             RccFamily::G0
         } else if has("PLLSAI1CFGR") {
@@ -1515,6 +1611,8 @@ impl Rcc {
                     } else {
                         0
                     },
+                    msi_range_l0: 5,
+                    pll_l0: (false, 3, 2),
                     hse_hz: if h7 {
                         HSE_H7_HZ
                     } else if family == RccFamily::Wba {
@@ -1553,6 +1651,7 @@ impl Rcc {
         let hsi_hz = match family {
             RccFamily::F1 => HSI_F1_HZ,
             RccFamily::F4 | RccFamily::G0 | RccFamily::G4 | RccFamily::Wba => HSI_F4_HZ,
+            RccFamily::L0 => MSI_L0_DEFAULT_HZ,
             RccFamily::L4 | RccFamily::U5 => MSI_L4_DEFAULT_HZ,
             RccFamily::H7 => HSI_H7_HZ,
             RccFamily::H5 => HSI_H7_HZ >> hsidiv_h5.min(3),

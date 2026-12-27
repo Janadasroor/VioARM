@@ -83,6 +83,7 @@ mod h7_audit_p2;
 mod hooks_coverage;
 mod host_channels;
 mod i2c_eeprom;
+mod l0_audit_p0a;
 mod l476_closeout;
 mod l4_audit_p0a;
 mod l4_audit_p0b;
