@@ -60,6 +60,12 @@ const GCMPH_U5_SHIFT: u32 = 13;
 const NPBLB_SHIFT: u32 = 20;
 /// U5 suspend registers (absent on classic tables).
 const SUSPR0: u32 = 0x40;
+/// v3/v4 (U5/H5/WBA) interrupt registers.
+const IER: u32 = 0x300;
+const ISR: u32 = 0x304;
+const ICR: u32 = 0x308;
+const ISR_CCF: u32 = 1 << 0;
+const ISR_RWEIF: u32 = 1 << 1;
 const MODE_ENC: u32 = 0;
 const MODE_KEYDERIV: u32 = 1;
 const MODE_DEC: u32 = 2;
@@ -686,7 +692,19 @@ impl Behavior for AesBehavior {
                 }
                 stored
             }
-            SR => view.get(SR), // flags clear through CR, never SR writes
+            SR | ISR => view.get(offset), // flags clear through CR or ICR
+            ICR => {
+                // v3/v4 (U5/H5/WBA): write-1-to-clear CCF@0 and RWEIF@1.
+                let lane = u32::from(val) << shift;
+                if lane & ISR_CCF != 0 {
+                    self.ccf = false;
+                }
+                if lane & ISR_RWEIF != 0 {
+                    self.rderr = false;
+                    self.wrerr = false;
+                }
+                0
+            }
             DINR => {
                 let lane = shift / 8;
                 self.din_acc |= u32::from(val) << shift;
@@ -759,6 +777,16 @@ impl Behavior for AesBehavior {
                 }
                 word
             }
+            ISR => {
+                let mut word = value & !(ISR_CCF | ISR_RWEIF);
+                if self.ccf {
+                    word |= ISR_CCF;
+                }
+                if self.rderr || self.wrerr {
+                    word |= ISR_RWEIF;
+                }
+                word
+            }
             DOUTR => {
                 // One pop per word read: the framework calls once per byte
                 // lane, so lanes share a counter and only the fourth pops.
@@ -791,8 +819,9 @@ impl Behavior for AesBehavior {
 
     fn pending(&self, view: &Registers<&[u32]>) -> u32 {
         let cr = view.get(CR);
-        let done = self.ccf && cr & CCFIE != 0;
-        let err = (self.rderr || self.wrerr) && cr & ERRIE != 0;
+        let ier = view.try_get(IER).unwrap_or(0);
+        let done = self.ccf && ((cr & CCFIE != 0) || (ier & ISR_CCF != 0));
+        let err = (self.rderr || self.wrerr) && ((cr & ERRIE != 0) || (ier & ISR_RWEIF != 0));
         u32::from(done || err)
     }
 

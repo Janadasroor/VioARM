@@ -55,6 +55,7 @@ pub mod octospi;
 pub mod opamp;
 /// STM32 OTFDEC peripheral.
 pub mod otfdec;
+pub mod pka;
 pub mod pwr;
 pub mod radio;
 pub mod rcc;

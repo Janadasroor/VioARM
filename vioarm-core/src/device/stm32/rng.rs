@@ -217,6 +217,9 @@ impl RngBehavior {
 pub struct Rng {
     inner: RegisterFile<RngBehavior>,
     irq_override: Option<u8>,
+    /// Noise-source control register (`RNG_NSCR@0x0C`) latch for chips whose
+    /// SVD omits `0x0C` (e.g. STM32WBA55, RM0493 §26.6.4).
+    nscr: u32,
 }
 impl Rng {
     /// A new `Rng` on another chip's device tables.
@@ -226,6 +229,7 @@ impl Rng {
         Self {
             inner: RegisterFile::new(def, Self::behavior_for(def)),
             irq_override: None,
+            nscr: 0x0003_FFFF,
         }
     }
 
@@ -303,6 +307,7 @@ impl Rng {
         Self {
             inner: RegisterFile::new(&DEF, Self::behavior_for(&DEF)),
             irq_override: None,
+            nscr: 0x0003_FFFF,
         }
     }
 }
@@ -311,12 +316,37 @@ impl Peripheral for Rng {
         self.inner.ranges()
     }
     fn read(&mut self, a: u32) -> Result<u8, BusError> {
-        self.inner.read(a)
+        match self.inner.read(a) {
+            Ok(b) => Ok(b),
+            Err(BusError::Reserved) => {
+                let off = a.wrapping_sub(self.inner.ranges()[0].base);
+                if (0x0C..0x10).contains(&off) {
+                    Ok(((self.nscr >> ((off - 0x0C) * 8)) & 0xFF) as u8)
+                } else {
+                    Err(BusError::Reserved)
+                }
+            }
+            Err(e) => Err(e),
+        }
     }
     fn write(&mut self, a: u32, v: u8) -> Result<(), BusError> {
-        self.inner.write(a, v)
+        match self.inner.write(a, v) {
+            Ok(()) => Ok(()),
+            Err(BusError::Reserved) => {
+                let off = a.wrapping_sub(self.inner.ranges()[0].base);
+                if (0x0C..0x10).contains(&off) {
+                    let shift = (off - 0x0C) * 8;
+                    self.nscr = (self.nscr & !(0xFF << shift)) | (u32::from(v) << shift);
+                    Ok(())
+                } else {
+                    Err(BusError::Reserved)
+                }
+            }
+            Err(e) => Err(e),
+        }
     }
     fn reset(&mut self) {
+        self.nscr = 0x0003_FFFF;
         self.inner.reset();
     }
     fn drive_inputs(&mut self, value: u32) {

@@ -1865,6 +1865,58 @@ impl Sai4 {
         }
     }
 
+    /// Manual STM32WBA55 `SAI1` at `0x4001_5400` (`SAI1_IRQn = 56`, omitted from
+    /// the Keil STM32WBA55 SVD but present in `stm32wba55xx.h`).
+    #[must_use]
+    pub fn new_wba_sai1() -> Self {
+        const fn rw(
+            name: &'static str,
+            offset: u32,
+            reset: u32,
+        ) -> crate::device::svd::RegisterDef {
+            crate::device::svd::RegisterDef {
+                name,
+                offset,
+                width: 32,
+                access: crate::device::svd::Access::ReadWrite,
+                reset,
+                fields: &[],
+            }
+        }
+        const WBA_SAI1_REGS: &[crate::device::svd::RegisterDef] = &[
+            rw("GCR", 0x00, 0),
+            rw("ACR1", 0x04, 0x40),
+            rw("ACR2", 0x08, 0),
+            rw("AFRCR", 0x0C, 0x07),
+            rw("ASLOTR", 0x10, 0),
+            rw("AIM", 0x14, 0),
+            rw("ASR", 0x18, 0x08),
+            rw("ACLRFR", 0x1C, 0),
+            rw("ADR", 0x20, 0),
+            rw("BCR1", 0x24, 0x40),
+            rw("BCR2", 0x28, 0),
+            rw("BFRCR", 0x2C, 0x07),
+            rw("BSLOTR", 0x30, 0),
+            rw("BIM", 0x34, 0),
+            rw("BSR", 0x38, 0x08),
+            rw("BCLRFR", 0x3C, 0),
+            rw("BDR", 0x40, 0),
+        ];
+        const WBA_SAI1_DEF: crate::device::svd::PeripheralDef = crate::device::svd::PeripheralDef {
+            name: "SAI1",
+            base: 0x4001_5400,
+            window: 0x400,
+            registers: WBA_SAI1_REGS,
+            irqs: &[crate::device::svd::IrqDef {
+                name: "SAI1",
+                number: 56,
+            }],
+        };
+        Self {
+            inner: RegisterFile::new(&WBA_SAI1_DEF, Sai4Behavior::default()),
+        }
+    }
+
     /// Stage received words for block `b` (0 = A, 1 = B): they stream
     /// into the RX FIFO on frame ticks (tests, debugger inject).
     pub fn inject_rx(&mut self, b: usize, words: &[u32]) {

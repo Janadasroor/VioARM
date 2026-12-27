@@ -797,7 +797,7 @@ impl Hash {
         let csr0 = def
             .registers
             .iter()
-            .find(|r| r.name == "CSR0")
+            .find(|r| r.name == "CSR0" || r.name == "HASH_CSR0")
             .map(|r| r.offset);
         Some(Self {
             inner: RegisterFile::new(

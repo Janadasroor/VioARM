@@ -2332,6 +2332,8 @@ fn m33_full_board<D: crate::device::svd::Device>(
                         } else if name == "TIM5" {
                             tim = tim.with_irq(48);
                         }
+                    } else if is_wba_rcc && name == "TIM3" {
+                        tim = tim.with_16bit();
                     }
                     mem.attach(Box::new(tim));
                 }
@@ -2638,11 +2640,17 @@ fn m33_full_board<D: crate::device::svd::Device>(
     if live("CRS") {
         mem.attach(Box::new(crate::device::stm32::crs::Crs::new_for::<D>()));
     }
-    if (is_h5_rcc || is_l5_rcc) && live("AES") {
+    if (is_h5_rcc || is_l5_rcc || is_wba_rcc) && live("AES") {
         mem.attach(Box::new(crate::device::stm32::aes::Aes::new_for::<D>()));
     }
-    if is_h5_rcc && live("SAES") {
+    if (is_h5_rcc || is_wba_rcc) && live("SAES") {
         mem.attach(Box::new(crate::device::stm32::aes::Aes::saes_for::<D>()));
+    }
+    if is_wba_rcc && live("PKA") {
+        mem.attach(Box::new(crate::device::stm32::pka::Pka::new_wba()));
+    }
+    if live("HSEM") {
+        mem.attach(Box::new(crate::device::stm32::hsem::Hsem::new_for::<D>()));
     }
     if (is_h5_rcc || is_l5_rcc) && (live("OTFDEC") || live("OTFDEC1")) {
         mem.attach(Box::new(
@@ -7071,6 +7079,9 @@ pub fn stm32wba55() -> BoardMemory {
         &[],
         crate::device::svd::stm32wba55::PERIPHERALS,
     );
+    if !mem.window_claimed(0x4001_5400) {
+        mem.attach(Box::new(crate::device::stm32::fmc::Sai4::new_wba_sai1()));
+    }
     if !mem.window_claimed(0x5800_0000) {
         mem.attach(Box::new(crate::device::stm32::ble::Ble::new_wba()));
     }
