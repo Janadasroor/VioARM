@@ -225,7 +225,13 @@ impl Rng {
     /// A new `Rng` on another chip's device tables.
     #[must_use]
     pub fn new_for<D: Device>() -> Self {
-        let def = D::peripheral("RNG").expect("RNG");
+        Self::for_name::<D>("RNG")
+    }
+
+    /// A named `Rng` instance (e.g. `RNG1`, `RNG2`) on another chip's device tables.
+    #[must_use]
+    pub fn for_name<D: Device>(name: &str) -> Self {
+        let def = D::peripheral(name).expect("RNG");
         Self {
             inner: RegisterFile::new(def, Self::behavior_for(def)),
             irq_override: None,

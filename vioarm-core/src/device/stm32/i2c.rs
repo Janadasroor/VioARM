@@ -800,7 +800,25 @@ impl I2c {
     /// A new `I2C4` on another chip's device tables.
     #[must_use]
     pub fn i2c4_for<D: Device>() -> Self {
-        let def = D::peripheral("I2C4").expect("generated tables contain I2C4");
+        Self::i2c_for::<D>("I2C4")
+    }
+
+    /// A new `I2C5` on another chip's device tables.
+    #[must_use]
+    pub fn i2c5_for<D: Device>() -> Self {
+        Self::i2c_for::<D>("I2C5")
+    }
+
+    /// A new `I2C6` on another chip's device tables.
+    #[must_use]
+    pub fn i2c6_for<D: Device>() -> Self {
+        Self::i2c_for::<D>("I2C6")
+    }
+
+    /// A named `I2C` instance on another chip's device tables.
+    #[must_use]
+    pub fn i2c_for<D: Device>(name: &str) -> Self {
+        let def = D::peripheral(name).expect("generated tables contain I2C");
         let new_gen = I2cBehavior::is_new_gen(def);
         let irq_override = Self::ev_er_override(def);
         Self {

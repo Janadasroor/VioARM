@@ -49,7 +49,7 @@ fn mp157_memory_map_and_dbgmcu_idcode() {
     }
     assert!(matches!(mem.read(0x0001_0000), Err(BusError::Reserved)));
     assert!(matches!(mem.read(0x1006_0000), Err(BusError::Reserved)));
-    assert!(matches!(mem.read(0x5400_1000), Err(BusError::Reserved)));
+    assert!(matches!(mem.read(0x5400_5000), Err(BusError::Reserved)));
 
     // DBGMCU@0x5008_1000 IDCODE DEV_ID = 0x500.
     let idcode = mem.read_word(0x5008_1000).unwrap();

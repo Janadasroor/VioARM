@@ -8260,6 +8260,196 @@ fn mp157_full_board() -> BoardMemory {
     ] {
         mem.attach(Box::new(GpioF4::at_in::<Stm32mp157>(base, n)));
     }
+
+    // P0b/P1: DMA1@0x4800_0000 + DMA2@0x4800_1000 + DMAMUX1@0x4800_2000 (16ch, no DMAMUX2/BDMA) + MDMA.
+    let dma = Arc::new(Mutex::new(Vec::new()));
+    let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
+    let dmamux_routes = Arc::new(Mutex::new(DmamuxRoutes::new()));
+    mem.set_dma_mailbox(dma.clone());
+    mem.attach(Box::new(
+        DmaF4::dma1_for::<Stm32mp157>(dma.clone())
+            .with_requests(dma_requests.clone(), 0)
+            .with_dmamux(dmamux_routes.clone(), 0),
+    ));
+    mem.attach(Box::new(
+        DmaF4::dma2_for::<Stm32mp157>(dma)
+            .with_requests(dma_requests.clone(), 1)
+            .with_dmamux(dmamux_routes.clone(), 1),
+    ));
+    mem.attach(Box::new(
+        Dmamux::new_for::<Stm32mp157>().with_routes(dmamux_routes),
+    ));
+    mem.attach(Box::new(Mdma::new_for::<Stm32mp157>()));
+
+    // USART1..3, UART4..5, USART6, UART7..8 (USART1 on APB5 has no DMAMUX1 route).
+    mem.attach(Box::new(Usart::for_name::<Stm32mp157>("USART1", "usart1")));
+    for (p, n, tx_req, rx_req) in [
+        ("USART2", "usart2", 44u8, 43u8),
+        ("USART3", "usart3", 46, 45),
+        ("UART4", "uart4", 64, 63),
+        ("UART5", "uart5", 66, 65),
+        ("USART6", "usart6", 72, 71),
+        ("UART7", "uart7", 80, 79),
+        ("UART8", "uart8", 82, 81),
+    ] {
+        mem.attach(Box::new(
+            Usart::for_name::<Stm32mp157>(p, n).with_dma_routed(
+                dma_requests.clone(),
+                DmaRequests::DMAMUX_BUS,
+                tx_req,
+                rx_req,
+            ),
+        ));
+    }
+
+    // SPI1..SPI6 (SPI v3; SPI6 on APB5 has no DMAMUX1 route).
+    mem.attach(Box::new(Spi::spi1_for::<Stm32mp157>().with_dma(
+        Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 38)),
+        Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 37)),
+    )));
+    mem.attach(Box::new(Spi::spi2_for::<Stm32mp157>().with_dma(
+        Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 40)),
+        Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 39)),
+    )));
+    mem.attach(Box::new(Spi::spi3_for::<Stm32mp157>().with_dma(
+        Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 62)),
+        Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 61)),
+    )));
+    mem.attach(Box::new(Spi::spi4_for::<Stm32mp157>().with_dma(
+        Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 84)),
+        Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 83)),
+    )));
+    mem.attach(Box::new(Spi::spi5_for::<Stm32mp157>().with_dma(
+        Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 86)),
+        Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 85)),
+    )));
+    mem.attach(Box::new(Spi::spi6_for::<Stm32mp157>()));
+
+    // I2C1..I2C6.
+    mem.attach(Box::new(I2c::for_device::<Stm32mp157>()));
+    mem.attach(Box::new(I2c::i2c2_for::<Stm32mp157>()));
+    mem.attach(Box::new(I2c::i2c3_for::<Stm32mp157>()));
+    mem.attach(Box::new(I2c::i2c4_for::<Stm32mp157>()));
+    mem.attach(Box::new(I2c::i2c5_for::<Stm32mp157>()));
+    mem.attach(Box::new(I2c::i2c6_for::<Stm32mp157>()));
+
+    // FDCAN1/2 + FDCAN_CCU + shared 10 KB message RAM at 0x4401_1000.
+    let fdcan = Arc::new(Mutex::new(FdcanMailbox::default()));
+    mem.set_fdcan_mailbox(fdcan.clone());
+    mem.attach(Box::new(FdcanRam::at(0x4401_1000, 0x2800)));
+    mem.attach(Box::new(
+        Fdcan::fdcan1_for::<Stm32mp157>(fdcan.clone()).with_msg_ram(0x4401_1000),
+    ));
+    mem.attach(Box::new(
+        Fdcan::fdcan2_for::<Stm32mp157>(fdcan).with_msg_ram(0x4401_1000),
+    ));
+    mem.attach(Box::new(Ccu::new_for::<Stm32mp157>()));
+
+    // TIM1..8, 12..17 + LPTIM1..5 + SAI1..4.
+    mem.attach(Box::new(Timer::tim1_for::<Stm32mp157>().with_dma_update(
+        dma_requests.clone(),
+        DmaRequests::DMAMUX_BUS,
+        15,
+    )));
+    mem.attach(Box::new(Timer::tim2_for::<Stm32mp157>().with_dma_update(
+        dma_requests.clone(),
+        DmaRequests::DMAMUX_BUS,
+        22,
+    )));
+    mem.attach(Box::new(Timer::tim3_for::<Stm32mp157>().with_dma_update(
+        dma_requests.clone(),
+        DmaRequests::DMAMUX_BUS,
+        27,
+    )));
+    mem.attach(Box::new(Timer::tim4_for::<Stm32mp157>().with_dma_update(
+        dma_requests.clone(),
+        DmaRequests::DMAMUX_BUS,
+        32,
+    )));
+    mem.attach(Box::new(Timer::tim5_for::<Stm32mp157>().with_dma_update(
+        dma_requests.clone(),
+        DmaRequests::DMAMUX_BUS,
+        59,
+    )));
+    mem.attach(Box::new(Timer::tim6_for::<Stm32mp157>().with_dma_update(
+        dma_requests.clone(),
+        DmaRequests::DMAMUX_BUS,
+        69,
+    )));
+    mem.attach(Box::new(Timer::tim7_for::<Stm32mp157>().with_dma_update(
+        dma_requests.clone(),
+        DmaRequests::DMAMUX_BUS,
+        70,
+    )));
+    mem.attach(Box::new(Timer::tim8_for::<Stm32mp157>().with_dma_update(
+        dma_requests.clone(),
+        DmaRequests::DMAMUX_BUS,
+        51,
+    )));
+    mem.attach(Box::new(Timer::tim12_for::<Stm32mp157>()));
+    mem.attach(Box::new(Timer::tim13_for::<Stm32mp157>()));
+    mem.attach(Box::new(Timer::tim14_for::<Stm32mp157>()));
+    mem.attach(Box::new(Timer::tim15_for::<Stm32mp157>().with_dma_update(
+        dma_requests.clone(),
+        DmaRequests::DMAMUX_BUS,
+        106,
+    )));
+    mem.attach(Box::new(Timer::tim16_for::<Stm32mp157>().with_dma_update(
+        dma_requests.clone(),
+        DmaRequests::DMAMUX_BUS,
+        110,
+    )));
+    mem.attach(Box::new(Timer::tim17_for::<Stm32mp157>().with_dma_update(
+        dma_requests.clone(),
+        DmaRequests::DMAMUX_BUS,
+        112,
+    )));
+    for name in ["LPTIM1", "LPTIM2", "LPTIM3", "LPTIM4", "LPTIM5"] {
+        mem.attach(Box::new(crate::device::stm32::lptim::Lptim::new_for::<
+            Stm32mp157,
+        >(name)));
+    }
+    for name in ["SAI1", "SAI2", "SAI3", "SAI4"] {
+        mem.attach(Box::new(Sai4::new_for_name::<Stm32mp157>(name)));
+    }
+
+    // ADC1/2 + ADC12_COMMON (H7-style v3 at 0x4800_3000..3300) + DAC1@0x4001_7000.
+    let adc_common = Arc::new(Mutex::new(AdcCommonState::default()));
+    mem.attach(Box::new(
+        Adc::adc1_for::<Stm32mp157>()
+            .with_common(adc_common.clone())
+            .with_analog_bus(mem.analog_handle())
+            .with_dma(dma_requests.clone(), DmaRequests::DMAMUX_BUS, 9),
+    ));
+    mem.attach(Box::new(
+        Adc::adc2_for::<Stm32mp157>()
+            .with_common(adc_common.clone())
+            .with_analog_bus(mem.analog_handle())
+            .with_dma(dma_requests.clone(), DmaRequests::DMAMUX_BUS, 10),
+    ));
+    mem.attach(Box::new(AdcCommon::adc12_common_for::<Stm32mp157>(
+        adc_common,
+    )));
+    mem.attach(Box::new(
+        Dac::dac_for::<Stm32mp157>("DAC1", "dac1")
+            .with_analog_bus(mem.analog_handle())
+            .with_dma_routes(
+                dma_requests,
+                &[(DmaRequests::DMAMUX_BUS, 67)],
+                &[(DmaRequests::DMAMUX_BUS, 68)],
+            ),
+    ));
+
+    // Dual crypto & CRC: RNG1/2, CRYP1/2, HASH1/2, CRC1/2.
+    mem.attach(Box::new(Rng::for_name::<Stm32mp157>("RNG1")));
+    mem.attach(Box::new(Rng::for_name::<Stm32mp157>("RNG2")));
+    mem.attach(Box::new(Cryp::for_name::<Stm32mp157>("CRYP1")));
+    mem.attach(Box::new(Cryp::for_name::<Stm32mp157>("CRYP2")));
+    mem.attach(Box::new(Hash::for_name::<Stm32mp157>("HASH1")));
+    mem.attach(Box::new(Hash::for_name::<Stm32mp157>("HASH2")));
+    mem.attach(Box::new(Crc::for_name::<Stm32mp157>("CRC1")));
+    mem.attach(Box::new(Crc::for_name::<Stm32mp157>("CRC2")));
+
     mem
 }
 

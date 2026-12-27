@@ -174,7 +174,9 @@ impl Ccu {
     /// peripheral.
     #[must_use]
     pub fn new_for<D: Device>() -> Self {
-        let def = D::peripheral("CAN_CCU").expect("generated tables contain CAN_CCU");
+        let def = D::peripheral("CAN_CCU")
+            .or_else(|| D::peripheral("FDCAN_CCU"))
+            .expect("generated tables contain CAN_CCU or FDCAN_CCU");
         Self {
             inner: RegisterFile::new(def, CcuBehavior::default()),
         }

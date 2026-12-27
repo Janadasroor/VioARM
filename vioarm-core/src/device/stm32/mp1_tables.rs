@@ -579,6 +579,820 @@ const IWDG_REGS: &[RegisterDef] = &[
     rw("EWCR", 0x14, 0),
 ];
 
+// ============================================================================
+// P0b/P1 Peripherals (RM0436 / stm32mp157cxx_cm4.h)
+// ============================================================================
+
+// DMA1@0x4800_0000 & DMA2@0x4800_1000 (8 streams each, F4/H7 stream layout).
+const DMA_REGS: &[RegisterDef] = &[
+    ro("LISR", 0x00, 0),
+    ro("HISR", 0x04, 0),
+    wo("LIFCR", 0x08),
+    wo("HIFCR", 0x0C),
+    rw("S0CR", 0x10, 0),
+    rw("S0NDTR", 0x14, 0),
+    rw("S0PAR", 0x18, 0),
+    rw("S0M0AR", 0x1C, 0),
+    rw("S0M1AR", 0x20, 0),
+    rw("S0FCR", 0x24, 0x21),
+    rw("S1CR", 0x28, 0),
+    rw("S1NDTR", 0x2C, 0),
+    rw("S1PAR", 0x30, 0),
+    rw("S1M0AR", 0x34, 0),
+    rw("S1M1AR", 0x38, 0),
+    rw("S1FCR", 0x3C, 0x21),
+    rw("S2CR", 0x40, 0),
+    rw("S2NDTR", 0x44, 0),
+    rw("S2PAR", 0x48, 0),
+    rw("S2M0AR", 0x4C, 0),
+    rw("S2M1AR", 0x50, 0),
+    rw("S2FCR", 0x54, 0x21),
+    rw("S3CR", 0x58, 0),
+    rw("S3NDTR", 0x5C, 0),
+    rw("S3PAR", 0x60, 0),
+    rw("S3M0AR", 0x64, 0),
+    rw("S3M1AR", 0x68, 0),
+    rw("S3FCR", 0x6C, 0x21),
+    rw("S4CR", 0x70, 0),
+    rw("S4NDTR", 0x74, 0),
+    rw("S4PAR", 0x78, 0),
+    rw("S4M0AR", 0x7C, 0),
+    rw("S4M1AR", 0x80, 0),
+    rw("S4FCR", 0x84, 0x21),
+    rw("S5CR", 0x88, 0),
+    rw("S5NDTR", 0x8C, 0),
+    rw("S5PAR", 0x90, 0),
+    rw("S5M0AR", 0x94, 0),
+    rw("S5M1AR", 0x98, 0),
+    rw("S5FCR", 0x9C, 0x21),
+    rw("S6CR", 0xA0, 0),
+    rw("S6NDTR", 0xA4, 0),
+    rw("S6PAR", 0xA8, 0),
+    rw("S6M0AR", 0xAC, 0),
+    rw("S6M1AR", 0xB0, 0),
+    rw("S6FCR", 0xB4, 0x21),
+    rw("S7CR", 0xB8, 0),
+    rw("S7NDTR", 0xBC, 0),
+    rw("S7PAR", 0xC0, 0),
+    rw("S7M0AR", 0xC4, 0),
+    rw("S7M1AR", 0xC8, 0),
+    rw("S7FCR", 0xCC, 0x21),
+];
+
+const DMA1_IRQS: &[IrqDef] = &[
+    IrqDef {
+        name: "DMA1_STR0",
+        number: 11,
+    },
+    IrqDef {
+        name: "DMA1_STR1",
+        number: 12,
+    },
+    IrqDef {
+        name: "DMA1_STR2",
+        number: 13,
+    },
+    IrqDef {
+        name: "DMA1_STR3",
+        number: 14,
+    },
+    IrqDef {
+        name: "DMA1_STR4",
+        number: 15,
+    },
+    IrqDef {
+        name: "DMA1_STR5",
+        number: 16,
+    },
+    IrqDef {
+        name: "DMA1_STR6",
+        number: 17,
+    },
+    IrqDef {
+        name: "DMA1_STR7",
+        number: 47,
+    },
+];
+
+const DMA2_IRQS: &[IrqDef] = &[
+    IrqDef {
+        name: "DMA2_STR0",
+        number: 56,
+    },
+    IrqDef {
+        name: "DMA2_STR1",
+        number: 57,
+    },
+    IrqDef {
+        name: "DMA2_STR2",
+        number: 58,
+    },
+    IrqDef {
+        name: "DMA2_STR3",
+        number: 59,
+    },
+    IrqDef {
+        name: "DMA2_STR4",
+        number: 60,
+    },
+    IrqDef {
+        name: "DMA2_STR5",
+        number: 68,
+    },
+    IrqDef {
+        name: "DMA2_STR6",
+        number: 69,
+    },
+    IrqDef {
+        name: "DMA2_STR7",
+        number: 70,
+    },
+];
+
+// DMAMUX1@0x4800_2000 (16 channels: 0..7 -> DMA1, 8..15 -> DMA2; 8 generators; IRQ 102).
+const DMAMUX1_REGS: &[RegisterDef] = &[
+    rw("C0CR", 0x00, 0),
+    rw("C1CR", 0x04, 0),
+    rw("C2CR", 0x08, 0),
+    rw("C3CR", 0x0C, 0),
+    rw("C4CR", 0x10, 0),
+    rw("C5CR", 0x14, 0),
+    rw("C6CR", 0x18, 0),
+    rw("C7CR", 0x1C, 0),
+    rw("C8CR", 0x20, 0),
+    rw("C9CR", 0x24, 0),
+    rw("C10CR", 0x28, 0),
+    rw("C11CR", 0x2C, 0),
+    rw("C12CR", 0x30, 0),
+    rw("C13CR", 0x34, 0),
+    rw("C14CR", 0x38, 0),
+    rw("C15CR", 0x3C, 0),
+    ro("CSR", 0x80, 0),
+    wo("CFR", 0x84),
+    rw("RG0CR", 0x100, 0),
+    rw("RG1CR", 0x104, 0),
+    rw("RG2CR", 0x108, 0),
+    rw("RG3CR", 0x10C, 0),
+    rw("RG4CR", 0x110, 0),
+    rw("RG5CR", 0x114, 0),
+    rw("RG6CR", 0x118, 0),
+    rw("RG7CR", 0x11C, 0),
+    ro("RGSR", 0x140, 0),
+    wo("RGCFR", 0x144),
+];
+
+const DMAMUX1_IRQS: &[IrqDef] = &[IrqDef {
+    name: "DMAMUX1_OVR",
+    number: 102,
+}];
+
+// MDMA@0x5800_0000 (IRQ 122).
+const MDMA_REGS: &[RegisterDef] = &[
+    ro("GISR0", 0x00, 0),
+    ro("C0ISR", 0x40, 0),
+    wo("C0IFCR", 0x44),
+    ro("C0ESR", 0x48, 0),
+    rw("C0CR", 0x4C, 0),
+    rw("C0TCR", 0x50, 0),
+    rw("C0BNDTR", 0x54, 0),
+    rw("C0SAR", 0x58, 0),
+    rw("C0DAR", 0x5C, 0),
+    rw("C0BRUR", 0x60, 0),
+    rw("C0LAR", 0x64, 0),
+    rw("C0TBR", 0x68, 0),
+    rw("C0MAR", 0x70, 0),
+    rw("C0MDR", 0x74, 0),
+];
+const MDMA_IRQS: &[IrqDef] = &[IrqDef {
+    name: "MDMA",
+    number: 122,
+}];
+
+// New-gen USART/UART (USART1-3, UART4-5, USART6, UART7-8).
+const USART_REGS: &[RegisterDef] = &[
+    rw("CR1", 0x00, 0),
+    rw("CR2", 0x04, 0),
+    rw("CR3", 0x08, 0),
+    rw("BRR", 0x0C, 0),
+    rw("GTPR", 0x10, 0),
+    rw("RTOR", 0x14, 0),
+    wo("RQR", 0x18),
+    ro("ISR", 0x1C, 0x0200_00C0),
+    wo("ICR", 0x20),
+    ro("RDR", 0x24, 0),
+    rw("TDR", 0x28, 0),
+    rw("PRESC", 0x2C, 0),
+];
+const USART1_IRQS: &[IrqDef] = &[IrqDef {
+    name: "USART1",
+    number: 37,
+}];
+const USART2_IRQS: &[IrqDef] = &[IrqDef {
+    name: "USART2",
+    number: 38,
+}];
+const USART3_IRQS: &[IrqDef] = &[IrqDef {
+    name: "USART3",
+    number: 39,
+}];
+const UART4_IRQS: &[IrqDef] = &[IrqDef {
+    name: "UART4",
+    number: 52,
+}];
+const UART5_IRQS: &[IrqDef] = &[IrqDef {
+    name: "UART5",
+    number: 53,
+}];
+const USART6_IRQS: &[IrqDef] = &[IrqDef {
+    name: "USART6",
+    number: 71,
+}];
+const UART7_IRQS: &[IrqDef] = &[IrqDef {
+    name: "UART7",
+    number: 82,
+}];
+const UART8_IRQS: &[IrqDef] = &[IrqDef {
+    name: "UART8",
+    number: 83,
+}];
+
+// SPI v3 (H7-style: CR1/CR2/CFG1/CFG2/IER/SR/IFCR/TXDR/RXDR) for SPI1..6.
+const SPI_V3_REGS: &[RegisterDef] = &[
+    rw("CR1", 0x00, 0),
+    rw("CR2", 0x04, 0),
+    rw("CFG1", 0x08, 0x0007_0007),
+    rw("CFG2", 0x0C, 0),
+    rw("IER", 0x10, 0),
+    ro("SR", 0x14, 0x0000_1002),
+    wo("IFCR", 0x18),
+    wo("TXDR", 0x20),
+    ro("RXDR", 0x30, 0),
+    rw("CRCPOLY", 0x40, 0x0000_0107),
+    ro("TXCRC", 0x44, 0),
+    ro("RXCRC", 0x48, 0),
+    rw("UDRDR", 0x4C, 0),
+    rw("I2SCFGR", 0x50, 0),
+];
+const SPI1_IRQS: &[IrqDef] = &[IrqDef {
+    name: "SPI1",
+    number: 35,
+}];
+const SPI2_IRQS: &[IrqDef] = &[IrqDef {
+    name: "SPI2",
+    number: 36,
+}];
+const SPI3_IRQS: &[IrqDef] = &[IrqDef {
+    name: "SPI3",
+    number: 51,
+}];
+const SPI4_IRQS: &[IrqDef] = &[IrqDef {
+    name: "SPI4",
+    number: 84,
+}];
+const SPI5_IRQS: &[IrqDef] = &[IrqDef {
+    name: "SPI5",
+    number: 85,
+}];
+const SPI6_IRQS: &[IrqDef] = &[IrqDef {
+    name: "SPI6",
+    number: 86,
+}];
+
+// New-gen I2C1..I2C6.
+const I2C_REGS: &[RegisterDef] = &[
+    rw("CR1", 0x00, 0),
+    rw("CR2", 0x04, 0),
+    rw("OAR1", 0x08, 0),
+    rw("OAR2", 0x0C, 0),
+    rw("TIMINGR", 0x10, 0),
+    rw("TIMEOUTR", 0x14, 0),
+    rw("ISR", 0x18, 0x0000_0001),
+    wo("ICR", 0x1C),
+    ro("PECR", 0x20, 0),
+    ro("RXDR", 0x24, 0),
+    rw("TXDR", 0x28, 0),
+];
+const I2C1_IRQS: &[IrqDef] = &[
+    IrqDef {
+        name: "I2C1_EV",
+        number: 31,
+    },
+    IrqDef {
+        name: "I2C1_ER",
+        number: 32,
+    },
+];
+const I2C2_IRQS: &[IrqDef] = &[
+    IrqDef {
+        name: "I2C2_EV",
+        number: 33,
+    },
+    IrqDef {
+        name: "I2C2_ER",
+        number: 34,
+    },
+];
+const I2C3_IRQS: &[IrqDef] = &[
+    IrqDef {
+        name: "I2C3_EV",
+        number: 72,
+    },
+    IrqDef {
+        name: "I2C3_ER",
+        number: 73,
+    },
+];
+const I2C4_IRQS: &[IrqDef] = &[
+    IrqDef {
+        name: "I2C4_EV",
+        number: 95,
+    },
+    IrqDef {
+        name: "I2C4_ER",
+        number: 96,
+    },
+];
+const I2C5_IRQS: &[IrqDef] = &[
+    IrqDef {
+        name: "I2C5_EV",
+        number: 107,
+    },
+    IrqDef {
+        name: "I2C5_ER",
+        number: 108,
+    },
+];
+const I2C6_IRQS: &[IrqDef] = &[
+    IrqDef {
+        name: "I2C6_EV",
+        number: 135,
+    },
+    IrqDef {
+        name: "I2C6_ER",
+        number: 136,
+    },
+];
+
+// FDCAN1@0x4400_E000, FDCAN2@0x4400_F000, FDCAN_CCU@0x4401_0000 (M_CAN H7 layout).
+const FDCAN_REGS: &[RegisterDef] = &[
+    ro("CREL", 0x00, 0x3214_1218),
+    ro("ENDN", 0x04, 0x8765_4321),
+    rw("DBTP", 0x0C, 0x0000_0A33),
+    rw("TEST", 0x10, 0),
+    rw("RWD", 0x14, 0),
+    rw("CCCR", 0x18, 0x0000_0001),
+    rw("NBTP", 0x1C, 0x0600_0A03),
+    rw("TSCC", 0x20, 0),
+    rw("TSCV", 0x24, 0),
+    rw("TOCC", 0x28, 0xFFFF_0000),
+    rw("TOCV", 0x2C, 0x0000_FFFF),
+    ro("ECR", 0x40, 0),
+    ro("PSR", 0x44, 0x0000_0707),
+    rw("TDCR", 0x48, 0),
+    rw("IR", 0x50, 0),
+    rw("IE", 0x54, 0),
+    rw("ILS", 0x58, 0),
+    rw("ILE", 0x5C, 0),
+    rw("GFC", 0x80, 0),
+    rw("SIDFC", 0x84, 0),
+    rw("XIDFC", 0x88, 0),
+    rw("XIDAM", 0x90, 0x1FFF_FFFF),
+    ro("HPMS", 0x94, 0),
+    rw("NDAT1", 0x98, 0),
+    rw("NDAT2", 0x9C, 0),
+    rw("RXF0C", 0xA0, 0),
+    ro("RXF0S", 0xA4, 0),
+    rw("RXF0A", 0xA8, 0),
+    rw("RXBC", 0xAC, 0),
+    rw("RXF1C", 0xB0, 0),
+    ro("RXF1S", 0xB4, 0),
+    rw("RXF1A", 0xB8, 0),
+    rw("RXESC", 0xBC, 0),
+    rw("TXBC", 0xC0, 0),
+    ro("TXFQS", 0xC4, 0),
+    rw("TXESC", 0xC8, 0),
+    ro("TXBRP", 0xCC, 0),
+    rw("TXBAR", 0xD0, 0),
+    rw("TXBCR", 0xD4, 0),
+    ro("TXBTO", 0xD8, 0),
+    ro("TXBCF", 0xDC, 0),
+    rw("TXBTIE", 0xE0, 0),
+    rw("TXBCIE", 0xE4, 0),
+    rw("TXEFC", 0xF0, 0),
+    ro("TXEFS", 0xF4, 0),
+    rw("TXEFA", 0xF8, 0),
+];
+const FDCAN1_IRQS: &[IrqDef] = &[
+    IrqDef {
+        name: "FDCAN1_IT0",
+        number: 19,
+    },
+    IrqDef {
+        name: "FDCAN1_IT1",
+        number: 21,
+    },
+];
+const FDCAN2_IRQS: &[IrqDef] = &[
+    IrqDef {
+        name: "FDCAN2_IT0",
+        number: 20,
+    },
+    IrqDef {
+        name: "FDCAN2_IT1",
+        number: 22,
+    },
+];
+
+const FDCAN_CCU_REGS: &[RegisterDef] = &[
+    ro("CREL", 0x00, 0x1114_1218),
+    rw("CCFG", 0x04, 0x0000_0004),
+    ro("CSTAT", 0x08, 0x0203_FFFF),
+    rw("CWD", 0x0C, 0),
+    rw("IR", 0x10, 0),
+    rw("IE", 0x14, 0),
+];
+const FDCAN_CCU_IRQS: &[IrqDef] = &[IrqDef {
+    name: "FDCAN_CAL",
+    number: 63,
+}];
+
+// Timers TIM1..8, 12..17.
+const TIM_REGS: &[RegisterDef] = &[
+    rw("CR1", 0x00, 0),
+    rw("CR2", 0x04, 0),
+    rw("SMCR", 0x08, 0),
+    rw("DIER", 0x0C, 0),
+    rw("SR", 0x10, 0),
+    wo("EGR", 0x14),
+    rw("CCMR1", 0x18, 0),
+    rw("CCMR2", 0x1C, 0),
+    rw("CCER", 0x20, 0),
+    rw("CNT", 0x24, 0),
+    rw("PSC", 0x28, 0),
+    rw("ARR", 0x2C, 0xFFFF),
+    rw("RCR", 0x30, 0),
+    rw("CCR1", 0x34, 0),
+    rw("CCR2", 0x38, 0),
+    rw("CCR3", 0x3C, 0),
+    rw("CCR4", 0x40, 0),
+    rw("BDTR", 0x44, 0),
+    rw("DCR", 0x48, 0),
+    rw("DMAR", 0x4C, 0),
+];
+const TIM1_IRQS: &[IrqDef] = &[
+    IrqDef {
+        name: "TIM1_BRK",
+        number: 24,
+    },
+    IrqDef {
+        name: "TIM1_UP",
+        number: 25,
+    },
+    IrqDef {
+        name: "TIM1_TRG_COM",
+        number: 26,
+    },
+    IrqDef {
+        name: "TIM1_CC",
+        number: 27,
+    },
+];
+const TIM2_IRQS: &[IrqDef] = &[IrqDef {
+    name: "TIM2",
+    number: 28,
+}];
+const TIM3_IRQS: &[IrqDef] = &[IrqDef {
+    name: "TIM3",
+    number: 29,
+}];
+const TIM4_IRQS: &[IrqDef] = &[IrqDef {
+    name: "TIM4",
+    number: 30,
+}];
+const TIM5_IRQS: &[IrqDef] = &[IrqDef {
+    name: "TIM5",
+    number: 50,
+}];
+const TIM6_IRQS: &[IrqDef] = &[IrqDef {
+    name: "TIM6",
+    number: 54,
+}];
+const TIM7_IRQS: &[IrqDef] = &[IrqDef {
+    name: "TIM7",
+    number: 55,
+}];
+const TIM8_IRQS: &[IrqDef] = &[
+    IrqDef {
+        name: "TIM8_BRK",
+        number: 43,
+    },
+    IrqDef {
+        name: "TIM8_UP",
+        number: 44,
+    },
+    IrqDef {
+        name: "TIM8_TRG_COM",
+        number: 45,
+    },
+    IrqDef {
+        name: "TIM8_CC",
+        number: 46,
+    },
+];
+const TIM12_IRQS: &[IrqDef] = &[IrqDef {
+    name: "TIM12",
+    number: 119,
+}];
+const TIM13_IRQS: &[IrqDef] = &[IrqDef {
+    name: "TIM13",
+    number: 130,
+}];
+const TIM14_IRQS: &[IrqDef] = &[IrqDef {
+    name: "TIM14",
+    number: 131,
+}];
+const TIM15_IRQS: &[IrqDef] = &[IrqDef {
+    name: "TIM15",
+    number: 116,
+}];
+const TIM16_IRQS: &[IrqDef] = &[IrqDef {
+    name: "TIM16",
+    number: 117,
+}];
+const TIM17_IRQS: &[IrqDef] = &[IrqDef {
+    name: "TIM17",
+    number: 118,
+}];
+
+// LPTIM1..LPTIM5.
+const LPTIM_REGS: &[RegisterDef] = &[
+    ro("ISR", 0x00, 0),
+    wo("ICR", 0x04),
+    rw("IER", 0x08, 0),
+    rw("CFGR", 0x0C, 0),
+    rw("CR", 0x10, 0),
+    rw("CMP", 0x14, 0),
+    rw("ARR", 0x18, 1),
+    ro("CNT", 0x1C, 0),
+    rw("CFGR2", 0x24, 0),
+];
+const LPTIM1_IRQS: &[IrqDef] = &[IrqDef {
+    name: "LPTIM1",
+    number: 93,
+}];
+const LPTIM2_IRQS: &[IrqDef] = &[IrqDef {
+    name: "LPTIM2",
+    number: 138,
+}];
+const LPTIM3_IRQS: &[IrqDef] = &[IrqDef {
+    name: "LPTIM3",
+    number: 139,
+}];
+const LPTIM4_IRQS: &[IrqDef] = &[IrqDef {
+    name: "LPTIM4",
+    number: 140,
+}];
+const LPTIM5_IRQS: &[IrqDef] = &[IrqDef {
+    name: "LPTIM5",
+    number: 141,
+}];
+
+// ADC1@0x4800_3000 (IRQ 18), ADC2@0x4800_3100 (IRQ 90), ADC12_COMMON@0x4800_3300 (H7-style v3).
+const ADC_V3_REGS: &[RegisterDef] = &[
+    rw("ISR", 0x00, 0),
+    rw("IER", 0x04, 0),
+    rw("CR", 0x08, 0x2000_0000),
+    rw("CFGR", 0x0C, 0x8000_0000),
+    rw("CFGR2", 0x10, 0),
+    rw("SMPR1", 0x14, 0),
+    rw("SMPR2", 0x18, 0),
+    rw("PCSEL", 0x1C, 0),
+    rw("LTR1", 0x20, 0),
+    rw("HTR1", 0x24, 0x03FF_FFFF),
+    rw("SQR1", 0x30, 0),
+    rw("SQR2", 0x34, 0),
+    rw("SQR3", 0x38, 0),
+    rw("SQR4", 0x3C, 0),
+    ro("DR", 0x40, 0),
+    rw("JSQR", 0x4C, 0),
+    rw("OFR1", 0x60, 0),
+    rw("OFR2", 0x64, 0),
+    rw("OFR3", 0x68, 0),
+    rw("OFR4", 0x6C, 0),
+    ro("JDR1", 0x80, 0),
+    ro("JDR2", 0x84, 0),
+    ro("JDR3", 0x88, 0),
+    ro("JDR4", 0x8C, 0),
+    rw("AWD2CR", 0xA0, 0),
+    rw("AWD3CR", 0xA4, 0),
+    rw("DIFSEL", 0xC0, 0),
+    rw("CALFACT", 0xC4, 0),
+    rw("CALFACT2", 0xC8, 0),
+];
+const ADC1_IRQS: &[IrqDef] = &[IrqDef {
+    name: "ADC1",
+    number: 18,
+}];
+const ADC2_IRQS: &[IrqDef] = &[IrqDef {
+    name: "ADC2",
+    number: 90,
+}];
+const ADC_COMMON_CCR_FIELDS: &[FieldDef] = &[f("DUAL", 0, 5, Access::ReadWrite)];
+const ADC_COMMON_REGS: &[RegisterDef] = &[
+    ro("CSR", 0x00, 0),
+    RegisterDef {
+        name: "CCR",
+        offset: 0x08,
+        width: 32,
+        access: Access::ReadWrite,
+        reset: 0,
+        fields: ADC_COMMON_CCR_FIELDS,
+    },
+    ro("CDR", 0x0C, 0),
+    ro("CDR2", 0x10, 0),
+];
+
+// DAC1@0x4001_7000 (IRQ 132).
+const DAC_REGS: &[RegisterDef] = &[
+    rw("CR", 0x00, 0),
+    wo("SWTRGR", 0x04),
+    rw("DHR12R1", 0x08, 0),
+    rw("DHR12L1", 0x0C, 0),
+    rw("DHR8R1", 0x10, 0),
+    rw("DHR12R2", 0x14, 0),
+    rw("DHR12L2", 0x18, 0),
+    rw("DHR8R2", 0x1C, 0),
+    rw("DHR12RD", 0x20, 0),
+    rw("DHR12LD", 0x24, 0),
+    rw("DHR8RD", 0x28, 0),
+    ro("DOR1", 0x2C, 0),
+    ro("DOR2", 0x30, 0),
+    rw("SR", 0x34, 0),
+    rw("CCR", 0x38, 0x0000_0000),
+    rw("MCR", 0x3C, 0),
+    rw("SHSR1", 0x40, 0),
+    rw("SHSR2", 0x44, 0),
+    rw("SHHR", 0x48, 0x0001_0001),
+    rw("SHRR", 0x4C, 0x0001_0001),
+];
+const DAC_IRQS: &[IrqDef] = &[IrqDef {
+    name: "DAC",
+    number: 132,
+}];
+
+// RNG1@0x5400_3000 (IRQ 133) & RNG2@0x4C00_3000 (IRQ 134).
+const RNG_REGS: &[RegisterDef] = &[
+    rw("CR", 0x00, 0),
+    rw("SR", 0x04, 0),
+    ro("DR", 0x08, 0),
+    ro("VERR", 0x3F4, 0x0000_0021),
+    ro("IPIDR", 0x3F8, 0x0017_0041),
+    ro("SIDR", 0x3FC, 0xA3C5_DD01),
+];
+const RNG1_IRQS: &[IrqDef] = &[IrqDef {
+    name: "RNG1",
+    number: 133,
+}];
+const RNG2_IRQS: &[IrqDef] = &[IrqDef {
+    name: "RNG2",
+    number: 134,
+}];
+
+// CRYP1@0x5400_1000 (IRQ 79) & CRYP2@0x4C00_5000 (IRQ 105).
+const CRYP_REGS: &[RegisterDef] = &[
+    rw("CR", 0x00, 0),
+    ro("SR", 0x04, 0x0000_0003),
+    rw("DIN", 0x08, 0),
+    ro("DOUT", 0x0C, 0),
+    rw("DMACR", 0x10, 0),
+    rw("IMSCR", 0x14, 0),
+    ro("RISR", 0x18, 0x0000_0001),
+    ro("MISR", 0x1C, 0),
+    wo("K0LR", 0x20),
+    wo("K0RR", 0x24),
+    wo("K1LR", 0x28),
+    wo("K1RR", 0x2C),
+    wo("K2LR", 0x30),
+    wo("K2RR", 0x34),
+    wo("K3LR", 0x38),
+    wo("K3RR", 0x3C),
+    rw("IV0LR", 0x40, 0),
+    rw("IV0RR", 0x44, 0),
+    rw("IV1LR", 0x48, 0),
+    rw("IV1RR", 0x4C, 0),
+    rw("CSGCMCCM0R", 0x50, 0),
+    rw("CSGCMCCM1R", 0x54, 0),
+    rw("CSGCMCCM2R", 0x58, 0),
+    rw("CSGCMCCM3R", 0x5C, 0),
+    rw("CSGCMCCM4R", 0x60, 0),
+    rw("CSGCMCCM5R", 0x64, 0),
+    rw("CSGCMCCM6R", 0x68, 0),
+    rw("CSGCMCCM7R", 0x6C, 0),
+    rw("CSGCM0R", 0x70, 0),
+    rw("CSGCM1R", 0x74, 0),
+    rw("CSGCM2R", 0x78, 0),
+    rw("CSGCM3R", 0x7C, 0),
+    rw("CSGCM4R", 0x80, 0),
+    rw("CSGCM5R", 0x84, 0),
+    rw("CSGCM6R", 0x88, 0),
+    rw("CSGCM7R", 0x8C, 0),
+];
+const CRYP1_IRQS: &[IrqDef] = &[IrqDef {
+    name: "CRYP1",
+    number: 79,
+}];
+const CRYP2_IRQS: &[IrqDef] = &[IrqDef {
+    name: "CRYP2",
+    number: 105,
+}];
+
+// HASH1@0x5400_2000 (IRQ 80) & HASH2@0x4C00_2000 (IRQ 106).
+const HASH_CR_FIELDS: &[FieldDef] = &[
+    f("ALGO0", 7, 1, Access::ReadWrite),
+    f("ALGO1", 18, 1, Access::ReadWrite),
+];
+const HASH_REGS: &[RegisterDef] = &[
+    RegisterDef {
+        name: "CR",
+        offset: 0x00,
+        width: 32,
+        access: Access::ReadWrite,
+        reset: 0,
+        fields: HASH_CR_FIELDS,
+    },
+    wo("DIN", 0x04),
+    rw("STR", 0x08, 0),
+    ro("HRA0", 0x0C, 0),
+    ro("HRA1", 0x10, 0),
+    ro("HRA2", 0x14, 0),
+    ro("HRA3", 0x18, 0),
+    ro("HRA4", 0x1C, 0),
+    rw("IMR", 0x20, 0),
+    rw("SR", 0x24, 0x0000_0001),
+    ro("HR0", 0x310, 0),
+    ro("HR1", 0x314, 0),
+    ro("HR2", 0x318, 0),
+    ro("HR3", 0x31C, 0),
+    ro("HR4", 0x320, 0),
+    ro("HR5", 0x324, 0),
+    ro("HR6", 0x328, 0),
+    ro("HR7", 0x32C, 0),
+];
+const HASH1_IRQS: &[IrqDef] = &[IrqDef {
+    name: "HASH1",
+    number: 80,
+}];
+const HASH2_IRQS: &[IrqDef] = &[IrqDef {
+    name: "HASH2",
+    number: 106,
+}];
+
+// CRC1@0x5800_9000 & CRC2@0x4C00_4000.
+const CRC_REGS: &[RegisterDef] = &[
+    rw("DR", 0x00, 0xFFFF_FFFF),
+    rw("IDR", 0x04, 0),
+    rw("CR", 0x08, 0),
+    rw("INIT", 0x10, 0xFFFF_FFFF),
+    rw("POL", 0x14, 0x04C1_1DB7),
+];
+
+// SAI1..SAI4.
+const SAI_REGS: &[RegisterDef] = &[
+    rw("GCR", 0x00, 0),
+    rw("ACR1", 0x04, 0x40),
+    rw("ACR2", 0x08, 0),
+    rw("AFRCR", 0x0C, 0x07),
+    rw("ASLOTR", 0x10, 0),
+    rw("AIM", 0x14, 0),
+    ro("ASR", 0x18, 0x08),
+    wo("ACLRFR", 0x1C),
+    rw("ADR", 0x20, 0),
+    rw("BCR1", 0x24, 0x40),
+    rw("BCR2", 0x28, 0),
+    rw("BFRCR", 0x2C, 0x07),
+    rw("BSLOTR", 0x30, 0),
+    rw("BIM", 0x34, 0),
+    ro("BSR", 0x38, 0x08),
+    wo("BCLRFR", 0x3C),
+    rw("BDR", 0x40, 0),
+];
+const SAI1_IRQS: &[IrqDef] = &[IrqDef {
+    name: "SAI1",
+    number: 87,
+}];
+const SAI2_IRQS: &[IrqDef] = &[IrqDef {
+    name: "SAI2",
+    number: 91,
+}];
+const SAI3_IRQS: &[IrqDef] = &[IrqDef {
+    name: "SAI3",
+    number: 114,
+}];
+const SAI4_IRQS: &[IrqDef] = &[IrqDef {
+    name: "SAI4",
+    number: 146,
+}];
+
 const PERIPHERALS: &[PeripheralDef] = &[
     PeripheralDef {
         name: "RCC",
@@ -747,6 +1561,440 @@ const PERIPHERALS: &[PeripheralDef] = &[
         window: 0x0400,
         registers: IWDG_REGS,
         irqs: &[],
+    },
+    PeripheralDef {
+        name: "DMA1",
+        base: 0x4800_0000,
+        window: 0x0400,
+        registers: DMA_REGS,
+        irqs: DMA1_IRQS,
+    },
+    PeripheralDef {
+        name: "DMA2",
+        base: 0x4800_1000,
+        window: 0x0400,
+        registers: DMA_REGS,
+        irqs: DMA2_IRQS,
+    },
+    PeripheralDef {
+        name: "DMAMUX1",
+        base: 0x4800_2000,
+        window: 0x0400,
+        registers: DMAMUX1_REGS,
+        irqs: DMAMUX1_IRQS,
+    },
+    PeripheralDef {
+        name: "MDMA",
+        base: 0x5800_0000,
+        window: 0x1000,
+        registers: MDMA_REGS,
+        irqs: MDMA_IRQS,
+    },
+    PeripheralDef {
+        name: "USART1",
+        base: 0x5C00_0000,
+        window: 0x0400,
+        registers: USART_REGS,
+        irqs: USART1_IRQS,
+    },
+    PeripheralDef {
+        name: "USART2",
+        base: 0x4000_E000,
+        window: 0x0400,
+        registers: USART_REGS,
+        irqs: USART2_IRQS,
+    },
+    PeripheralDef {
+        name: "USART3",
+        base: 0x4000_F000,
+        window: 0x0400,
+        registers: USART_REGS,
+        irqs: USART3_IRQS,
+    },
+    PeripheralDef {
+        name: "UART4",
+        base: 0x4001_0000,
+        window: 0x0400,
+        registers: USART_REGS,
+        irqs: UART4_IRQS,
+    },
+    PeripheralDef {
+        name: "UART5",
+        base: 0x4001_1000,
+        window: 0x0400,
+        registers: USART_REGS,
+        irqs: UART5_IRQS,
+    },
+    PeripheralDef {
+        name: "USART6",
+        base: 0x4400_3000,
+        window: 0x0400,
+        registers: USART_REGS,
+        irqs: USART6_IRQS,
+    },
+    PeripheralDef {
+        name: "UART7",
+        base: 0x4001_8000,
+        window: 0x0400,
+        registers: USART_REGS,
+        irqs: UART7_IRQS,
+    },
+    PeripheralDef {
+        name: "UART8",
+        base: 0x4001_9000,
+        window: 0x0400,
+        registers: USART_REGS,
+        irqs: UART8_IRQS,
+    },
+    PeripheralDef {
+        name: "SPI1",
+        base: 0x4400_4000,
+        window: 0x0400,
+        registers: SPI_V3_REGS,
+        irqs: SPI1_IRQS,
+    },
+    PeripheralDef {
+        name: "SPI2",
+        base: 0x4000_B000,
+        window: 0x0400,
+        registers: SPI_V3_REGS,
+        irqs: SPI2_IRQS,
+    },
+    PeripheralDef {
+        name: "SPI3",
+        base: 0x4000_C000,
+        window: 0x0400,
+        registers: SPI_V3_REGS,
+        irqs: SPI3_IRQS,
+    },
+    PeripheralDef {
+        name: "SPI4",
+        base: 0x4400_5000,
+        window: 0x0400,
+        registers: SPI_V3_REGS,
+        irqs: SPI4_IRQS,
+    },
+    PeripheralDef {
+        name: "SPI5",
+        base: 0x4400_9000,
+        window: 0x0400,
+        registers: SPI_V3_REGS,
+        irqs: SPI5_IRQS,
+    },
+    PeripheralDef {
+        name: "SPI6",
+        base: 0x5C00_1000,
+        window: 0x0400,
+        registers: SPI_V3_REGS,
+        irqs: SPI6_IRQS,
+    },
+    PeripheralDef {
+        name: "I2C1",
+        base: 0x4001_2000,
+        window: 0x0400,
+        registers: I2C_REGS,
+        irqs: I2C1_IRQS,
+    },
+    PeripheralDef {
+        name: "I2C2",
+        base: 0x4001_3000,
+        window: 0x0400,
+        registers: I2C_REGS,
+        irqs: I2C2_IRQS,
+    },
+    PeripheralDef {
+        name: "I2C3",
+        base: 0x4001_4000,
+        window: 0x0400,
+        registers: I2C_REGS,
+        irqs: I2C3_IRQS,
+    },
+    PeripheralDef {
+        name: "I2C4",
+        base: 0x5C00_2000,
+        window: 0x0400,
+        registers: I2C_REGS,
+        irqs: I2C4_IRQS,
+    },
+    PeripheralDef {
+        name: "I2C5",
+        base: 0x4001_5000,
+        window: 0x0400,
+        registers: I2C_REGS,
+        irqs: I2C5_IRQS,
+    },
+    PeripheralDef {
+        name: "I2C6",
+        base: 0x5C00_9000,
+        window: 0x0400,
+        registers: I2C_REGS,
+        irqs: I2C6_IRQS,
+    },
+    PeripheralDef {
+        name: "FDCAN1",
+        base: 0x4400_E000,
+        window: 0x0400,
+        registers: FDCAN_REGS,
+        irqs: FDCAN1_IRQS,
+    },
+    PeripheralDef {
+        name: "FDCAN2",
+        base: 0x4400_F000,
+        window: 0x0400,
+        registers: FDCAN_REGS,
+        irqs: FDCAN2_IRQS,
+    },
+    PeripheralDef {
+        name: "FDCAN_CCU",
+        base: 0x4401_0000,
+        window: 0x0400,
+        registers: FDCAN_CCU_REGS,
+        irqs: FDCAN_CCU_IRQS,
+    },
+    PeripheralDef {
+        name: "TIM1",
+        base: 0x4400_0000,
+        window: 0x0400,
+        registers: TIM_REGS,
+        irqs: TIM1_IRQS,
+    },
+    PeripheralDef {
+        name: "TIM2",
+        base: 0x4000_0000,
+        window: 0x0400,
+        registers: TIM_REGS,
+        irqs: TIM2_IRQS,
+    },
+    PeripheralDef {
+        name: "TIM3",
+        base: 0x4000_1000,
+        window: 0x0400,
+        registers: TIM_REGS,
+        irqs: TIM3_IRQS,
+    },
+    PeripheralDef {
+        name: "TIM4",
+        base: 0x4000_2000,
+        window: 0x0400,
+        registers: TIM_REGS,
+        irqs: TIM4_IRQS,
+    },
+    PeripheralDef {
+        name: "TIM5",
+        base: 0x4000_3000,
+        window: 0x0400,
+        registers: TIM_REGS,
+        irqs: TIM5_IRQS,
+    },
+    PeripheralDef {
+        name: "TIM6",
+        base: 0x4000_4000,
+        window: 0x0400,
+        registers: TIM_REGS,
+        irqs: TIM6_IRQS,
+    },
+    PeripheralDef {
+        name: "TIM7",
+        base: 0x4000_5000,
+        window: 0x0400,
+        registers: TIM_REGS,
+        irqs: TIM7_IRQS,
+    },
+    PeripheralDef {
+        name: "TIM8",
+        base: 0x4400_1000,
+        window: 0x0400,
+        registers: TIM_REGS,
+        irqs: TIM8_IRQS,
+    },
+    PeripheralDef {
+        name: "TIM12",
+        base: 0x4000_6000,
+        window: 0x0400,
+        registers: TIM_REGS,
+        irqs: TIM12_IRQS,
+    },
+    PeripheralDef {
+        name: "TIM13",
+        base: 0x4000_7000,
+        window: 0x0400,
+        registers: TIM_REGS,
+        irqs: TIM13_IRQS,
+    },
+    PeripheralDef {
+        name: "TIM14",
+        base: 0x4000_8000,
+        window: 0x0400,
+        registers: TIM_REGS,
+        irqs: TIM14_IRQS,
+    },
+    PeripheralDef {
+        name: "TIM15",
+        base: 0x4400_6000,
+        window: 0x0400,
+        registers: TIM_REGS,
+        irqs: TIM15_IRQS,
+    },
+    PeripheralDef {
+        name: "TIM16",
+        base: 0x4400_7000,
+        window: 0x0400,
+        registers: TIM_REGS,
+        irqs: TIM16_IRQS,
+    },
+    PeripheralDef {
+        name: "TIM17",
+        base: 0x4400_8000,
+        window: 0x0400,
+        registers: TIM_REGS,
+        irqs: TIM17_IRQS,
+    },
+    PeripheralDef {
+        name: "LPTIM1",
+        base: 0x4000_9000,
+        window: 0x0400,
+        registers: LPTIM_REGS,
+        irqs: LPTIM1_IRQS,
+    },
+    PeripheralDef {
+        name: "LPTIM2",
+        base: 0x5002_1000,
+        window: 0x0400,
+        registers: LPTIM_REGS,
+        irqs: LPTIM2_IRQS,
+    },
+    PeripheralDef {
+        name: "LPTIM3",
+        base: 0x5002_2000,
+        window: 0x0400,
+        registers: LPTIM_REGS,
+        irqs: LPTIM3_IRQS,
+    },
+    PeripheralDef {
+        name: "LPTIM4",
+        base: 0x5002_3000,
+        window: 0x0400,
+        registers: LPTIM_REGS,
+        irqs: LPTIM4_IRQS,
+    },
+    PeripheralDef {
+        name: "LPTIM5",
+        base: 0x5002_4000,
+        window: 0x0400,
+        registers: LPTIM_REGS,
+        irqs: LPTIM5_IRQS,
+    },
+    PeripheralDef {
+        name: "ADC1",
+        base: 0x4800_3000,
+        window: 0x0100,
+        registers: ADC_V3_REGS,
+        irqs: ADC1_IRQS,
+    },
+    PeripheralDef {
+        name: "ADC2",
+        base: 0x4800_3100,
+        window: 0x0100,
+        registers: ADC_V3_REGS,
+        irqs: ADC2_IRQS,
+    },
+    PeripheralDef {
+        name: "ADC12_Common",
+        base: 0x4800_3300,
+        window: 0x0100,
+        registers: ADC_COMMON_REGS,
+        irqs: &[],
+    },
+    PeripheralDef {
+        name: "DAC1",
+        base: 0x4001_7000,
+        window: 0x0400,
+        registers: DAC_REGS,
+        irqs: DAC_IRQS,
+    },
+    PeripheralDef {
+        name: "RNG1",
+        base: 0x5400_3000,
+        window: 0x0400,
+        registers: RNG_REGS,
+        irqs: RNG1_IRQS,
+    },
+    PeripheralDef {
+        name: "RNG2",
+        base: 0x4C00_3000,
+        window: 0x0400,
+        registers: RNG_REGS,
+        irqs: RNG2_IRQS,
+    },
+    PeripheralDef {
+        name: "CRYP1",
+        base: 0x5400_1000,
+        window: 0x0400,
+        registers: CRYP_REGS,
+        irqs: CRYP1_IRQS,
+    },
+    PeripheralDef {
+        name: "CRYP2",
+        base: 0x4C00_5000,
+        window: 0x0400,
+        registers: CRYP_REGS,
+        irqs: CRYP2_IRQS,
+    },
+    PeripheralDef {
+        name: "HASH1",
+        base: 0x5400_2000,
+        window: 0x0400,
+        registers: HASH_REGS,
+        irqs: HASH1_IRQS,
+    },
+    PeripheralDef {
+        name: "HASH2",
+        base: 0x4C00_2000,
+        window: 0x0400,
+        registers: HASH_REGS,
+        irqs: HASH2_IRQS,
+    },
+    PeripheralDef {
+        name: "CRC1",
+        base: 0x5800_9000,
+        window: 0x0400,
+        registers: CRC_REGS,
+        irqs: &[],
+    },
+    PeripheralDef {
+        name: "CRC2",
+        base: 0x4C00_4000,
+        window: 0x0400,
+        registers: CRC_REGS,
+        irqs: &[],
+    },
+    PeripheralDef {
+        name: "SAI1",
+        base: 0x4400_A000,
+        window: 0x0400,
+        registers: SAI_REGS,
+        irqs: SAI1_IRQS,
+    },
+    PeripheralDef {
+        name: "SAI2",
+        base: 0x4400_B000,
+        window: 0x0400,
+        registers: SAI_REGS,
+        irqs: SAI2_IRQS,
+    },
+    PeripheralDef {
+        name: "SAI3",
+        base: 0x4400_C000,
+        window: 0x0400,
+        registers: SAI_REGS,
+        irqs: SAI3_IRQS,
+    },
+    PeripheralDef {
+        name: "SAI4",
+        base: 0x5002_7000,
+        window: 0x0400,
+        registers: SAI_REGS,
+        irqs: SAI4_IRQS,
     },
 ];
 

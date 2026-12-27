@@ -100,6 +100,7 @@ mod m33_boards;
 mod m3_cycle;
 mod micropython_repl;
 mod mp1_audit_p0a;
+mod mp1_audit_p0b_p1;
 mod radio_peer;
 mod real_firmware;
 mod rng_smoke;

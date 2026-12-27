@@ -790,7 +790,13 @@ impl Hash {
     /// unsupported generation (the window stays a latch then).
     #[must_use]
     pub fn new_for_opt<D: Device>() -> Option<Self> {
-        let def = D::peripheral("HASH")?;
+        Self::for_name_opt::<D>("HASH")
+    }
+
+    /// A named `HASH` instance (e.g. `HASH1`, `HASH2`) if present and supported.
+    #[must_use]
+    pub fn for_name_opt<D: Device>(name: &str) -> Option<Self> {
+        let def = D::peripheral(name)?;
         if !Self::layout_matches(def) {
             return None;
         }
@@ -819,6 +825,12 @@ impl Hash {
     #[must_use]
     pub fn new_for<D: Device>() -> Self {
         Self::new_for_opt::<D>().expect("supported HASH tables")
+    }
+
+    /// A named `HASH` instance (e.g. `HASH1`, `HASH2`) on a chip's tables.
+    #[must_use]
+    pub fn for_name<D: Device>(name: &str) -> Self {
+        Self::for_name_opt::<D>(name).expect("supported HASH tables")
     }
 
     /// Override the NVIC IRQ number (e.g. STM32F7 `HASH_RNG` = IRQ 80).

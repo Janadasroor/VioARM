@@ -289,7 +289,13 @@ impl Crc {
     /// A new `CRC` at its SVD base, sharing no mailbox.
     #[must_use]
     pub fn new_for<D: Device>() -> Self {
-        let def = D::peripheral("CRC").expect("generated tables contain CRC");
+        Self::for_name::<D>("CRC")
+    }
+
+    /// A named `CRC` instance (e.g. `CRC1`, `CRC2`) at its SVD base.
+    #[must_use]
+    pub fn for_name<D: Device>(name: &str) -> Self {
+        let def = D::peripheral(name).expect("generated tables contain CRC");
         // Plain names plus `CRC_`-prefixed variants (WBA-style tables).
         let off = |names: &[&str], fb: u32| {
             names

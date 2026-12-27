@@ -410,7 +410,13 @@ impl Cryp {
     /// peripheral.
     #[must_use]
     pub fn new_for<D: Device>() -> Self {
-        let def = D::peripheral("CRYP").expect("generated tables contain CRYP");
+        Self::for_name::<D>("CRYP")
+    }
+
+    /// A named `CRYP` instance (e.g. `CRYP1`, `CRYP2`) on another chip's device tables.
+    #[must_use]
+    pub fn for_name<D: Device>(name: &str) -> Self {
+        let def = D::peripheral(name).expect("generated tables contain CRYP");
         Self {
             inner: RegisterFile::new(def, CrypBehavior::default()),
         }
