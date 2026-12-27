@@ -6805,10 +6805,70 @@ pub fn stm32u575() -> BoardMemory {
 pub const STM32_WB55_FLASH_LEN: u32 = 0x0010_0000;
 /// STM32WB55 RAM length in bytes.
 pub const STM32_WB55_RAM_LEN: u32 = 0x0004_0000;
+/// Build an STM32WB55 (Cortex-M4, RM0434) board from static `Stm32wb` tables:
+/// 1 MB single-bank 4 KB-page Flash at `0x0800_0000`, 256 KB contiguous
+/// SRAM1+SRAM2a+SRAM2b at `0x2000_0000`, `GPIOA..E,H` with `BRR`,
+/// `RCC@0x5800_0000` (32 MHz HSE, HSI48, LSI2, EXTCFGR), `PWR@0x5800_0400`,
+/// `FLASH@0x5800_4000`, `SYSCFG@0x4001_0000`, `EXTI@0x5800_0800` (WL/WB layout),
+/// `DBGMCU@0xE004_2000` (`DEV_ID 0x495`), `RTC` v2 (20 BKP), `WWDG`/`IWDG`/`CRC`,
+/// `HSEM@0x5800_1400` (32 semaphores), and `IPCC@0x5800_0C00`.
+fn wb55_full_board() -> BoardMemory {
+    use crate::device::stm32::ipcc::Ipcc;
+    use crate::device::stm32::wb_tables::Stm32wb;
+
+    let backing = FlatMemory::with_layout(
+        &[FLASH, STM32_MAIN_FLASH, RAM],
+        &[
+            STM32_WB55_FLASH_LEN,
+            STM32_WB55_FLASH_LEN,
+            STM32_WB55_RAM_LEN,
+        ],
+    );
+    let gate = Arc::new(Mutex::new(FlashGate::new(
+        Region::new(STM32_MAIN_FLASH, STM32_WB55_FLASH_LEN),
+        4096,
+    )));
+    let mut mem = SystemMemory::new(backing);
+    mem.set_flash_gate(gate.clone());
+    let clock = ClockState::shared();
+    mem.set_clock(clock.clone());
+
+    mem.attach(Box::new(FlashL4::for_device::<Stm32wb>(gate)));
+    mem.attach(Box::new(Rcc::for_device::<Stm32wb>().with_clock(clock)));
+    mem.attach(Box::new(
+        Pwr::new_for::<Stm32wb>().with_vdd(mem.vdd_handle()),
+    ));
+    mem.attach(Box::new(Syscfg::for_device::<Stm32wb>()));
+    mem.attach(Box::new(Exti::for_device::<Stm32wb>()));
+    mem.attach(Box::new(Dbgmcu::new_for::<Stm32wb>(0x1000_6495)));
+    mem.attach(Box::new(Rtc::new_for::<Stm32wb>()));
+    let wdg_reset = Arc::new(Mutex::new(false));
+    mem.set_watchdog_reset(wdg_reset.clone());
+    mem.attach(Box::new(Iwdg::for_device::<Stm32wb>(wdg_reset.clone())));
+    mem.attach(Box::new(Wwdg::for_device::<Stm32wb>(wdg_reset)));
+    mem.attach(Box::new(Crc::new_for::<Stm32wb>()));
+    mem.attach(Box::new(
+        crate::device::stm32::hsem::Hsem::new_for::<Stm32wb>(),
+    ));
+    mem.attach(Box::new(Ipcc::new_for::<Stm32wb>()));
+
+    for (base, dev_name) in [
+        (0x4800_0000, "gpioa"),
+        (0x4800_0400, "gpiob"),
+        (0x4800_0800, "gpioc"),
+        (0x4800_0C00, "gpiod"),
+        (0x4800_1000, "gpioe"),
+        (0x4800_1C00, "gpioh"),
+    ] {
+        mem.attach(Box::new(GpioF4::at_in::<Stm32wb>(base, dev_name)));
+    }
+    mem
+}
+
 #[must_use]
-/// Construct the `stm32wb55` (M3/M4) board memory: flash/RAM regions plus its peripheral set.
+/// Construct the `stm32wb55` (Cortex-M4, dual-core BLE/802.15.4) board memory.
 pub fn stm32wb55() -> BoardMemory {
-    stm32l476()
+    wb55_full_board()
 }
 /// STM32F098 flash length in bytes.
 pub const STM32_F098_FLASH_LEN: u32 = 0x0004_0000;

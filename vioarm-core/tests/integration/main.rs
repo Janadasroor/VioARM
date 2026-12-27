@@ -119,6 +119,7 @@ mod usb_cdc_enumeration;
 mod usb_host_enumeration;
 mod usb_host_hid_split;
 mod variant_sizes;
+mod wb_audit_p0a;
 mod wba_audit_p0a;
 mod wba_audit_p0b_p1;
 mod wdg_reset;

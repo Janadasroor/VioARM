@@ -81,6 +81,7 @@ pub mod usb;
 pub mod usb_fs;
 pub mod vrefbuf;
 pub mod watchdog;
+pub mod wb_tables;
 pub mod wl_tables;
 
 /// STM32F103 (medium-density) peripheral base addresses, from the SVD.

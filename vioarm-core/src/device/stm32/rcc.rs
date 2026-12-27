@@ -1202,11 +1202,20 @@ impl Behavior for RccBehavior {
             || (offset == 0x74 && self.family == RccFamily::H7)
         {
             // LSI ready follows LSION after the modeled startup delay.
-            if value & LSION != 0 && self.lsi_startup == 0 {
+            let mut out = if value & LSION != 0 && self.lsi_startup == 0 {
                 value | LSIRDY
             } else {
                 value & !LSIRDY
+            };
+            // RM0434 §8.4.27: STM32WB55 CSR.LSI2ON@2 -> LSI2RDY@3.
+            if self.is_wl_wb && offset == CSR_G4_OFFSET {
+                if out & (1 << 2) != 0 {
+                    out |= 1 << 3;
+                } else {
+                    out &= !(1 << 3);
+                }
             }
+            out
         } else if offset == L0_CRRCR_OFFSET && self.family == RccFamily::L0 {
             // RM0367 §7.3.3: HSI48ON@0 -> HSI48RDY@1.
             if value & (1 << 0) != 0 {
