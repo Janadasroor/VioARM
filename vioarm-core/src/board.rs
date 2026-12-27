@@ -6095,6 +6095,158 @@ fn l0_full_board(
     ));
     mem.attach(Box::new(Crc::new_for::<Stm32l0>()));
 
+    let dma = Arc::new(Mutex::new(Vec::new()));
+    let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
+    mem.set_dma_mailbox(dma.clone());
+    mem.attach(Box::new(
+        DmaF1::dma_for::<Stm32l0>("DMA1", dma, dma_requests.clone())
+            .with_f0_irqs()
+            .with_l0_cselr(),
+    ));
+
+    // USART1/2/4/5 + LPUART1 with RM0367 Table 51 4-bit CSELR DMA routing.
+    if live("USART1") {
+        mem.attach(Box::new(
+            Usart::for_name::<Stm32l0>("USART1", "usart1").with_dma_routed(
+                dma_requests.clone(),
+                DmaRequests::DMAMUX_BUS,
+                DmaRequests::l0_cselr_id(2, 3),
+                DmaRequests::l0_cselr_id(3, 3),
+            ),
+        ));
+    }
+    if live("USART2") {
+        mem.attach(Box::new(
+            Usart::for_name::<Stm32l0>("USART2", "usart2").with_dma_routed(
+                dma_requests.clone(),
+                DmaRequests::DMAMUX_BUS,
+                DmaRequests::l0_cselr_id(4, 4),
+                DmaRequests::l0_cselr_id(5, 4),
+            ),
+        ));
+    }
+    if live("USART4") {
+        mem.attach(Box::new(
+            Usart::for_name::<Stm32l0>("USART4", "usart4").with_dma_routed(
+                dma_requests.clone(),
+                DmaRequests::DMAMUX_BUS,
+                DmaRequests::l0_cselr_id(3, 12),
+                DmaRequests::l0_cselr_id(2, 12),
+            ),
+        ));
+    }
+    if live("USART5") {
+        mem.attach(Box::new(
+            Usart::for_name::<Stm32l0>("USART5", "usart5").with_dma_routed(
+                dma_requests.clone(),
+                DmaRequests::DMAMUX_BUS,
+                DmaRequests::l0_cselr_id(3, 13),
+                DmaRequests::l0_cselr_id(2, 13),
+            ),
+        ));
+    }
+    if live("LPUART1") {
+        mem.attach(Box::new(
+            Usart::for_name::<Stm32l0>("LPUART1", "lpuart1").with_dma_routed(
+                dma_requests.clone(),
+                DmaRequests::DMAMUX_BUS,
+                DmaRequests::l0_cselr_id(2, 5),
+                DmaRequests::l0_cselr_id(3, 5),
+            ),
+        ));
+    }
+
+    if live("SPI1") {
+        mem.attach(Box::new(Spi::spi1_for::<Stm32l0>().with_dma(
+            Some((
+                dma_requests.clone(),
+                DmaRequests::DMAMUX_BUS,
+                DmaRequests::l0_cselr_id(3, 1),
+            )),
+            Some((
+                dma_requests.clone(),
+                DmaRequests::DMAMUX_BUS,
+                DmaRequests::l0_cselr_id(2, 1),
+            )),
+        )));
+    }
+    if live("SPI2") {
+        mem.attach(Box::new(Spi::spi2_for::<Stm32l0>().with_dma(
+            Some((
+                dma_requests.clone(),
+                DmaRequests::DMAMUX_BUS,
+                DmaRequests::l0_cselr_id(5, 2),
+            )),
+            Some((
+                dma_requests.clone(),
+                DmaRequests::DMAMUX_BUS,
+                DmaRequests::l0_cselr_id(4, 2),
+            )),
+        )));
+    }
+
+    if live("I2C1") {
+        mem.attach(Box::new(I2c::for_device::<Stm32l0>()));
+    }
+    if live("I2C2") {
+        mem.attach(Box::new(I2c::i2c2_for::<Stm32l0>()));
+    }
+    if live("I2C3") {
+        mem.attach(Box::new(I2c::i2c3_for::<Stm32l0>()));
+    }
+
+    if live("USB") {
+        // RM0367 §32.6.2: 1 KiB contiguous USB packet buffer memory at 0x4000_6000.
+        mem.attach(Box::new(FdcanRam::at(0x4000_6000, 0x400)));
+        mem.attach(Box::new(UsbFs::new_for::<Stm32l0>()));
+    }
+    if live("CRS") {
+        mem.attach(Box::new(Crs::new_for::<Stm32l0>().with_irq(4)));
+    }
+
+    if live("ADC1") {
+        mem.attach(Box::new(
+            Adc::adc1_for::<Stm32l0>().with_analog_bus(mem.analog_handle()),
+        ));
+    }
+    if live("DAC") {
+        mem.attach(Box::new(
+            Dac::new_for::<Stm32l0>().with_analog_bus(mem.analog_handle()),
+        ));
+    }
+
+    // Timers: TIM2 is 16-bit on STM32L0 (RM0367 §20).
+    if live("TIM2") {
+        mem.attach(Box::new(Timer::tim2_16_for::<Stm32l0>()));
+    }
+    for name in ["TIM3", "TIM6", "TIM7", "TIM21", "TIM22"] {
+        if live(name) {
+            mem.attach(Box::new(Timer::new_for_name::<Stm32l0>(name)));
+        }
+    }
+    if live("LPTIM1") {
+        mem.attach(Box::new(crate::device::stm32::lptim::Lptim::new_for::<
+            Stm32l0,
+        >("LPTIM1")));
+    }
+
+    if live("RNG") {
+        mem.attach(Box::new(Rng::new_for::<Stm32l0>()));
+    }
+    if live("AES") {
+        mem.attach(Box::new(Aes::new_for::<Stm32l0>()));
+    }
+    if live("TSC") {
+        mem.attach(Box::new(
+            crate::device::stm32::tsc::Tsc::new_for::<Stm32l0>(),
+        ));
+    }
+    if live("LCD") {
+        mem.attach(Box::new(
+            crate::device::stm32::lcd::Lcd::new_for::<Stm32l0>(),
+        ));
+    }
+
     for (port, name) in [
         ("GPIOA", "gpioa"),
         ("GPIOB", "gpiob"),
@@ -6129,7 +6281,7 @@ pub fn stm32l073() -> BoardMemory {
         STM32_L073_RAM_LEN,
         0x1800,
         0x1000_6447,
-        &[],
+        &["AES"],
     )
 }
 /// STM32F358 flash length in bytes.
@@ -6171,7 +6323,7 @@ pub fn stm32l053() -> BoardMemory {
         STM32_L053_RAM_LEN,
         0x0800,
         0x1000_6417,
-        &["GPIOE"],
+        &["GPIOE", "I2C3", "USART4", "USART5", "TIM3", "TIM7", "AES"],
     )
 }
 /// STM32G070 flash length in bytes.
@@ -6376,7 +6528,10 @@ pub fn stm32l010() -> BoardMemory {
         STM32_L010_RAM_LEN,
         0x0100,
         0x1000_6457,
-        &["GPIOD", "GPIOE"],
+        &[
+            "GPIOD", "GPIOE", "USB", "CRS", "LCD", "DAC", "TSC", "RNG", "AES", "I2C2", "I2C3",
+            "SPI2", "USART1", "USART4", "USART5", "TIM3", "TIM6", "TIM7", "TIM22",
+        ],
     )
 }
 /// STM32L021 flash length in bytes.
@@ -6391,7 +6546,10 @@ pub fn stm32l021() -> BoardMemory {
         STM32_L021_RAM_LEN,
         0x0200,
         0x1000_6457,
-        &["GPIOD", "GPIOE"],
+        &[
+            "GPIOD", "GPIOE", "USB", "CRS", "LCD", "DAC", "TSC", "RNG", "I2C2", "I2C3", "SPI2",
+            "USART1", "USART4", "USART5", "TIM3", "TIM6", "TIM7", "TIM22",
+        ],
     )
 }
 /// STM32H563 flash length in bytes.
@@ -6505,7 +6663,10 @@ pub fn stm32l011() -> BoardMemory {
         STM32_L011_RAM_LEN,
         0x0200,
         0x1000_6457,
-        &["GPIOD", "GPIOE"],
+        &[
+            "GPIOD", "GPIOE", "USB", "CRS", "LCD", "DAC", "TSC", "RNG", "AES", "I2C2", "I2C3",
+            "SPI2", "USART1", "USART4", "USART5", "TIM3", "TIM6", "TIM7", "TIM22",
+        ],
     )
 }
 /// STM32L031 flash length in bytes.
@@ -6520,7 +6681,10 @@ pub fn stm32l031() -> BoardMemory {
         STM32_L031_RAM_LEN,
         0x0400,
         0x1000_6425,
-        &["GPIOD", "GPIOE"],
+        &[
+            "GPIOD", "GPIOE", "USB", "CRS", "LCD", "DAC", "TSC", "RNG", "AES", "I2C2", "I2C3",
+            "SPI2", "USART1", "USART4", "USART5", "TIM3", "TIM6", "TIM7",
+        ],
     )
 }
 /// STM32F723 flash length in bytes.
@@ -6665,7 +6829,9 @@ pub fn stm32l052() -> BoardMemory {
         STM32_L052_RAM_LEN,
         0x0800,
         0x1000_6417,
-        &["GPIOE"],
+        &[
+            "GPIOE", "LCD", "I2C3", "USART4", "USART5", "TIM3", "TIM7", "AES",
+        ],
     )
 }
 /// STM32L062 flash length in bytes.
@@ -6680,7 +6846,7 @@ pub fn stm32l062() -> BoardMemory {
         STM32_L062_RAM_LEN,
         0x0800,
         0x1000_6417,
-        &["GPIOE"],
+        &["GPIOE", "LCD", "I2C3", "USART4", "USART5", "TIM3", "TIM7"],
     )
 }
 /// STM32F730 flash length in bytes.
@@ -6981,7 +7147,7 @@ pub fn stm32l071() -> BoardMemory {
         STM32_L071_RAM_LEN,
         0x1800,
         0x1000_6447,
-        &[],
+        &["USB", "CRS", "LCD", "AES"],
     )
 }
 /// STM32H7A3 flash length in bytes.
@@ -7005,7 +7171,9 @@ pub fn stm32l051() -> BoardMemory {
         STM32_L051_RAM_LEN,
         0x0800,
         0x1000_6417,
-        &["GPIOE"],
+        &[
+            "GPIOE", "USB", "CRS", "LCD", "I2C3", "USART4", "USART5", "TIM3", "TIM7", "AES",
+        ],
     )
 }
 /// STM32G061 flash length in bytes.
@@ -7044,7 +7212,10 @@ pub fn stm32l041() -> BoardMemory {
         STM32_L041_RAM_LEN,
         0x0400,
         0x1000_6425,
-        &["GPIOD", "GPIOE"],
+        &[
+            "GPIOD", "GPIOE", "USB", "CRS", "LCD", "DAC", "TSC", "RNG", "I2C2", "I2C3", "SPI2",
+            "USART1", "USART4", "USART5", "TIM3", "TIM6", "TIM7",
+        ],
     )
 }
 /// STM32L100 flash length in bytes.

@@ -76,6 +76,13 @@ impl DmaRequests {
     pub const fn l4_cselr_id(controller: u8, channel: u8, sel: u8) -> u8 {
         1 + (controller & 1) * 56 + (channel.saturating_sub(1) & 7) * 8 + (sel & 7)
     }
+
+    /// Encode an STM32L0 `CSELR@0xA8` `(channel 1..=7, sel 0..=15)` pair into
+    /// a unique 1..=112 ID on `DMAMUX_BUS` (RM0367 Table 51).
+    #[must_use]
+    pub const fn l0_cselr_id(channel: u8, sel: u8) -> u8 {
+        1 + (channel.saturating_sub(1) & 7) * 16 + (sel & 0xF)
+    }
     /// Virtual controller ID selecting the 64-slot DMAMUX2 (BDMA) request bus.
     pub const DMAMUX2_BUS: u8 = 0xFE;
 
@@ -340,8 +347,10 @@ struct DmaBehavior {
     dmamux: Option<Arc<Mutex<DmamuxRoutes>>>,
     /// Base index into `DmamuxRoutes::ccr_id` (default `controller * 8`; `7` for G0B1/C1 DMA2).
     dmamux_offset: usize,
-    /// STM32L4 `CSELR@0xA8` 4-bit per-channel request selector (RM0351 §11.3.2).
+    /// STM32L4/L0 `CSELR@0xA8` 4-bit per-channel request selector.
     has_cselr: bool,
+    /// When true (STM32L0 RM0367 Table 51), use full 4-bit `0..=15` `CSELR` IDs.
+    cselr_4bit: bool,
 }
 
 impl DmaBehavior {
@@ -365,6 +374,7 @@ impl DmaBehavior {
             dmamux: None,
             dmamux_offset: (controller as usize) * 8,
             has_cselr: false,
+            cselr_4bit: false,
         }
     }
 
@@ -555,7 +565,11 @@ impl Behavior for DmaBehavior {
                     // RM0351 §11.3.2: 4-bit CxS[3:0] selector in CSELR@0xA8.
                     let cselr = view.try_get(0xA8).unwrap_or(0);
                     let sel = ((cselr >> (4 * u32::from(ch))) & 0xF) as u8;
-                    let req_id = DmaRequests::l4_cselr_id(self.controller, ch + 1, sel);
+                    let req_id = if self.cselr_4bit {
+                        DmaRequests::l0_cselr_id(ch + 1, sel)
+                    } else {
+                        DmaRequests::l4_cselr_id(self.controller, ch + 1, sel)
+                    };
                     let mask = 1u128 << u32::from(req_id);
                     let mut req = self.requests.lock().unwrap_or_else(|e| e.into_inner());
                     if req.dmamux_to_periph & mask != 0 {
@@ -708,6 +722,15 @@ impl DmaF1 {
     #[must_use]
     pub fn with_f0_irqs(mut self) -> Self {
         self.f0_shared_irqs = true;
+        self
+    }
+
+    /// Enable 4-bit STM32L0 `CSELR@0xA8` request selectors (`0..=15`, RM0367 Table 51).
+    #[must_use]
+    pub fn with_l0_cselr(mut self) -> Self {
+        let b = self.inner.behavior_mut();
+        b.has_cselr = true;
+        b.cselr_4bit = true;
         self
     }
 
