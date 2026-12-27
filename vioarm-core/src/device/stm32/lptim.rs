@@ -243,11 +243,148 @@ pub struct Lptim {
     irq_override: Option<u8>,
 }
 
+/// Full RM0493 §33 LPTIM v2 register table for STM32WBA5xxx (`LPTIM1` / `LPTIM2`),
+/// whose SVD tables omit `CFGR@0x0C..CCR2@0x34`.
+const WBA_LPTIM_REGS: &[crate::device::svd::RegisterDef] = &[
+    crate::device::svd::RegisterDef {
+        name: "LPTIM_ISR",
+        offset: 0x00,
+        width: 32,
+        access: crate::device::svd::Access::ReadOnly,
+        reset: 0,
+        fields: &[crate::device::svd::FieldDef {
+            name: "DIEROK",
+            offset: 24,
+            width: 1,
+            access: crate::device::svd::Access::ReadOnly,
+        }],
+    },
+    crate::device::svd::RegisterDef {
+        name: "LPTIM_ICR",
+        offset: 0x04,
+        width: 32,
+        access: crate::device::svd::Access::WriteOnly,
+        reset: 0,
+        fields: &[],
+    },
+    crate::device::svd::RegisterDef {
+        name: "LPTIM_DIER",
+        offset: 0x08,
+        width: 32,
+        access: crate::device::svd::Access::ReadWrite,
+        reset: 0,
+        fields: &[],
+    },
+    crate::device::svd::RegisterDef {
+        name: "LPTIM_CFGR",
+        offset: 0x0C,
+        width: 32,
+        access: crate::device::svd::Access::ReadWrite,
+        reset: 0,
+        fields: &[],
+    },
+    crate::device::svd::RegisterDef {
+        name: "LPTIM_CR",
+        offset: 0x10,
+        width: 32,
+        access: crate::device::svd::Access::ReadWrite,
+        reset: 0,
+        fields: &[],
+    },
+    crate::device::svd::RegisterDef {
+        name: "LPTIM_CCR1",
+        offset: 0x14,
+        width: 32,
+        access: crate::device::svd::Access::ReadWrite,
+        reset: 0,
+        fields: &[],
+    },
+    crate::device::svd::RegisterDef {
+        name: "LPTIM_ARR",
+        offset: 0x18,
+        width: 32,
+        access: crate::device::svd::Access::ReadWrite,
+        reset: 1,
+        fields: &[],
+    },
+    crate::device::svd::RegisterDef {
+        name: "LPTIM_CNT",
+        offset: 0x1C,
+        width: 32,
+        access: crate::device::svd::Access::ReadOnly,
+        reset: 0,
+        fields: &[],
+    },
+    crate::device::svd::RegisterDef {
+        name: "LPTIM_CFGR2",
+        offset: 0x24,
+        width: 32,
+        access: crate::device::svd::Access::ReadWrite,
+        reset: 0,
+        fields: &[],
+    },
+    crate::device::svd::RegisterDef {
+        name: "LPTIM_RCR",
+        offset: 0x28,
+        width: 32,
+        access: crate::device::svd::Access::ReadWrite,
+        reset: 0,
+        fields: &[],
+    },
+    crate::device::svd::RegisterDef {
+        name: "LPTIM_CCMR1",
+        offset: 0x2C,
+        width: 32,
+        access: crate::device::svd::Access::ReadWrite,
+        reset: 0,
+        fields: &[],
+    },
+    crate::device::svd::RegisterDef {
+        name: "LPTIM_CCR2",
+        offset: 0x34,
+        width: 32,
+        access: crate::device::svd::Access::ReadWrite,
+        reset: 0,
+        fields: &[],
+    },
+];
+
+const WBA_LPTIM1_DEF: crate::device::svd::PeripheralDef = crate::device::svd::PeripheralDef {
+    name: "LPTIM1",
+    base: 0x4600_4400,
+    window: 0x400,
+    registers: WBA_LPTIM_REGS,
+    irqs: &[crate::device::svd::IrqDef {
+        name: "LPTIM1",
+        number: 49,
+    }],
+};
+
+const WBA_LPTIM2_DEF: crate::device::svd::PeripheralDef = crate::device::svd::PeripheralDef {
+    name: "LPTIM2",
+    base: 0x4000_9400,
+    window: 0x400,
+    registers: WBA_LPTIM_REGS,
+    irqs: &[crate::device::svd::IrqDef {
+        name: "LPTIM2",
+        number: 50,
+    }],
+};
+
 impl Lptim {
     /// A new `Lptim` on another chip's device tables.
     #[must_use]
     pub fn new_for<D: Device>(name: &str) -> Self {
-        let def = D::peripheral(name).expect("LPTIM");
+        let svd_def = D::peripheral(name).expect("LPTIM");
+        let def = if !svd_def.registers.iter().any(|r| r.offset == CR) {
+            match svd_def.base {
+                0x4600_4400 => &WBA_LPTIM1_DEF,
+                0x4000_9400 => &WBA_LPTIM2_DEF,
+                _ => svd_def,
+            }
+        } else {
+            svd_def
+        };
         let has_dierok = def
             .registers
             .iter()

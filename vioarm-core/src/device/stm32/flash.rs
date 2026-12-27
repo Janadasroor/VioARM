@@ -1207,6 +1207,7 @@ struct FlashL4Behavior {
     is_u5: bool,
     /// STM32L5 layout (same offsets as U5, 7-bit `NSPNB[9:3]` mask `0x7F`, RM0438 §6).
     is_l5: bool,
+    is_wba: bool,
     /// STM32H5 layout (`NSKEYR@0x04`, `OPTKEYR@0x0C`, `NSSR@0x20`, `NSCR@0x28`,
     /// `NSCCR@0x30`, `LOCK@0`, `PG@1`, `SER@2`, `BER@3`, `STRT@5`, `SNB[12:6]`,
     /// `MER@15`, `BKSEL@31`, RM0481 §7 / RM0492 §7).
@@ -1228,6 +1229,7 @@ impl FlashL4Behavior {
             is_g0: false,
             is_u5: false,
             is_l5: false,
+            is_wba: false,
             is_h5: false,
             h5_start_latched: false,
         }
@@ -1244,6 +1246,7 @@ impl FlashL4Behavior {
             is_g0: true,
             is_u5: false,
             is_l5: false,
+            is_wba: false,
             is_h5: false,
             h5_start_latched: false,
         }
@@ -1260,6 +1263,7 @@ impl FlashL4Behavior {
             is_g0: false,
             is_u5: true,
             is_l5: false,
+            is_wba: false,
             is_h5: false,
             h5_start_latched: false,
         }
@@ -1276,6 +1280,24 @@ impl FlashL4Behavior {
             is_g0: false,
             is_u5: true,
             is_l5: true,
+            is_wba: false,
+            is_h5: false,
+            h5_start_latched: false,
+        }
+    }
+
+    const fn new_wba(gate: Arc<Mutex<FlashGate>>) -> Self {
+        Self {
+            gate,
+            key_word: 0,
+            key_step: 0,
+            opt_key_word: 0,
+            opt_key_step: 0,
+            opt_unlocked: false,
+            is_g0: false,
+            is_u5: true,
+            is_l5: false,
+            is_wba: true,
             is_h5: false,
             h5_start_latched: false,
         }
@@ -1292,6 +1314,7 @@ impl FlashL4Behavior {
             is_g0: false,
             is_u5: false,
             is_l5: false,
+            is_wba: false,
             is_h5: true,
             h5_start_latched: false,
         }
@@ -1520,20 +1543,24 @@ impl Behavior for FlashL4Behavior {
                     let bker_bit = if self.is_g0 { 1 << 13 } else { 1 << 11 };
                     let pnb_mask = if self.is_g0 {
                         0x3FF
-                    } else if self.is_l5 {
+                    } else if self.is_l5 || self.is_wba {
                         0x7F
                     } else {
                         0xFF
                     };
-                    let bank = u8::from(word & bker_bit != 0);
-                    let bank_len = if self.is_g0 && !gate.dual_bank {
+                    let bank = if self.is_wba {
+                        0
+                    } else {
+                        u8::from(word & bker_bit != 0)
+                    };
+                    let bank_len = if self.is_wba || (self.is_g0 && !gate.dual_bank) {
                         gate.region.len
                     } else {
                         gate.region.len / 2
                     };
                     let bank_base = gate.region.base + u32::from(bank) * bank_len;
                     let mer1 = word & L4_MER1 != 0;
-                    let mer2 = word & L4_MER2 != 0;
+                    let mer2 = !self.is_wba && (word & L4_MER2 != 0);
                     if mer1 || mer2 {
                         gate.eop = true;
                         if mer1 && mer2 {
@@ -1671,6 +1698,16 @@ impl FlashL4 {
         let def = D::peripheral("FLASH").expect("generated tables contain FLASH");
         Self {
             inner: RegisterFile::new(def, FlashL4Behavior::new_l5(gate)),
+        }
+    }
+
+    /// A new STM32WBA `FLASH` controller (`FLASH_NSKEYR@0x08`, `FLASH_OPTKEYR@0x10`,
+    /// `FLASH_NSSR@0x20`, single-bank `FLASH_NSCR1@0x28` with 7-bit `PNB[9:3]`, RM0493 §7).
+    #[must_use]
+    pub fn for_wba<D: Device>(gate: Arc<Mutex<FlashGate>>) -> Self {
+        let def = D::peripheral("FLASH").expect("generated tables contain FLASH");
+        Self {
+            inner: RegisterFile::new(def, FlashL4Behavior::new_wba(gate)),
         }
     }
 

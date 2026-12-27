@@ -1234,7 +1234,7 @@ fn f4gen_full_board<D: crate::device::svd::Device>(
             .and_then(|d| {
                 d.registers
                     .iter()
-                    .find(|r| r.name == "IDCODE" || r.name == "DBGMCU_IDCODE")
+                    .find(|r| matches!(r.name, "IDCODE" | "DBGMCU_IDCODE" | "DBGMCU_IDCODER"))
             })
             .map_or(0, |r| r.reset);
         mem.attach(Box::new(Dbgmcu::new_for::<D>(idcode)));
@@ -2056,12 +2056,20 @@ fn m33_full_board<D: crate::device::svd::Device>(
             && d.registers.iter().any(|r| r.name == "RCC_CFGR1")
             && d.registers.iter().any(|r| r.name == "RCC_CSICFGR")
     });
+    let is_wba_rcc = !is_h5_rcc
+        && D::peripheral("RCC").is_some_and(|d| {
+            d.registers.iter().any(|r| r.name == "RCC_PLL1CFGR")
+                && d.registers.iter().any(|r| r.name == "RCC_CFGR1")
+                && d.registers.iter().any(|r| r.name == "RCC_BDCR1")
+        });
     let is_u5_rcc = !is_h5_rcc
+        && !is_wba_rcc
         && D::peripheral("RCC").is_some_and(|d| {
             d.registers.iter().any(|r| r.name == "RCC_PLL1CFGR")
                 && d.registers.iter().any(|r| r.name == "RCC_CFGR1")
         });
     let is_l5_rcc = !is_h5_rcc
+        && !is_wba_rcc
         && !is_u5_rcc
         && D::peripheral("RCC")
             .is_some_and(|d| d.registers.iter().any(|r| r.name == "PLLSAI1CFGR"));
@@ -2070,7 +2078,14 @@ fn m33_full_board<D: crate::device::svd::Device>(
             .iter()
             .any(|r| r.name == "FLASH_NSKEYR" && r.offset == 0x04)
     });
+    let is_wba_flash = !is_h5_flash
+        && D::peripheral("FLASH").is_some_and(|d| {
+            d.registers
+                .iter()
+                .any(|r| r.name == "FLASH_NSCR1" && r.offset == 0x28)
+        });
     let is_u5_flash = !is_h5_flash
+        && !is_wba_flash
         && D::peripheral("FLASH").is_some_and(|d| {
             d.registers
                 .iter()
@@ -2116,9 +2131,9 @@ fn m33_full_board<D: crate::device::svd::Device>(
             ],
             &[flash_len, flash_len, flash_len, ram_len, 0x4000, 0x800],
         )
-    } else if is_l5_rcc {
-        // RM0438 §2.2.2: 512 KB Flash + Secure alias (0x0C00_0000),
-        // 256 KB contiguous SRAM1+SRAM2 + Secure alias (0x3000_0000).
+    } else if is_wba_rcc || is_l5_rcc {
+        // RM0493 §2.2.2 (WBA) / RM0438 §2.2.2 (L5): main Flash + Secure alias
+        // (0x0C00_0000), contiguous SRAM1+SRAM2 + Secure alias (0x3000_0000).
         FlatMemory::with_layout(
             &[FLASH, STM32_MAIN_FLASH, 0x0C00_0000, RAM, 0x3000_0000],
             &[flash_len, flash_len, flash_len, ram_len, ram_len],
@@ -2129,7 +2144,7 @@ fn m33_full_board<D: crate::device::svd::Device>(
             &[flash_len, flash_len, ram_len],
         )
     };
-    let page_size = if (is_u5_flash && !is_l5_rcc) || is_h5_flash {
+    let page_size = if (is_u5_flash && !is_l5_rcc) || is_h5_flash || is_wba_flash {
         8192
     } else {
         2048
@@ -2146,12 +2161,14 @@ fn m33_full_board<D: crate::device::svd::Device>(
     let live = |name: &str| !skip.contains(&name) && D::peripheral(name).is_some();
     if is_h5_flash && live("FLASH") {
         mem.attach(Box::new(FlashL4::for_h5::<D>(gate)));
+    } else if is_wba_flash && live("FLASH") {
+        mem.attach(Box::new(FlashL4::for_wba::<D>(gate)));
     } else if is_l5_rcc && is_u5_flash && live("FLASH") {
         mem.attach(Box::new(FlashL4::for_l5::<D>(gate)));
     } else if is_u5_flash && live("FLASH") {
         mem.attach(Box::new(FlashL4::for_u5::<D>(gate)));
     }
-    if (is_u5_rcc || is_h5_rcc || is_l5_rcc) && live("RCC") {
+    if (is_u5_rcc || is_h5_rcc || is_l5_rcc || is_wba_rcc) && live("RCC") {
         mem.attach(Box::new(Rcc::for_device::<D>().with_clock(clock.clone())));
     }
     if live("PWR")
@@ -2172,7 +2189,7 @@ fn m33_full_board<D: crate::device::svd::Device>(
             .and_then(|d| {
                 d.registers
                     .iter()
-                    .find(|r| r.name == "IDCODE" || r.name == "DBGMCU_IDCODE")
+                    .find(|r| matches!(r.name, "IDCODE" | "DBGMCU_IDCODE" | "DBGMCU_IDCODER"))
             })
             .map_or(0, |r| r.reset);
         if is_h5_rcc && (idcode & 0xFFF) == 0 {

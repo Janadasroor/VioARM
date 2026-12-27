@@ -31,6 +31,7 @@ struct PwrBehavior {
     has_flash_rdy: bool,
     /// STM32U5 PWR (`PWR_VOSR@0x0C`, `PWR_SVMCR@0x10`, `PWR_SR@0x38`, `PWR_SVMSR@0x3C`).
     is_u5: bool,
+    is_wba: bool,
     /// STM32H5 PWR (RM0481/RM0492): `PMCR@0x00`, `PMSR@0x04`, `VOSCR@0x10`,
     /// `VOSSR@0x14` (`VOSRDY@3`, `ACTVOSRDY@13`, `ACTVOS[15:14]`), `WUSCR@0x40`/`WUSR@0x44`.
     is_h5: bool,
@@ -202,6 +203,27 @@ impl Behavior for PwrBehavior {
                 _ => value,
             };
         }
+        if self.is_wba {
+            return match offset {
+                // RM0493 §11.10.4: PWR_VOSR@0x0C VOSRDY@15=1 (no BOOSTRDY@14).
+                0x0C => value | (1 << 15),
+                // RM0493 §11.10.11: PWR_SVMSR@0x3C mirrors CR3.REGSEL@1, PVDO@4,
+                // ACTVOSRDY@15=1, and 1-bit VOS@16 -> ACTVOS@16 (no U5 VDD*RDY bits).
+                0x3C => {
+                    let cr3 = view.try_get(0x08).unwrap_or(0);
+                    let vosr = view.try_get(0x0C).unwrap_or(0);
+                    let mut out = (value & !((1 << 1) | (1 << 4) | (1 << 16)))
+                        | (cr3 & (1 << 1))
+                        | (1 << 15)
+                        | (vosr & (1 << 16));
+                    if self.pvd_tripped(view) {
+                        out |= 1 << 4;
+                    }
+                    out
+                }
+                _ => value,
+            };
+        }
         if self.is_u5 {
             return match offset {
                 // RM0456 §10.8.4: VOSR@0x0C VOSRDY@15=1, BOOSTRDY@14 follows BOOSTEN@18.
@@ -339,20 +361,29 @@ impl Pwr {
             .registers
             .iter()
             .any(|r| r.name == "PWR_VOSCR" || r.name == "VOSCR");
-        behavior.is_u5 = !behavior.is_h5
-            && def
-                .registers
-                .iter()
-                .any(|r| r.name == "PWR_VOSR" || r.name == "VOSR");
-        behavior.is_h7 =
-            !behavior.is_h5 && !behavior.is_u5 && def.registers.iter().any(|r| r.name == "D3CR");
+        let has_vosr = def
+            .registers
+            .iter()
+            .any(|r| r.name == "PWR_VOSR" || r.name == "VOSR");
+        let has_radioscr = def.registers.iter().any(|r| r.name == "PWR_RADIOSCR");
+        behavior.is_wba = !behavior.is_h5 && has_vosr && has_radioscr;
+        behavior.is_u5 = !behavior.is_h5 && has_vosr && !has_radioscr;
+        behavior.is_h7 = !behavior.is_h5
+            && !behavior.is_u5
+            && !behavior.is_wba
+            && def.registers.iter().any(|r| r.name == "D3CR");
         let sr2 = def
             .registers
             .iter()
             .find(|r| r.name == "SR2" || r.name == "PWR_SR2");
-        behavior.is_sr2 = !behavior.is_h5 && !behavior.is_u5 && !behavior.is_h7 && sr2.is_some();
+        behavior.is_sr2 = !behavior.is_h5
+            && !behavior.is_u5
+            && !behavior.is_wba
+            && !behavior.is_h7
+            && sr2.is_some();
         behavior.is_f7 = !behavior.is_h5
             && !behavior.is_u5
+            && !behavior.is_wba
             && !behavior.is_h7
             && !behavior.is_sr2
             && def
