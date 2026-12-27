@@ -6816,12 +6816,15 @@ fn wb55_full_board() -> BoardMemory {
     use crate::device::stm32::ipcc::Ipcc;
     use crate::device::stm32::wb_tables::Stm32wb;
 
+    // 1 KB USB Packet Memory Area at 0x4000_6C00..0x4000_6FFF (RM0434 §37.6).
+    const WB55_USB_PMA: u32 = 0x4000_6C00;
     let backing = FlatMemory::with_layout(
-        &[FLASH, STM32_MAIN_FLASH, RAM],
+        &[FLASH, STM32_MAIN_FLASH, RAM, WB55_USB_PMA],
         &[
             STM32_WB55_FLASH_LEN,
             STM32_WB55_FLASH_LEN,
             STM32_WB55_RAM_LEN,
+            0x0400,
         ],
     );
     let gate = Arc::new(Mutex::new(FlashGate::new(
@@ -6838,6 +6841,10 @@ fn wb55_full_board() -> BoardMemory {
     mem.attach(Box::new(
         Pwr::new_for::<Stm32wb>().with_vdd(mem.vdd_handle()),
     ));
+    mem.attach(Box::new(
+        crate::device::stm32::comp::Comp::comp_for::<Stm32wb>()
+            .with_analog_bus(mem.analog_handle()),
+    ));
     mem.attach(Box::new(Syscfg::for_device::<Stm32wb>()));
     mem.attach(Box::new(Exti::for_device::<Stm32wb>()));
     mem.attach(Box::new(Dbgmcu::new_for::<Stm32wb>(0x1000_6495)));
@@ -6851,6 +6858,113 @@ fn wb55_full_board() -> BoardMemory {
         crate::device::stm32::hsem::Hsem::new_for::<Stm32wb>(),
     ));
     mem.attach(Box::new(Ipcc::new_for::<Stm32wb>()));
+
+    // P0b/P1: DMA1 (7ch) + DMA2 (7ch, DMAMUX offset 7) + DMAMUX1 (14ch, IRQ 62).
+    let dma = Arc::new(Mutex::new(Vec::new()));
+    let dma_requests = Arc::new(Mutex::new(DmaRequests::new()));
+    let dmamux_routes = Arc::new(Mutex::new(DmamuxRoutes::new()));
+    mem.set_dma_mailbox(dma.clone());
+    mem.attach(Box::new(
+        DmaF1::dma_for::<Stm32wb>("DMA1", dma.clone(), dma_requests.clone())
+            .with_dmamux(dmamux_routes.clone()),
+    ));
+    mem.attach(Box::new(
+        DmaF1::dma_for::<Stm32wb>("DMA2", dma, dma_requests.clone())
+            .with_dmamux_offset(dmamux_routes.clone(), 7),
+    ));
+    mem.attach(Box::new(
+        Dmamux::new_for::<Stm32wb>().with_routes(dmamux_routes),
+    ));
+
+    // RM0434 / stm32wbxx_ll_dmamux.h DMAREQ_IDs:
+    // 5=ADC1, 6/7=SPI1_RX/TX, 8/9=SPI2_RX/TX, 14/15=USART1_RX/TX,
+    // 16/17=LPUART1_RX/TX, 25=TIM1_UP, 32=TIM2_UP, 34=TIM16_UP, 36=TIM17_UP.
+    mem.attach(Box::new(
+        Usart::for_name::<Stm32wb>("USART1", "usart1").with_dma_routed(
+            dma_requests.clone(),
+            DmaRequests::DMAMUX_BUS,
+            15,
+            14,
+        ),
+    ));
+    mem.attach(Box::new(
+        Usart::for_name::<Stm32wb>("LPUART1", "lpuart1").with_dma_routed(
+            dma_requests.clone(),
+            DmaRequests::DMAMUX_BUS,
+            17,
+            16,
+        ),
+    ));
+    mem.attach(Box::new(Spi::spi1_for::<Stm32wb>().with_dma(
+        Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 7)),
+        Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 6)),
+    )));
+    mem.attach(Box::new(Spi::spi2_for::<Stm32wb>().with_dma(
+        Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 9)),
+        Some((dma_requests.clone(), DmaRequests::DMAMUX_BUS, 8)),
+    )));
+    mem.attach(Box::new(I2c::for_device::<Stm32wb>()));
+    mem.attach(Box::new(I2c::i2c3_for::<Stm32wb>()));
+    mem.attach(Box::new(crate::device::stm32::usb_fs::UsbFs::new_for::<
+        Stm32wb,
+    >()));
+    mem.attach(Box::new(
+        crate::device::stm32::crs::Crs::new_for::<Stm32wb>(),
+    ));
+    mem.attach(Box::new(Qspi::new_for_with_gate::<Stm32wb>(None)));
+
+    mem.attach(Box::new(
+        Timer::new_for_name::<Stm32wb>("TIM1").with_dma_update(
+            dma_requests.clone(),
+            DmaRequests::DMAMUX_BUS,
+            25,
+        ),
+    ));
+    mem.attach(Box::new(
+        Timer::new_for_name::<Stm32wb>("TIM2").with_dma_update(
+            dma_requests.clone(),
+            DmaRequests::DMAMUX_BUS,
+            32,
+        ),
+    ));
+    mem.attach(Box::new(
+        Timer::new_for_name::<Stm32wb>("TIM16").with_dma_update(
+            dma_requests.clone(),
+            DmaRequests::DMAMUX_BUS,
+            34,
+        ),
+    ));
+    mem.attach(Box::new(
+        Timer::new_for_name::<Stm32wb>("TIM17").with_dma_update(
+            dma_requests.clone(),
+            DmaRequests::DMAMUX_BUS,
+            36,
+        ),
+    ));
+    mem.attach(Box::new(crate::device::stm32::lptim::Lptim::new_for::<
+        Stm32wb,
+    >("LPTIM1")));
+    mem.attach(Box::new(crate::device::stm32::lptim::Lptim::new_for::<
+        Stm32wb,
+    >("LPTIM2")));
+    mem.attach(Box::new(crate::device::stm32::fmc::Sai4::new_for_name::<
+        Stm32wb,
+    >("SAI1")));
+    mem.attach(Box::new(
+        Adc::adc1_for::<Stm32wb>()
+            .with_analog_bus(mem.analog_handle())
+            .with_dma(dma_requests, DmaRequests::DMAMUX_BUS, 5),
+    ));
+    mem.attach(Box::new(
+        crate::device::stm32::tsc::Tsc::new_for::<Stm32wb>(),
+    ));
+    mem.attach(Box::new(
+        crate::device::stm32::lcd::Lcd::new_for::<Stm32wb>(),
+    ));
+    mem.attach(Box::new(Rng::new_for::<Stm32wb>()));
+    mem.attach(Box::new(Aes::for_name::<Stm32wb>("AES1")));
+    mem.attach(Box::new(Aes::for_name::<Stm32wb>("AES2")));
+    mem.attach(Box::new(crate::device::stm32::pka::Pka::new_wb()));
 
     for (base, dev_name) in [
         (0x4800_0000, "gpioa"),

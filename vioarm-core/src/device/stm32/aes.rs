@@ -957,6 +957,20 @@ impl Aes {
         }
     }
 
+    /// Named `AES` instance (e.g. STM32WB55 `AES1` / `AES2`).
+    ///
+    /// # Panics
+    /// Panics if `D`'s generated tables do not contain `peripheral`.
+    #[must_use]
+    pub fn for_name<D: Device>(peripheral: &str) -> Self {
+        let def = D::peripheral(peripheral)
+            .unwrap_or_else(|| panic!("generated tables contain {peripheral}"));
+        let behavior = Self::behavior_for(def);
+        Self {
+            inner: RegisterFile::new(def, behavior),
+        }
+    }
+
     /// Secure AES (`SAES`) on a chip's own tables (e.g. STM32H533/U585).
     ///
     /// # Panics

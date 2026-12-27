@@ -64,6 +64,12 @@ impl Pka {
         Self::new_at(0x5800_2000, 53, WL_RAM_WORDS)
     }
 
+    /// STM32WB55 `PKA` at `0x5800_2000` (window `0x2000`, `PKA_IRQn = 29`, 894 words = 3,576 B).
+    #[must_use]
+    pub fn new_wb() -> Self {
+        Self::new_at(0x5800_2000, 29, WL_RAM_WORDS)
+    }
+
     fn ram_end(&self) -> u32 {
         RAM_START + self.ram.len() as u32
     }
