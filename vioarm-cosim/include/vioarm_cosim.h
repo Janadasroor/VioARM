@@ -362,6 +362,12 @@ int32_t vioarm_cosim_run_quantum(struct VioArmHandle *handle,
 uint32_t vioarm_cosim_cpu_hz(struct VioArmHandle *handle);
 
 /**
+ * Set the fast-mode peripheral-tick quantum (`0` = accurate per-cycle mode).
+ * Returns `0` on success or a negative error code on null handle.
+ */
+int32_t vioarm_cosim_set_fast_quantum(struct VioArmHandle *handle, uint64_t quantum);
+
+/**
  * Read GPIO `pin` on port `port` (0 = A): `level_out` gets 0/1,
  * `driving_out` gets 1 when firmware drives the pin (output/alternate —
  * the shim models these `{level, STRONG}`, inputs `{level, HI-Z}`),

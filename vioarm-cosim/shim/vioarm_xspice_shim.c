@@ -46,6 +46,7 @@ typedef struct {
 typedef struct {
     struct VioArmHandle *vio;
     double last_time;
+    uint64_t last_quantum;
     unsigned int in_count;
     unsigned int out_count;
     unsigned int inout_count;
@@ -310,6 +311,13 @@ static void vioarm_step(struct co_info *pinfo) {
 
     double target = pinfo->vtime;
     uint32_t hz = vioarm_cosim_cpu_hz(ctx->vio);
+    /* Auto-scale peripheral quantum above 16 MHz (<=0.25 us granularity, 0 at <=16 MHz). */
+    uint64_t want_q = (hz > 16000000u) ? (uint64_t)(hz / 8000000u) : 0u;
+    if (want_q > 32u) want_q = 32u;
+    if (want_q != ctx->last_quantum) {
+        (void)vioarm_cosim_set_fast_quantum(ctx->vio, want_q);
+        ctx->last_quantum = want_q;
+    }
     double mcu_time = (hz > 0) ? ((double)vioarm_cosim_get_cycles(ctx->vio) / (double)hz) : ctx->last_time;
     double dt = target - mcu_time;
     if (dt > 0.0) {

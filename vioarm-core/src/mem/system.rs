@@ -569,12 +569,10 @@ impl<M: Bus> SystemMemory<M> {
     /// timer-kernel ratio instead (see `tim_apb`): with prescalers at /1 this
     /// is exactly `delta`, so unwired boards behave as before.
     pub fn tick_devices(&mut self, delta: u64) {
-        // Sample the clock once per sync point; every timer in one APB domain
-        // shares the ratio and the fractional accumulator, which keeps the
-        // scaling exact across arbitrarily chunked deltas.
-        let (ratio1, phase1) = self.tim_scaled(delta, 1);
-        let (ratio2, phase2) = self.tim_scaled(delta, 2);
-        self.tim_phase = [phase1, phase2];
+        // Sample the clock once per sync point (single lock); every timer in
+        // one APB domain shares the ratio and the fractional accumulator, which
+        // keeps the scaling exact across arbitrarily chunked deltas.
+        let (ratio1, ratio2) = self.tim_scaled_both(delta);
         if self.dev_apb.len() != self.devices.len() {
             self.rebuild_dev_index();
         }
@@ -608,19 +606,30 @@ impl<M: Bus> SystemMemory<M> {
     /// den` with the fractional remainder carried in this bus's accumulator
     /// (returned alongside the scaled delta). Without a clock handle or with
     /// /1 prescalers this is the identity.
-    fn tim_scaled(&self, delta: u64, apb: u8) -> (u64, u64) {
+    fn tim_scaled_both(&mut self, delta: u64) -> (u64, u64) {
         let Some(clock) = &self.clock else {
-            return (delta, self.tim_phase[usize::from(apb - 1)]);
+            return (delta, delta);
         };
-        let clock = clock.lock().unwrap_or_else(|e| e.into_inner());
-        let (num, den) = clock.tim_factor(apb);
-        drop(clock);
-        let acc = self.tim_phase[usize::from(apb - 1)] as u128 + delta as u128 * num as u128;
-        #[allow(clippy::cast_possible_truncation)]
-        let scaled = (acc / den as u128) as u64;
-        #[allow(clippy::cast_possible_truncation)]
-        let phase = (acc % den as u128) as u64;
-        (scaled, phase)
+        let (f1, f2) = {
+            let clock = clock.lock().unwrap_or_else(|e| e.into_inner());
+            (clock.tim_factor(1), clock.tim_factor(2))
+        };
+        let scale = |phase: &mut u64, (num, den): (u64, u64)| -> u64 {
+            if num == 1 && den == 1 {
+                return delta;
+            }
+            let acc = *phase as u128 + delta as u128 * num as u128;
+            #[allow(clippy::cast_possible_truncation)]
+            let scaled = (acc / den as u128) as u64;
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                *phase = (acc % den as u128) as u64;
+            }
+            scaled
+        };
+        let r1 = scale(&mut self.tim_phase[0], f1);
+        let r2 = scale(&mut self.tim_phase[1], f2);
+        (r1, r2)
     }
 
     /// Perform the copies queued by the DMA controllers. Reads and writes go

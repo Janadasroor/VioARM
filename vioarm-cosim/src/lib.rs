@@ -803,6 +803,19 @@ pub extern "C" fn vioarm_cosim_cpu_hz(handle: *mut VioArmHandle) -> u32 {
     }
 }
 
+/// Set the fast-mode peripheral-tick quantum (`0` = accurate per-cycle mode).
+/// Returns `0` on success or a negative error code on null handle.
+#[no_mangle]
+pub extern "C" fn vioarm_cosim_set_fast_quantum(handle: *mut VioArmHandle, quantum: u64) -> i32 {
+    guard(|| {
+        with_handle(handle, |harness| {
+            harness.machine_mut().set_fast_quantum(quantum);
+            0
+        })
+        .unwrap_or_else(|code| code)
+    })
+}
+
 /// Read GPIO `pin` on port `port` (0 = A): `level_out` gets 0/1,
 /// `driving_out` gets 1 when firmware drives the pin (output/alternate —
 /// the shim models these `{level, STRONG}`, inputs `{level, HI-Z}`),
@@ -1953,6 +1966,7 @@ mod header_sync_tests {
             "vioarm_cosim_step_duration",
             "vioarm_cosim_run_quantum",
             "vioarm_cosim_cpu_hz",
+            "vioarm_cosim_set_fast_quantum",
             "vioarm_cosim_pin_get",
             "vioarm_cosim_pin_set",
             "vioarm_cosim_set_external_voltage",

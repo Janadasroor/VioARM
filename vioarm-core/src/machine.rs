@@ -317,18 +317,28 @@ impl<M: PeripheralBus> Machine<M> {
         // `WFI`, `cpsie i`) deadlocks otherwise — silicon wakes on any
         // pending enabled exception while taking stays gated as usual.
         // Priority preemption still applies through the running IPSR.
+        let boundary = self.fast_boundary();
         if self.core.sleeping {
-            let ipsr = self.core.ipsr;
-            if self
-                .core
-                .mem()
-                .next_exception(false, false, 0, ipsr)
-                .is_some()
-            {
-                self.core.sleeping = false;
+            if boundary {
+                let ipsr = self.core.ipsr;
+                if self
+                    .core
+                    .mem()
+                    .next_exception(false, false, 0, ipsr)
+                    .is_some()
+                {
+                    self.core.sleeping = false;
+                }
+            }
+            if self.core.sleeping {
+                // Still asleep: skip redundant exception scans and instruction
+                // fetch; just advance 1 sleeping cycle and bank/flush ticks.
+                self.core.cycles += 1;
+                self.core.cyccnt += 1;
+                self.tick_fast(1, boundary);
+                return Ok(());
             }
         }
-        let boundary = self.fast_boundary();
         // An exception return (`bx lr` with an EXC_RETURN value) sets the
         // core's `just_returned` flag: the architecture guarantees the
         // restored instruction executes before a new exception is taken, so
@@ -496,9 +506,21 @@ impl<M: PeripheralBus> Machine<M> {
     pub fn run_cycles(&mut self, cycles: u64) -> Result<(), HaltCause> {
         let start = self.core.cyccnt;
         for _ in 0..cycles.saturating_add(1) {
-            if self.core.cyccnt.wrapping_sub(start) >= cycles {
+            let elapsed = self.core.cyccnt.wrapping_sub(start);
+            if elapsed >= cycles {
                 self.settle_fast();
                 return Err(HaltCause::CycleBudgetExhausted);
+            }
+            // Fast-mode WFI skip: when already asleep between fast boundaries,
+            // advance directly to the next boundary (or cycle budget) in O(1).
+            if self.core.sleeping && self.fast_quantum > 1 && self.fast_countdown > 0 {
+                let remaining = cycles - elapsed;
+                let skip = remaining.min(self.fast_countdown);
+                self.core.cycles += skip;
+                self.core.cyccnt = self.core.cyccnt.wrapping_add(skip);
+                self.fast_debt = self.fast_debt.wrapping_add(skip);
+                self.fast_countdown -= skip;
+                continue;
             }
             if let Err(cause) = self.step() {
                 self.settle_fast();
