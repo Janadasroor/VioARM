@@ -249,7 +249,9 @@ static void vioarm_step(struct co_info *pinfo) {
     if (!ctx || !ctx->vio) return;
 
     double target = pinfo->vtime;
-    double dt = target - ctx->last_time;
+    uint32_t hz = vioarm_cosim_cpu_hz(ctx->vio);
+    double mcu_time = (hz > 0) ? ((double)vioarm_cosim_get_cycles(ctx->vio) / (double)hz) : ctx->last_time;
+    double dt = target - mcu_time;
     if (dt > 0.0) {
         int32_t rc = vioarm_cosim_step_duration(ctx->vio, dt);
         if (rc < 0) {
