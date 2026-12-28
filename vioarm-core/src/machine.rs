@@ -755,13 +755,14 @@ impl Machine<BoardMemory> {
     /// devices: `gpioa`..`gpiok`, falling back to the virtual board's
     /// single `gpio` for port 0. Returns the device index, if present.
     fn gpio_index(devices: &[Box<dyn crate::device::InterruptSource>], port: u8) -> Option<usize> {
-        const LETTERS: [&str; 11] = [
+        const LETTERS: [&str; 17] = [
             "gpioa", "gpiob", "gpioc", "gpiod", "gpioe", "gpiof", "gpiog", "gpioh", "gpioi",
-            "gpioj", "gpiok",
+            "gpioj", "gpiok", "gpiol", "gpiom", "gpion", "gpiop", "gpioq", "gpior",
         ];
         devices.iter().position(|device| {
             let name = device.name();
-            (usize::from(port) < LETTERS.len() && name == LETTERS[usize::from(port)])
+            (usize::from(port) < LETTERS.len()
+                && name.eq_ignore_ascii_case(LETTERS[usize::from(port)]))
                 || (port == 0 && name == "gpio")
         })
     }
@@ -839,15 +840,24 @@ impl Machine<BoardMemory> {
     /// external SPICE voltage is not shadowed by an internal DAC loopback.
     /// Returns whether any hardware ADC device is attached.
     pub fn adc_inject_mv(&mut self, channel: u8, mv: u32) -> bool {
-        use crate::device::analog::{mv_to_adc_code, AnalogBusState};
+        use crate::device::analog::{AnalogBusState, VDDA_MV};
         let bus = self.core.mem().analog_handle();
         AnalogBusState::reset(&bus);
-        let code = mv_to_adc_code(mv);
-        let word = (u32::from(channel) << 16) | code;
         let devices = self.core.mem().devices_mut();
         let mut found = false;
         for device in devices.iter_mut() {
-            if matches!(device.name(), "adc1" | "adc2" | "adc3") {
+            if ["adc0", "adc1", "adc2", "adc3"]
+                .iter()
+                .any(|n| device.name().eq_ignore_ascii_case(n))
+            {
+                let bits = u32::from(device.adc_resolution_bits().clamp(8, 16));
+                let full_scale = (1u64 << bits) - 1;
+                let code = if mv >= VDDA_MV {
+                    full_scale as u32
+                } else {
+                    ((u64::from(mv) * full_scale) / u64::from(VDDA_MV)) as u32
+                };
+                let word = (u32::from(channel) << 16) | code;
                 device.drive_inputs(word);
                 found = true;
             }

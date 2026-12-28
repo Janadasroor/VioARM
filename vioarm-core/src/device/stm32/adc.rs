@@ -1442,6 +1442,17 @@ impl Peripheral for Adc {
     fn name(&self) -> &'static str {
         self.name
     }
+
+    fn adc_resolution_bits(&self) -> u8 {
+        let cfg = &self.inner.behavior().config;
+        if cfg.is_16bit {
+            16
+        } else if cfg.is_14bit {
+            14
+        } else {
+            12
+        }
+    }
 }
 
 impl InterruptSource for Adc {

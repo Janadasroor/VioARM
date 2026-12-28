@@ -103,6 +103,11 @@ pub trait Peripheral: Send {
     fn gpio_level(&self, _pin: u8) -> Option<bool> {
         None
     }
+
+    /// Native ADC resolution in bits for co-simulation voltage scaling.
+    fn adc_resolution_bits(&self) -> u8 {
+        12
+    }
 }
 
 /// Co-simulation pin modes, shared by every GPIO flavor (generic, F1, F4).

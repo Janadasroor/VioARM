@@ -20,7 +20,7 @@
 //! Edge latches evaluate on every pin/output change; level bits track live.
 
 use crate::device::svd::{Device, PeripheralDef};
-use crate::device::{InterruptSource, Peripheral};
+use crate::device::{GpioPinMode, InterruptSource, Peripheral};
 use crate::error::BusError;
 use crate::mem::bus::Region;
 use std::sync::{Arc, Mutex};
@@ -481,6 +481,48 @@ impl Peripheral for Gpio {
 
     fn drive_inputs(&mut self, value: u32) {
         Gpio::drive_inputs(self, value as u8);
+    }
+
+    fn gpio_mode(&self, pin: u8) -> Option<GpioPinMode> {
+        if pin >= 8 {
+            return None;
+        }
+        let b = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let core = b.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let bit = 1u8 << pin;
+        let amsel = b.get(&core, AMSEL_OFF) as u8;
+        if amsel & bit != 0 {
+            return Some(GpioPinMode::Analog);
+        }
+        let dir = b.get(&core, DIR_OFF) as u8;
+        let afsel = b.get(&core, AFSEL_OFF) as u8;
+        let odr = b.get(&core, ODR_OFF) as u8;
+        if dir & bit != 0 {
+            return Some(match (afsel & bit != 0, odr & bit != 0) {
+                (false, false) => GpioPinMode::OutputPushPull,
+                (false, true) => GpioPinMode::OutputOpenDrain,
+                (true, false) => GpioPinMode::AlternatePushPull,
+                (true, true) => GpioPinMode::AlternateOpenDrain,
+            });
+        }
+        let pur = b.get(&core, PUR_OFF) as u8;
+        let pdr = b.get(&core, PDR_OFF) as u8;
+        if pur & bit != 0 {
+            Some(GpioPinMode::InputPullUp)
+        } else if pdr & bit != 0 {
+            Some(GpioPinMode::InputPullDown)
+        } else {
+            Some(GpioPinMode::InputFloating)
+        }
+    }
+
+    fn gpio_level(&self, pin: u8) -> Option<bool> {
+        if pin >= 8 {
+            return None;
+        }
+        let b = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let core = b.shared.lock().unwrap_or_else(|e| e.into_inner());
+        Some((b.levels(&core) >> pin) & 1 != 0)
     }
 }
 

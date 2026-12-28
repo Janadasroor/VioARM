@@ -398,6 +398,16 @@ impl Peripheral for Adc {
     }
 
     fn tick(&mut self, _delta: u64) {}
+
+    fn name(&self) -> &'static str {
+        self.inner.name()
+    }
+
+    fn drive_inputs(&mut self, value: u32) {
+        let ch = ((value >> 16) & 0xFF) as usize;
+        let code = (value & 0x0FFF) as u16;
+        self.drive_channel(ch, code);
+    }
 }
 
 impl InterruptSource for Adc {
