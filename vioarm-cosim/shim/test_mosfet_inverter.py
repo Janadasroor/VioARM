@@ -18,6 +18,7 @@ import math
 import os
 import re
 import struct
+import sys
 import subprocess
 import time
 from pathlib import Path
@@ -390,8 +391,13 @@ end
 set vicompat=lt
 """)
 
-    fw_bin = OUT_DIR / "stm32f103_unipolar_inverter.bin"
-    fw_bin.write_bytes(assemble_stm32f103_unipolar_inverter())
+    elf_arg = Path(sys.argv[1]) if len(sys.argv) > 1 else None
+    if elf_arg and elf_arg.exists():
+        fw_bin = elf_arg
+        print(f"Using compiled ELF firmware: {fw_bin}")
+    else:
+        fw_bin = OUT_DIR / "stm32f103_unipolar_inverter.bin"
+        fw_bin.write_bytes(assemble_stm32f103_unipolar_inverter())
     wave_dat = OUT_DIR / "mosfet_inverter_waves.dat"
 
     cir = OUT_DIR / "test8_mosfet_inverter.cir"
