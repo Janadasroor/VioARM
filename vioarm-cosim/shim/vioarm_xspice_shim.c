@@ -3,24 +3,24 @@
  * Digital d_cosim usage in a SPICE netlist:
  *   .model mcu d_cosim(
  *   +  simulation="/path/to/libvioarm_xspice_shim.so"
- *   +  lib_args=["stm32f103" "/path/to/fw.bin" "PA1" "PA0,PA2"]
+ *   +  lib_args=["stm32f103" "/path/to/fw.hex" "PA1" "PA0;PA2"]
  *   +  delay=1n)
  *   a_mcu [in0] [out0 out1] null mcu
  *
  * Analog & VDD bridge usage via VioMATRIXC's built-in `viospice_jit` model (analog.cm):
- *   .model jit_dac viospice_jit(jit_id="vioarm_dac0")
- *   .model jit_adc viospice_jit(jit_id="vioarm_adc0")
- *   .model jit_vdd viospice_jit(jit_id="vioarm_vdd")
- *   a_dac [0] v_dac jit_dac
- *   a_adc [v_div] v_adc_mon jit_adc
- *   a_vdd [v_vdd] v_vdd_mon jit_vdd
+ *   .model jit_dac0 viospice_jit(jit_id="vioarm_dac0")   * dac0..1
+ *   .model jit_adc0 viospice_jit(jit_id="vioarm_adc0")   * adc0..15
+ *   .model jit_vdd  viospice_jit(jit_id="vioarm_vdd")
+ *   a_dac0 [0] v_dac0 jit_dac0
+ *   a_adc0 [v_div0] v_adc0_mon jit_adc0
+ *   a_vdd  [v_vdd] v_vdd_mon jit_vdd
  *
  * lib_args:
  *   [0] board name (e.g. "stm32f103", "virtual")
  *   [1] firmware file path (.bin loaded at 0x0, .hex, or .elf)
- *   [2] comma-separated input pins (e.g. "PA1,PB0" or "-" for none)
- *   [3] comma-separated output pins (e.g. "PA0,PA2" or "-" for none)
- *   [4] (optional) comma-separated inout pins (or "-" for none)
+ *   [2] semicolon/comma-separated input pins (e.g. "PA1;PB0" or "-" for none)
+ *   [3] semicolon/comma-separated output pins (e.g. "PA0;PA2" or "-" for none)
+ *   [4] (optional) semicolon/comma-separated inout pins (or "-" for none)
  */
 
 #include <ctype.h>
@@ -35,6 +35,8 @@
 #include "vioarm_cosim.h"
 
 #define MAX_PINS 128
+#define NUM_DAC_CH 2
+#define NUM_ADC_CH 16
 
 typedef struct {
     uint32_t port;
@@ -54,8 +56,8 @@ typedef struct {
     uint8_t out_init[MAX_PINS * 2];
 } ShimCtx;
 
-/* Cached last DAC0 voltage (held across steps when firmware hasn't staged a new word). */
-static double g_cached_dac0 = 0.0;
+/* Cached last DAC voltages (held across steps when firmware hasn't updated). */
+static double g_cached_dac[NUM_DAC_CH] = { 0.0, 0.0 };
 
 /* ---------------------------------------------------------------------------
  * VioMATRIXC `viospice_jit` V2 bridge callbacks (resolved via RTLD_DEFAULT)
@@ -68,42 +70,81 @@ typedef void (*viospice_jit_v2_func_t)(
     double *output,
     double *jacobian);
 
-static void vioarm_jit_dac0(
-    const char *block_id,
-    double t,
-    const double *inputs,
+static inline void vioarm_jit_dac_ch(
+    uint32_t ch,
     double *output,
     double *jacobian) {
-    (void)block_id;
-    (void)t;
-    (void)inputs;
     struct VioArmHandle *h = vioarm_cosim_get_active_handle();
     if (h) {
-        double v = g_cached_dac0;
-        if (vioarm_cosim_get_dac_voltage(h, 0, &v) == 0) {
-            g_cached_dac0 = v;
+        double v = g_cached_dac[ch];
+        if (vioarm_cosim_get_dac_voltage(h, ch, &v) == 0) {
+            g_cached_dac[ch] = v;
         }
     }
-    *output = g_cached_dac0;
+    *output = g_cached_dac[ch];
     if (jacobian) jacobian[0] = 0.0;
 }
 
-static void vioarm_jit_adc0(
-    const char *block_id,
-    double t,
+static inline void vioarm_jit_adc_ch(
+    uint32_t ch,
     const double *inputs,
     double *output,
     double *jacobian) {
-    (void)block_id;
-    (void)t;
     double vin = inputs ? inputs[0] : 0.0;
     struct VioArmHandle *h = vioarm_cosim_get_active_handle();
     if (h) {
-        (void)vioarm_cosim_set_external_voltage(h, 0, vin);
+        (void)vioarm_cosim_set_external_voltage(h, ch, vin);
     }
     *output = vin;
     if (jacobian) jacobian[0] = 1.0;
 }
+
+#define DEFINE_DAC_CB(N)                                                   \
+    static void vioarm_jit_dac##N(                                         \
+        const char *block_id, double t, const double *inputs,              \
+        double *output, double *jacobian) {                                \
+        (void)block_id; (void)t; (void)inputs;                             \
+        vioarm_jit_dac_ch((N), output, jacobian);                          \
+    }
+
+#define DEFINE_ADC_CB(N)                                                   \
+    static void vioarm_jit_adc##N(                                         \
+        const char *block_id, double t, const double *inputs,              \
+        double *output, double *jacobian) {                                \
+        (void)block_id; (void)t;                                           \
+        vioarm_jit_adc_ch((N), inputs, output, jacobian);                  \
+    }
+
+DEFINE_DAC_CB(0)
+DEFINE_DAC_CB(1)
+
+DEFINE_ADC_CB(0)
+DEFINE_ADC_CB(1)
+DEFINE_ADC_CB(2)
+DEFINE_ADC_CB(3)
+DEFINE_ADC_CB(4)
+DEFINE_ADC_CB(5)
+DEFINE_ADC_CB(6)
+DEFINE_ADC_CB(7)
+DEFINE_ADC_CB(8)
+DEFINE_ADC_CB(9)
+DEFINE_ADC_CB(10)
+DEFINE_ADC_CB(11)
+DEFINE_ADC_CB(12)
+DEFINE_ADC_CB(13)
+DEFINE_ADC_CB(14)
+DEFINE_ADC_CB(15)
+
+static const viospice_jit_v2_func_t g_dac_cbs[NUM_DAC_CH] = {
+    vioarm_jit_dac0, vioarm_jit_dac1,
+};
+
+static const viospice_jit_v2_func_t g_adc_cbs[NUM_ADC_CH] = {
+    vioarm_jit_adc0,  vioarm_jit_adc1,  vioarm_jit_adc2,  vioarm_jit_adc3,
+    vioarm_jit_adc4,  vioarm_jit_adc5,  vioarm_jit_adc6,  vioarm_jit_adc7,
+    vioarm_jit_adc8,  vioarm_jit_adc9,  vioarm_jit_adc10, vioarm_jit_adc11,
+    vioarm_jit_adc12, vioarm_jit_adc13, vioarm_jit_adc14, vioarm_jit_adc15,
+};
 
 static void vioarm_jit_vdd(
     const char *block_id,
@@ -130,10 +171,29 @@ static int id_eq(const char *raw, const char *target) {
     return strlen(target) == len && strncasecmp(raw, target, len) == 0;
 }
 
+static int parse_indexed_id(const char *raw, const char *prefix, int max_exclusive) {
+    if (!raw || !prefix) return -1;
+    while (*raw == '"' || *raw == '\'') raw++;
+    size_t len = strlen(raw);
+    while (len > 0 && (raw[len - 1] == '"' || raw[len - 1] == '\'')) len--;
+    size_t plen = strlen(prefix);
+    if (len <= plen || strncasecmp(raw, prefix, plen) != 0) return -1;
+    int val = 0;
+    for (size_t i = plen; i < len; i++) {
+        unsigned char c = (unsigned char)raw[i];
+        if (!isdigit(c)) return -1;
+        val = val * 10 + (c - '0');
+        if (val >= max_exclusive) return -1;
+    }
+    return val;
+}
+
 __attribute__((visibility("default")))
 void *viospice_jit_lookup_v2(const char *block_id) {
-    if (id_eq(block_id, "vioarm_dac0")) return (void *)vioarm_jit_dac0;
-    if (id_eq(block_id, "vioarm_adc0")) return (void *)vioarm_jit_adc0;
+    int idx = parse_indexed_id(block_id, "vioarm_dac", NUM_DAC_CH);
+    if (idx >= 0) return (void *)g_dac_cbs[idx];
+    idx = parse_indexed_id(block_id, "vioarm_adc", NUM_ADC_CH);
+    if (idx >= 0) return (void *)g_adc_cbs[idx];
     if (id_eq(block_id, "vioarm_vdd")) return (void *)vioarm_jit_vdd;
     return NULL;
 }
@@ -288,7 +348,7 @@ static void vioarm_cleanup(struct co_info *pinfo) {
         vioarm_cosim_destroy(ctx->vio);
         ctx->vio = NULL;
     }
-    g_cached_dac0 = 0.0;
+    for (int i = 0; i < NUM_DAC_CH; i++) g_cached_dac[i] = 0.0;
     free(ctx);
     pinfo->handle = NULL;
 }
@@ -321,7 +381,7 @@ void Cosim_setup(struct co_info *pinfo) {
         return;
     }
 
-    g_cached_dac0 = 0.0;
+    for (int i = 0; i < NUM_DAC_CH; i++) g_cached_dac[i] = 0.0;
     uint32_t fmt = detect_fw_format(fw_path);
     ctx->vio = vioarm_cosim_create(board, fw_buf, fw_len, fmt, 0);
     free(fw_buf);

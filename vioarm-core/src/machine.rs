@@ -181,11 +181,31 @@ impl<M: PeripheralBus> Machine<M> {
     /// through the normal bus path.
     #[allow(clippy::cast_possible_truncation)]
     pub fn load_image(&mut self, img: &LoadedImage) {
+        const STM32_FLASH_BASE: u32 = 0x0800_0000;
+        const STM32_FLASH_END: u32 = 0x0C00_0000;
+        let has_boot_zero = img
+            .segments
+            .iter()
+            .any(|(addr, bytes)| !bytes.is_empty() && *addr == 0);
+        let has_stm32_boot = img
+            .segments
+            .iter()
+            .any(|(addr, bytes)| !bytes.is_empty() && *addr == STM32_FLASH_BASE);
+
         let mem = self.core.mem();
+        let boot_zero_empty = (0..8u32).all(|a| mem.read(a).unwrap_or(0) == 0);
+        let mirror_stm32_boot = !has_boot_zero && has_stm32_boot && boot_zero_empty;
+
         mem.set_loader_unlock(true);
         for (addr, bytes) in &img.segments {
             for (i, &b) in bytes.iter().enumerate() {
                 let _ = mem.write(addr.wrapping_add(i as u32), b);
+            }
+            if mirror_stm32_boot && *addr >= STM32_FLASH_BASE && *addr < STM32_FLASH_END {
+                let alias = addr - STM32_FLASH_BASE;
+                for (i, &b) in bytes.iter().enumerate() {
+                    let _ = mem.write(alias.wrapping_add(i as u32), b);
+                }
             }
         }
         mem.set_loader_unlock(false);
@@ -846,10 +866,10 @@ impl Machine<BoardMemory> {
         let devices = self.core.mem().devices_mut();
         let mut found = false;
         for device in devices.iter_mut() {
-            if ["adc0", "adc1", "adc2", "adc3"]
-                .iter()
-                .any(|n| device.name().eq_ignore_ascii_case(n))
-            {
+            let name = device.name();
+            let is_stm32_adc = matches!(name, "adc" | "adc1" | "adc2" | "adc3" | "adc4" | "adc5");
+            let is_ti_adc = matches!(name, "ADC0" | "ADC1");
+            if is_stm32_adc || is_ti_adc {
                 let bits = u32::from(device.adc_resolution_bits().clamp(8, 16));
                 let full_scale = (1u64 << bits) - 1;
                 let code = if mv >= VDDA_MV {
@@ -857,7 +877,15 @@ impl Machine<BoardMemory> {
                 } else {
                     ((u64::from(mv) * full_scale) / u64::from(VDDA_MV)) as u32
                 };
-                let word = (u32::from(channel) << 16) | code;
+                // STM32 ADC drive_inputs encodes bits 20:16 as `channel + 1`
+                // (0 = broadcast to all channels), whereas TI ADC uses 0-based
+                // channel numbers in bits 23:16.
+                let ch_field = if is_stm32_adc {
+                    u32::from(channel).saturating_add(1)
+                } else {
+                    u32::from(channel)
+                };
+                let word = (ch_field << 16) | code;
                 device.drive_inputs(word);
                 found = true;
             }
