@@ -123,13 +123,17 @@ pub const fn comp_level(plus_mv: u32, prev: bool) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct AnalogBusState {
     mv: Option<u32>,
+    external_adc_lockout: bool,
 }
 
 impl AnalogBusState {
     /// An unset bus (no driver yet).
     #[must_use]
     pub const fn new() -> Self {
-        Self { mv: None }
+        Self {
+            mv: None,
+            external_adc_lockout: false,
+        }
     }
 
     /// A shareable bus (the constructor pattern: boards/tests wire one,
@@ -140,8 +144,13 @@ impl AnalogBusState {
     }
 
     /// Drive the bus (host side). Never fails; poison is recovered.
+    /// Ignored once external SPICE ADC lockout is active so internal
+    /// DAC->ADC loopback cannot override external SPICE voltages.
     pub fn set_millivolts(bus: &Arc<Mutex<Self>>, mv: u32) {
-        bus.lock().unwrap_or_else(|poison| poison.into_inner()).mv = Some(mv);
+        let mut guard = bus.lock().unwrap_or_else(|poison| poison.into_inner());
+        if !guard.external_adc_lockout {
+            guard.mv = Some(mv);
+        }
     }
 
     /// The driven value, if the host has driven yet.
@@ -152,7 +161,17 @@ impl AnalogBusState {
 
     /// Forget the driver (tests only): consumers revert to legacy paths.
     pub fn reset(bus: &Arc<Mutex<Self>>) {
-        bus.lock().unwrap_or_else(|poison| poison.into_inner()).mv = None;
+        let mut guard = bus.lock().unwrap_or_else(|poison| poison.into_inner());
+        guard.mv = None;
+        guard.external_adc_lockout = false;
+    }
+
+    /// Disable internal DAC->ADC loopback once an external SPICE solver
+    /// drives ADC channels directly via `Machine::adc_inject_mv`.
+    pub fn set_external_adc_lockout(bus: &Arc<Mutex<Self>>) {
+        let mut guard = bus.lock().unwrap_or_else(|poison| poison.into_inner());
+        guard.mv = None;
+        guard.external_adc_lockout = true;
     }
 }
 

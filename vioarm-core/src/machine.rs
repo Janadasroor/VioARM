@@ -884,7 +884,7 @@ impl Machine<BoardMemory> {
     pub fn adc_inject_mv(&mut self, channel: u8, mv: u32) -> bool {
         use crate::device::analog::{AnalogBusState, VDDA_MV};
         let bus = self.core.mem().analog_handle();
-        AnalogBusState::reset(&bus);
+        AnalogBusState::set_external_adc_lockout(&bus);
         let devices = self.core.mem().devices_mut();
         let mut found = false;
         for device in devices.iter_mut() {
