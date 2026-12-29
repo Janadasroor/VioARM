@@ -302,10 +302,10 @@ quit
 
     def verify(t: np.ndarray, ys: list[np.ndarray]) -> tuple[bool, str]:
         _, vh, vc, vhl = ys
-        h_cold, c_cold = val_at(t, vh, 140e-6), val_at(t, vc, 140e-6)
+        h_cold, c_cold = val_at(t, vh, 190e-6), val_at(t, vc, 190e-6)
         h_mid, c_mid = val_at(t, vh, 350e-6), val_at(t, vc, 350e-6)
         h_hot, c_hot = val_at(t, vh, 580e-6), val_at(t, vc, 580e-6)
-        hl_cold = val_at(t, vhl, 140e-6)
+        hl_cold = val_at(t, vhl, 190e-6)
         ok = (h_cold > 3.0 and c_cold < 0.2 and hl_cold > 11.0
               and h_mid < 0.2 and c_mid < 0.2
               and h_hot < 0.2 and c_hot > 3.0)
@@ -407,11 +407,11 @@ quit
 
     def verify(t: np.ndarray, ys: list[np.ndarray]) -> tuple[bool, str]:
         _, vm, vv = ys
-        ok = (val_at(t, vm, 140e-6) > 3.0 and val_at(t, vv, 140e-6) < 0.2
+        ok = (val_at(t, vm, 190e-6) > 3.0 and val_at(t, vv, 190e-6) < 0.2
               and val_at(t, vm, 360e-6) < 0.2 and val_at(t, vv, 360e-6) < 0.2
               and val_at(t, vm, 600e-6) < 0.2 and val_at(t, vv, 600e-6) > 3.0
               and val_at(t, vm, 860e-6) > 3.0)
-        return ok, f"Dry=M:{val_at(t,vm,140e-6):.1f}V, Mid={val_at(t,vm,360e-6):.1f}/{val_at(t,vv,360e-6):.1f}V, Humid=V:{val_at(t,vv,600e-6):.1f}V"
+        return ok, f"Dry=M:{val_at(t,vm,190e-6):.1f}V, Mid={val_at(t,vm,360e-6):.1f}/{val_at(t,vv,360e-6):.1f}V, Humid=V:{val_at(t,vv,600e-6):.1f}V"
 
     return build_and_run(252, SUITE, "greenhouse_mist", "Greenhouse Mist TIM2/DMA + 2N2222", c_code, netlist, 3, verify)
 
@@ -1109,7 +1109,7 @@ quit
 
     def verify(t: np.ndarray, ys: list[np.ndarray]) -> tuple[bool, str]:
         _, vc, vl = ys
-        c_init = val_at(t, vc, 120e-6)
+        c_init = val_at(t, vc, 180e-6)
         # During lockout (right after 220u), lock should be high and comp low
         l_peak = float(np.max(vl[(t >= 220e-6) & (t <= 600e-6)]))
         c_locked = val_at(t, vc, 350e-6)

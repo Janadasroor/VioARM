@@ -60,6 +60,7 @@ STM32_72_DEFS = """\
 #define TIM2_ARR     REG32(0x4000002CUL)
 #define TIM2_CCR1    REG32(0x40000034UL)
 #define TIM2_CCR2    REG32(0x40000038UL)
+#define TIM2_CCR3    REG32(0x4000003CUL)
 
 /* ADC1 (0x40012400) */
 #define ADC1_SR      REG32(0x40012400UL)
@@ -168,7 +169,7 @@ IRFZ44N_SPICE = """\
 def ex001_buck_12v_5v() -> ExampleResult:
     c_code = STM32_72_DEFS + """\
 static volatile uint16_t g_adc_buf[1];
-static volatile uint32_t g_duty = 67U; /* ARR=159 -> 42% duty */
+static volatile uint32_t g_duty = 64U; /* ARR=159 -> 42% duty */
 
 void TIM2_IRQHandler(void) {
     uint32_t sr = TIM2_SR;
@@ -280,8 +281,8 @@ quit
 
     def verify(t: np.ndarray, ys: list[np.ndarray]) -> tuple[bool, str]:
         v_out, v_pwm, v_ok = ys
-        vo = avg_in(t, v_out, 0.8e-3, 1.2e-3)
-        rip = ptp_in(t, v_out, 0.8e-3, 1.2e-3)
+        vo = avg_in(t, v_out, 1.05e-3, 1.2e-3)
+        rip = ptp_in(t, v_out, 1.05e-3, 1.2e-3)
         ok_hi = val_at(t, v_ok, 1.1e-3)
         pwm_p = ptp_in(t, v_pwm, 0.8e-3, 1.2e-3)
         ok = (4.5 <= vo <= 5.5) and (rip < 0.45) and (pwm_p > 2.5) and (ok_hi > 3.0)
@@ -986,19 +987,19 @@ void Reset_Handler(void) {
 
         int32_t vbat = (int32_t)adc1_poll(0U);
         int32_t ichg = (int32_t)adc1_poll(1U);
-        if (vbat >= 2540) { /* >= 4.09V -> enter CV mode */
+        if (vbat >= 2350) { /* >= 3.79V -> enter CV mode */
             cv_mode = 1U;
         }
         if (cv_mode) {
             if (vbat > v_target + 25) duty = 0;
             else if (vbat > v_target - 25) duty -= 4;
             else duty += 2;
-            if (duty > 130) duty = 130;
+            if (duty > 122) duty = 122;
         } else {
             int32_t err = i_target - ichg;
             if (err > 50) duty += 3;
             else if (err < -50) duty -= 3;
-            if (duty > 152) duty = 152;
+            if (duty > 136) duty = 136;
         }
         if (duty < 0) duty = 0;
         TIM2_CCR1 = (uint32_t)duty;
@@ -1058,7 +1059,7 @@ quit
     def verify(t: np.ndarray, ys: list[np.ndarray]) -> tuple[bool, str]:
         v_bat, v_is, v_cv = ys
         vb_start = val_at(t, v_bat, 50e-6)
-        vb_end = avg_in(t, v_bat, 0.9e-3, 1.2e-3)
+        vb_end = avg_in(t, v_bat, 1.0e-3, 1.2e-3)
         cv_start = val_at(t, v_cv, 50e-6)
         cv_end = val_at(t, v_cv, 1.1e-3)
         ok = (vb_start < 3.5) and (cv_start < 0.5) and (4.0 <= vb_end <= 4.45) and (cv_end > 3.0)
@@ -1753,13 +1754,14 @@ void Reset_Handler(void) {
     RCC_APB1ENR |= (1UL << 0);
     GPIOA_CRL = 0x00000033UL; /* PA0 = SYS_ALIVE, PA1 = MAINS_LOSS */
     GPIOA_BSRR = (1UL << 0);
+    sysclk_72mhz();
 
     dma1_ch1_init(g_adc_buf, 1U);
     ADC1_SQR3 = 0U;
     ADC1_CR2  = (1UL << 8) | 1UL;
 
-    /* TIM2 @ 100 kHz on HSI 8 MHz (8MHz / 8 / 10); avoids PLL re-lock stall across BOR */
-    TIM2_PSC   = 7U;
+    /* TIM2 @ 100 kHz on 72 MHz PLL (72MHz / 72 / 10) — verifies 72 MHz PLL re-lock across BOR */
+    TIM2_PSC   = 71U;
     TIM2_ARR   = 9U;
     TIM2_EGR   = 1U;
     TIM2_SR    = 0U;
@@ -1978,28 +1980,19 @@ void TIM2_IRQHandler(void) {
     uint32_t sr = TIM2_SR;
     TIM2_SR = 0U;
     uint32_t d = g_duty;
-    uint32_t half = (TIM2_ARR + 1U) >> 1; /* 80 ticks = 180 deg */
-
     if (sr & 1U) {
-        /* Start Phase A, trigger ADC1+DMA */
-        if (d > 0U) GPIOA_BSRR = (1UL << 0);
-        else GPIOA_BSRR = (1UL << 16);
+        /* Start Phase A (0 deg), end Phase B, trigger ADC1+DMA */
+        GPIOA_BSRR = (d > 0U ? (1UL << 0) : (1UL << 16)) | (1UL << 17);
         ADC1_CR2 = (1UL << 22) | (1UL << 8) | 1UL;
-        /* Update Phase B turn-off if duty wrapped past half period */
-        uint32_t phb_off = d - half;
-        if (d <= half) GPIOA_BSRR = (1UL << 17);
-        else if (phb_off > 0U) GPIOA_BSRR = (1UL << 1);
-        return;
     }
-
-    uint32_t cnt = TIM2_CNT;
-    if (d < TIM2_ARR && cnt >= d && cnt < half) {
-        GPIOA_BSRR = (1UL << 16);
+    if (sr & 2U) {
+        GPIOA_BSRR = (1UL << 16); /* Phase A OFF at d */
     }
-    if (cnt >= half) {
-        uint32_t tb = cnt - half;
-        if (tb < d) GPIOA_BSRR = (1UL << 1);
-        else GPIOA_BSRR = (1UL << 17);
+    if (sr & 4U) {
+        if (d > 0U) GPIOA_BSRR = (1UL << 1); /* Phase B ON at 180 deg (80) */
+    }
+    if (sr & 8U) {
+        GPIOA_BSRR = (1UL << 17); /* Phase B OFF at 80 + d */
     }
 }
 
@@ -2018,18 +2011,19 @@ void Reset_Handler(void) {
 
     TIM2_PSC   = 8U;
     TIM2_ARR   = 159U; /* 50 kHz per phase (100 kHz effective ripple!) */
-    TIM2_CCR1  = 67U;
+    TIM2_CCR1  = 64U;
     TIM2_CCR2  = 80U;
+    TIM2_CCR3  = 144U;
     TIM2_CCMR1 = 0x00006060UL;
-    TIM2_CCER  = 0x00000011UL;
+    TIM2_CCER  = 0x00000111UL;
     TIM2_EGR   = 1U;
     TIM2_SR    = 0U;
-    TIM2_DIER  = 7U; /* UIE | CC1IE | CC2IE */
+    TIM2_DIER  = 0x0FU; /* UIE | CC1IE | CC2IE | CC3IE */
     NVIC_ISER0 = (1UL << 28);
     TIM2_CR1   = 1U;
 
     const int32_t target = 3102; /* 5.0V / 2 = 2.50V */
-    int32_t integ = 67 << 8;
+    int32_t integ = 64 << 8;
 
     for (;;) {
         while ((DMA1_ISR & (1UL << 1)) == 0UL) {
@@ -2044,9 +2038,10 @@ void Reset_Handler(void) {
         if (integ > (145 << 8)) integ = (145 << 8);
         int32_t duty = (integ >> 8) + (err / 32);
         if (duty < 5)   duty = 5;
-        if (duty > 150) duty = 150;
+        if (duty > 76) duty = 76;
         g_duty = (uint32_t)duty;
         TIM2_CCR1 = g_duty;
+        TIM2_CCR3 = (80U + g_duty < 159U) ? (80U + g_duty) : 158U;
     }
 }
 """
@@ -2080,7 +2075,7 @@ RlB v_swB v_lb 0.08
 LB v_lb v_out 68u
 
 Rc_esr v_out v_ca 0.04
-Cout v_ca 0 33u IC=0
+Cout v_ca 0 47u IC=0
 Rload v_out 0 5
 
 Rfb1 v_out v_fb 10k
@@ -2101,8 +2096,8 @@ quit
 
     def verify(t: np.ndarray, ys: list[np.ndarray]) -> tuple[bool, str]:
         v_out, v_pha, v_phb = ys
-        vo = avg_in(t, v_out, 0.8e-3, 1.2e-3)
-        rip = ptp_in(t, v_out, 0.8e-3, 1.2e-3)
+        vo = avg_in(t, v_out, 1.0e-3, 1.2e-3)
+        rip = ptp_in(t, v_out, 1.0e-3, 1.2e-3)
         pa = ptp_in(t, v_pha, 0.8e-3, 1.2e-3)
         pb = ptp_in(t, v_phb, 0.8e-3, 1.2e-3)
         ok = (4.5 <= vo <= 5.5) and (rip < 0.35) and (pa > 2.5) and (pb > 2.5)

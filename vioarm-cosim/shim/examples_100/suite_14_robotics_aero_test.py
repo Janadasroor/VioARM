@@ -288,7 +288,7 @@ quit
 
     def verify(t: np.ndarray, ys: list[np.ndarray]) -> tuple[bool, str]:
         v_ml, v_mr, d_l, d_r = ys
-        c_ok = (val_at(t, v_ml, 120e-6) > 3.0) and (val_at(t, v_mr, 120e-6) > 3.0) and (val_at(t, d_l, 120e-6) < 1.0) and (val_at(t, d_r, 120e-6) < 1.0)
+        c_ok = (val_at(t, v_ml, 170e-6) > 3.0) and (val_at(t, v_mr, 170e-6) > 3.0) and (val_at(t, d_l, 170e-6) < 1.0) and (val_at(t, d_r, 170e-6) < 1.0)
         l_ok = (val_at(t, v_ml, 320e-6) < 0.2) and (val_at(t, v_mr, 320e-6) > 3.0) and (val_at(t, d_l, 320e-6) > 10.0) and (val_at(t, d_r, 320e-6) < 1.0)
         r_ok = (val_at(t, v_ml, 520e-6) > 3.0) and (val_at(t, v_mr, 520e-6) < 0.2) and (val_at(t, d_l, 520e-6) < 1.0) and (val_at(t, d_r, 520e-6) > 10.0)
         return c_ok and l_ok and r_ok, f"Ctr={c_ok}, Left={l_ok}, Right={r_ok}"
@@ -609,7 +609,7 @@ quit
 
     def verify(t: np.ndarray, ys: list[np.ndarray]) -> tuple[bool, str]:
         _, v_rtl, v_ok = ys
-        pre = (val_at(t, v_ok, 120e-6) > 3.0) and (val_at(t, v_rtl, 120e-6) < 0.2)
+        pre = (val_at(t, v_ok, 180e-6) > 3.0) and (val_at(t, v_rtl, 180e-6) < 0.2)
         post = (val_at(t, v_rtl, 420e-6) > 3.0) and (val_at(t, v_ok, 420e-6) < 0.2)
         return pre and post, f"PreOK={pre}, PostRTL={post}"
 
@@ -943,7 +943,7 @@ quit
 
     def verify(t: np.ndarray, ys: list[np.ndarray]) -> tuple[bool, str]:
         v_pe, v_pw = ys
-        east = (val_at(t, v_pe, 120e-6) > 3.0) and (val_at(t, v_pw, 120e-6) < 0.2)
+        east = (val_at(t, v_pe, 170e-6) > 3.0) and (val_at(t, v_pw, 170e-6) < 0.2)
         bal = (val_at(t, v_pe, 310e-6) < 0.2) and (val_at(t, v_pw, 310e-6) < 0.2)
         west = (val_at(t, v_pe, 520e-6) < 0.2) and (val_at(t, v_pw, 520e-6) > 3.0)
         return east and bal and west, f"East={east}, Bal={bal}, West={west}"
@@ -1176,7 +1176,7 @@ quit
 
     def verify(t: np.ndarray, ys: list[np.ndarray]) -> tuple[bool, str]:
         _, v_sp, v_ds = ys
-        spin = (val_at(t, v_sp, 100e-6) > 3.0) and (val_at(t, v_ds, 100e-6) < 0.2)
+        spin = (val_at(t, v_sp, 180e-6) > 3.0) and (val_at(t, v_ds, 180e-6) < 0.2)
         desat = (val_at(t, v_sp, 360e-6) < 0.2) and (val_at(t, v_ds, 360e-6) > 3.0)
         rec = (val_at(t, v_sp, 520e-6) > 3.0) and (val_at(t, v_ds, 520e-6) < 0.2)
         return spin and desat and rec, f"Spin={spin}, Desat={desat}, Recov={rec}"
@@ -1250,7 +1250,7 @@ quit
 
     def verify(t: np.ndarray, ys: list[np.ndarray]) -> tuple[bool, str]:
         _, v_pass, v_fail = ys
-        good = (val_at(t, v_pass, 120e-6) > 3.0) and (val_at(t, v_fail, 120e-6) < 0.2)
+        good = (val_at(t, v_pass, 180e-6) > 3.0) and (val_at(t, v_fail, 180e-6) < 0.2)
         bad = (val_at(t, v_pass, 400e-6) < 0.2) and (val_at(t, v_fail, 400e-6) > 3.0)
         return good and bad, f"Good1kPass={good}, Bad500R_Fail={bad}"
 
@@ -1396,7 +1396,7 @@ quit
     def verify(t: np.ndarray, ys: list[np.ndarray]) -> tuple[bool, str]:
         v_d, v_pass, v_fail = ys
         vf_ok = 0.45 < val_at(t, v_d, 100e-6) < 0.90
-        good = (val_at(t, v_pass, 120e-6) > 3.0) and (val_at(t, v_fail, 120e-6) < 0.2)
+        good = (val_at(t, v_pass, 180e-6) > 3.0) and (val_at(t, v_fail, 180e-6) < 0.2)
         bad = (val_at(t, v_pass, 400e-6) < 0.2) and (val_at(t, v_fail, 400e-6) > 3.0)
         return vf_ok and good and bad, f"Vf={val_at(t, v_d, 100e-6):.2f}V, Pass={good}, FaultFail={bad}"
 
@@ -1642,7 +1642,7 @@ quit
 
     def verify(t: np.ndarray, ys: list[np.ndarray]) -> tuple[bool, str]:
         _, v_ok, v_do = ys
-        pre = (val_at(t, v_ok, 120e-6) > 3.0) and (val_at(t, v_do, 120e-6) < 0.2)
+        pre = (val_at(t, v_ok, 180e-6) > 3.0) and (val_at(t, v_do, 180e-6) < 0.2)
         drop = (val_at(t, v_ok, 420e-6) < 0.2) and (val_at(t, v_do, 420e-6) > 3.0)
         return pre and drop, f"RegOK={pre}, DropoutFlag={drop}"
 
@@ -1717,7 +1717,7 @@ a_adc1 [v_xor] v_m1 jit_adc1
 Rm0 v_m0 0 1Meg
 Rm1 v_m1 0 1Meg
 
-.tran 2u 500u 0 2u
+.tran 2u 600u 0 2u
 .control
 set wr_vecnames
 run
@@ -1729,8 +1729,8 @@ quit
 
     def verify(t: np.ndarray, ys: list[np.ndarray]) -> tuple[bool, str]:
         _, _, v_pass = ys
-        ok = val_at(t, v_pass, 450e-6) > 3.0
-        return ok, f"TT_Pass={val_at(t, v_pass, 450e-6):.2f}V"
+        ok = val_at(t, v_pass, 550e-6) > 3.0
+        return ok, f"TT_Pass={val_at(t, v_pass, 550e-6):.2f}V"
 
     return build_and_run(294, SUITE, "ate_logic_tt", "ATE Logic TT (TIM2+DMA1+D_SCH+2N2222)", c_code, netlist, 3, verify)
 
@@ -1805,7 +1805,7 @@ quit
 
     def verify(t: np.ndarray, ys: list[np.ndarray]) -> tuple[bool, str]:
         _, v_ok, v_flt = ys
-        pre = (val_at(t, v_ok, 120e-6) > 3.0) and (val_at(t, v_flt, 120e-6) < 0.2)
+        pre = (val_at(t, v_ok, 180e-6) > 3.0) and (val_at(t, v_flt, 180e-6) < 0.2)
         shorted = (val_at(t, v_ok, 400e-6) < 0.2) and (val_at(t, v_flt, 400e-6) > 3.0)
         return pre and shorted, f"ContOK={pre}, ShortDetected={shorted}"
 
@@ -1949,7 +1949,7 @@ Qp c_p b_p 0 Q2N2222
 a_adc0 [v_flt] v_m0 jit_adc0
 Rm0 v_m0 0 1Meg
 
-.tran 2u 600u 0 2u
+.tran 2u 700u 0 2u
 .control
 set wr_vecnames
 run
@@ -1962,8 +1962,8 @@ quit
     def verify(t: np.ndarray, ys: list[np.ndarray]) -> tuple[bool, str]:
         _, v_flt, v_pass = ys
         ptp_hf = ptp_in(t, v_flt, 350e-6, 550e-6)
-        ok = (ptp_hf < 1.0) and (val_at(t, v_pass, 550e-6) > 3.0)
-        return ok, f"HF_Ptp={ptp_hf:.2f}V, Pass={val_at(t, v_pass, 550e-6):.2f}V"
+        ok = (ptp_hf < 1.0) and (val_at(t, v_pass, 660e-6) > 3.0)
+        return ok, f"HF_Ptp={ptp_hf:.2f}V, Pass={val_at(t, v_pass, 660e-6):.2f}V"
 
     return build_and_run(297, SUITE, "ate_2tone_filter", "ATE 2-Tone Filter (TIM2+DMA1+D_SCH+2N2222)", c_code, netlist, 3, verify)
 

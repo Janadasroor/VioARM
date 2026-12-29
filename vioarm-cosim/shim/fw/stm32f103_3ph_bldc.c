@@ -165,6 +165,14 @@ static void SystemClock_Config_72MHz(void) {
 /* Convert 3-bit high-side mask (bit0=A, bit1=B, bit2=C) to complementary GPIOA ODR.
  * When a bit is in `blank_mask`, BOTH high-side and low-side of that leg are 0 (dead-time).
  */
+static inline void safe_write_gates(uint32_t odr) {
+    __asm__ volatile("cpsid i" ::: "memory");
+    if (g_fault_latched == 0U) {
+        GPIOA_ODR = odr;
+    }
+    __asm__ volatile("cpsie i" ::: "memory");
+}
+
 static uint32_t encode_gates(uint32_t hi_mask, uint32_t blank_mask) {
     uint32_t odr = 0U;
     if ((blank_mask & 1U) == 0U) {
@@ -234,13 +242,13 @@ static void transition_with_deadtime(uint32_t next_hi, uint32_t next_event_time_
     uint32_t changing = g_cur_phase_hi ^ next_hi;
     if (changing != 0U) {
         /* Step 1: Turn OFF outgoing switches immediately; keep incoming OFF */
-        GPIOA_ODR = encode_gates(g_cur_phase_hi, changing);
+        safe_write_gates(encode_gates(g_cur_phase_hi, changing));
         g_pending_hi = next_hi;
         g_in_deadtime = 1U;
         schedule_next_us(DEADTIME_US);
     } else {
         /* No leg changed; advance directly to next event */
-        GPIOA_ODR = encode_gates(next_hi, 0U);
+        safe_write_gates(encode_gates(next_hi, 0U));
         g_cur_phase_hi = next_hi;
         uint32_t delta = (next_event_time_us > g_cur_time_us)
                        ? (next_event_time_us - g_cur_time_us)
@@ -271,7 +279,7 @@ void TIM2_IRQHandler(void) {
         /* Step 2: Dead-time expired -> turn ON incoming complementary switches */
         g_in_deadtime = 0U;
         g_cur_phase_hi = g_pending_hi;
-        GPIOA_ODR = encode_gates(g_cur_phase_hi, 0U);
+        safe_write_gates(encode_gates(g_cur_phase_hi, 0U));
 
         uint32_t target_t = (g_ev_idx < g_ev_count)
                           ? g_events[g_ev_idx].time_us

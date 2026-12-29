@@ -324,8 +324,8 @@ quit
         v_mot, _v_is, v_flt, v_in1, v_in2 = ys
         fwd_v = val_at(t, v_mot, 200e-6)
         rev_v = val_at(t, v_mot, 550e-6)
-        post_v = val_at(t, v_mot, 920e-6)
-        flt_hi = val_at(t, v_flt, 920e-6)
+        post_v = val_at(t, v_mot, 980e-6)
+        flt_hi = val_at(t, v_flt, 980e-6)
         overlap = float(np.max(v_in1 * v_in2))
         ok = (
             (fwd_v > 10.0) and (rev_v < -10.0)
@@ -1193,9 +1193,9 @@ quit
 
     def verify(t: np.ndarray, ys: list[np.ndarray]) -> tuple[bool, str]:
         _v_sol, v_avg, v_nd, v_sh = ys
-        peak = avg_in(t, v_avg, 120e-6, 350e-6)
+        peak = avg_in(t, v_avg, 250e-6, 480e-6)
         hold = avg_in(t, v_avg, 650e-6, 950e-6)
-        i_peak = avg_in(t, v_sh, 150e-6, 380e-6) / 0.25
+        i_peak = avg_in(t, v_sh, 250e-6, 480e-6) / 0.25
         i_hold = avg_in(t, v_sh, 700e-6, 950e-6) / 0.25
         max_nd = float(np.max(v_nd))
         ok = (

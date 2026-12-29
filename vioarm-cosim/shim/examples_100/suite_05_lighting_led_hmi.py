@@ -225,10 +225,10 @@ void app_main(void) {
         DMA1_IFCR = (1UL << 1);
         int32_t meas = (int32_t)(g_adc_buf[0] + g_adc_buf[1]) >> 1;
         int32_t err = sp - meas;
-        g_integ += (err >> 1);
+        g_integ += (err >> 2);
         if (g_integ < (2 << 8))  g_integ = (2 << 8);
         if (g_integ > (30 << 8)) g_integ = (30 << 8);
-        int32_t d = (err >> 5) + (g_integ >> 8);
+        int32_t d = (err >> 7) + (g_integ >> 8);
         if (d < 2)  d = 2;
         if (d > 30) d = 30;
         g_duty = (uint32_t)d;
@@ -808,7 +808,8 @@ void EXTI0_IRQHandler(void) {
     if (raw != g_stable) {
         g_cand = raw;
         g_qual = 1U;
-        TIM2_EGR = 1U;
+        TIM2_CR1 = 0U;
+        (*(volatile uint32_t *)0x40000024UL) = 0U; /* TIM2_CNT */
         TIM2_SR  = 0U;
         TIM2_CR1 = 1U; /* start qualification window */
     }

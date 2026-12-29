@@ -67,6 +67,7 @@
 #define DAC_DHR12R1  REG32(0x40007408UL)
 
 /* NVIC */
+#define NVIC_IPR_BASE  ((volatile uint8_t *)0xE000E400UL)
 #define NVIC_ISER0   REG32(0xE000E100UL)
 
 /* Pin bit masks on GPIOA */
@@ -201,9 +202,13 @@ void TIM2_IRQHandler(void) {
         uint32_t target_div6 = (vpack_div6 * 9U) / 10U;
         if (g_scan_count >= 3U && vpack_div6 > 1000U && vbus_div6 >= target_div6) {
             g_bms_state = BMS_RUN;
-            GPIOA_ODR = PIN_MAIN_EN;
+            __asm__ volatile("cpsid i" ::: "memory");
+            if (!g_fault_latched) GPIOA_ODR = PIN_MAIN_EN;
+            __asm__ volatile("cpsie i" ::: "memory");
         } else {
-            GPIOA_ODR = PIN_PRE_EN;
+            __asm__ volatile("cpsid i" ::: "memory");
+            if (!g_fault_latched) GPIOA_ODR = PIN_PRE_EN;
+            __asm__ volatile("cpsie i" ::: "memory");
         }
         return;
     }
@@ -221,9 +226,11 @@ void TIM2_IRQHandler(void) {
                 out |= (1UL << (3U + i)); /* BLEED1..4 = PA3..PA6 */
             }
         }
+        __asm__ volatile("cpsid i" ::: "memory");
         if (!g_fault_latched) {
             GPIOA_ODR = out;
         }
+        __asm__ volatile("cpsie i" ::: "memory");
     }
 }
 
@@ -264,6 +271,8 @@ void Reset_Handler(void) {
     TIM2_DIER = 1U; /* UIE */
 
     /* Enable EXTI0 (IRQ 6) and TIM2 (IRQ 28) in NVIC */
+    NVIC_IPR_BASE[6] = 0x00U;  /* EXTI0 highest priority */
+    NVIC_IPR_BASE[28] = 0x40U; /* TIM2 lower priority */
     NVIC_ISER0 = (1UL << 6) | (1UL << 28);
     TIM2_CR1   = 1U;
 

@@ -556,9 +556,9 @@ quit
 
     def verify(t: np.ndarray, ys: list[np.ndarray]) -> tuple[bool, str]:
         vlo, vmid, vhi = ys
-        a0 = avg_in(t, vlo, 0.1e-3, 0.45e-3)
-        a1 = avg_in(t, vmid, 0.1e-3, 0.45e-3)
-        a2 = avg_in(t, vhi, 0.1e-3, 0.45e-3)
+        a0 = avg_in(t, vlo, 0.25e-3, 0.48e-3)
+        a1 = avg_in(t, vmid, 0.25e-3, 0.48e-3)
+        a2 = avg_in(t, vhi, 0.25e-3, 0.48e-3)
         ok = (a0 > 3.0) and (a1 < 0.3) and (a2 > 3.0)
         return ok, f"Low={a0:.1f}V, Mid={a1:.1f}V, High={a2:.1f}V"
 

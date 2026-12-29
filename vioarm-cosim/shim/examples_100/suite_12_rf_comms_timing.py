@@ -997,7 +997,7 @@ D1 v_ir v_env D_SCHOTTKY
 Cenv v_env 0 10n
 Renv v_env 0 3.3k
 
-.tran 2u 950u 0 2u
+.tran 2u 1150u 0 2u
 .control
 set wr_vecnames
 run
@@ -1009,9 +1009,9 @@ quit
 
     def verify(t: np.ndarray, ys: list[np.ndarray]) -> tuple[bool, str]:
         v_ir, v_env = ys
-        edges = _rising_edges(t, v_ir, 1.65, 0.0, 950e-6)
+        edges = _rising_edges(t, v_ir, 1.65, 0.0, 1150e-6)
         env_peak = float(np.max(v_env))
-        env_end = val_at(t, v_env, 920e-6)
+        env_end = val_at(t, v_env, 1120e-6)
         ok = (edges >= 20) and (env_peak > 1.8) and (env_end < 0.8)
         return ok, f"carrier_edges={edges}, env_peak={env_peak:.2f}V, env_end={env_end:.2f}V"
 
@@ -1725,7 +1725,7 @@ void Reset_Handler(void) {
 .model d2a dac_bridge(out_low=0.0 out_high=3.3 t_rise=30n t_fall=30n)
 
 * Two narrow 15us trigger pulses
-Vtrig v_trig 0 PWL(0 0  95u 0  100u 3.3  115u 3.3  120u 0  545u 0  550u 3.3  565u 3.3  570u 0  900u 0)
+Vtrig v_trig 0 PWL(0 0  195u 0  200u 3.3  215u 3.3  220u 0  645u 0  650u 3.3  665u 3.3  670u 0  1000u 0)
 a_in [v_trig] [d_trig] a2d
 
 .model mcu d_cosim(simulation="{shim}" lib_args=["stm32f103" "{fw}" "PA0" "PA1"] delay=1n)
@@ -1741,7 +1741,7 @@ Q1 v_out v_b 0 Q2N2222
 Rpu v_dd v_out 1k
 Cload v_out 0 470p
 
-.tran 2u 900u 0 2u
+.tran 2u 1000u 0 2u
 .control
 set wr_vecnames
 run

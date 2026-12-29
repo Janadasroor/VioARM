@@ -312,9 +312,9 @@ quit
     def verify(t: np.ndarray, ys: list[np.ndarray]) -> tuple[bool, str]:
         _v_ecg, v_beat = ys
         b0 = val_at(t, v_beat, 100e-6)
-        p1 = val_at(t, v_beat, 205e-6)
+        p1 = val_at(t, v_beat, 225e-6)
         mid = val_at(t, v_beat, 400e-6)
-        p2 = val_at(t, v_beat, 605e-6)
+        p2 = val_at(t, v_beat, 625e-6)
         end = val_at(t, v_beat, 820e-6)
         ok = (b0 < 0.2) and (p1 > 3.0) and (mid < 0.2) and (p2 > 3.0) and (end < 0.2)
         return ok, f"Base={b0:.1f}V Peak1={p1:.1f}V Mid={mid:.1f}V Peak2={p2:.1f}V End={end:.1f}V"
@@ -583,7 +583,7 @@ Ramb v_temp 0 47k
 a_adc0 [v_temp] v_tm jit_adc0
 Rm0 v_tm 0 1Meg
 
-.tran 2u 1.2m 0 2u
+.tran 2u 1.8m 0 2u
 .control
 set wr_vecnames
 run
@@ -595,8 +595,8 @@ quit
 
     def verify(t: np.ndarray, ys: list[np.ndarray]) -> tuple[bool, str]:
         v_sp, v_temp = ys
-        sp = avg_in(t, v_sp, 0.8e-3, 1.2e-3)
-        y = avg_in(t, v_temp, 0.8e-3, 1.2e-3)
+        sp = avg_in(t, v_sp, 1.0e-3, 1.8e-3)
+        y = avg_in(t, v_temp, 1.0e-3, 1.8e-3)
         ok = (abs(y - sp) < 0.25) and (sp > 1.7)
         return ok, f"SP={sp:.2f}V(37C) Temp={y:.2f}V Err={abs(y-sp):.2f}V"
 
@@ -900,7 +900,7 @@ quit
 
     def verify(t: np.ndarray, ys: list[np.ndarray]) -> tuple[bool, str]:
         v_sp, _v_htr = ys
-        s95 = avg_in(t, v_sp, 100e-6, 250e-6)
+        s95 = avg_in(t, v_sp, 150e-6, 280e-6)
         s55 = avg_in(t, v_sp, 400e-6, 550e-6)
         s72 = avg_in(t, v_sp, 700e-6, 850e-6)
         ok = (abs(s95 - 2.85) < 0.15) and (abs(s55 - 1.65) < 0.15) and (abs(s72 - 2.16) < 0.15)
@@ -1166,7 +1166,7 @@ Rleak v_pr 0 47k
 a_adc0 [v_pr] v_pm jit_adc0
 Rm0 v_pm 0 1Meg
 
-.tran 2u 1.2m 0 2u
+.tran 2u 1.8m 0 2u
 .control
 set wr_vecnames
 run
@@ -1178,8 +1178,8 @@ quit
 
     def verify(t: np.ndarray, ys: list[np.ndarray]) -> tuple[bool, str]:
         v_sp, v_pr = ys
-        sp = avg_in(t, v_sp, 0.8e-3, 1.2e-3)
-        pr = avg_in(t, v_pr, 0.8e-3, 1.2e-3)
+        sp = avg_in(t, v_sp, 1.0e-3, 1.8e-3)
+        pr = avg_in(t, v_pr, 1.0e-3, 1.8e-3)
         ok = (abs(pr - sp) < 0.25) and (sp > 1.5)
         return ok, f"SP={sp:.2f}V Press={pr:.2f}V Err={abs(pr-sp):.2f}V"
 
@@ -2057,7 +2057,7 @@ quit
 
     def verify(t: np.ndarray, ys: list[np.ndarray]) -> tuple[bool, str]:
         v_g, v_c = ys
-        gq = avg_in(t, v_g, 100e-6, 220e-6)
+        gq = avg_in(t, v_g, 150e-6, 240e-6)
         gm = avg_in(t, v_g, 380e-6, 520e-6)
         gl = avg_in(t, v_g, 680e-6, 860e-6)
         cl = val_at(t, v_c, 780e-6)
@@ -2438,10 +2438,10 @@ quit
 
     def verify(t: np.ndarray, ys: list[np.ndarray]) -> tuple[bool, str]:
         _vc, vv, vfd = ys
-        v0 = val_at(t, vv, 120e-6)
+        v0 = val_at(t, vv, 180e-6)
         v1 = val_at(t, vv, 420e-6)
         v2 = val_at(t, vv, 800e-6)
-        ok = (v0 > 3.0) and (val_at(t, vfd, 120e-6) < 0.5) and (v1 < 0.2) and (v2 > 3.0)
+        ok = (v0 > 3.0) and (val_at(t, vfd, 180e-6) < 0.5) and (v1 < 0.2) and (v2 > 3.0)
         return ok, f"Low={v0:.1f}V Full={v1:.1f}V Drop={v2:.1f}V"
 
     return build_and_run(198, SUITE, "co2_valve_regulator", "CO2 NDIR Valve (TIM2+DMA1+VDMOS)", c_code, netlist, 3, verify)

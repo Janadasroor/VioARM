@@ -1067,6 +1067,13 @@ impl Behavior for RccBehavior {
     /// Fresh boot: no startup pending (register words reload to OFF, and
     /// `on_read` gates ready bits on the ON bits anyway).
     fn reset(&mut self) {
+        self.sw = 0;
+        self.pll_f1 = (false, false, 0);
+        self.pllsrc_f0 = 0;
+        self.pll_f4 = (16, 192, 2, false);
+        self.pll_h7 = (0, 32, 128, 1);
+        self.pll2_h7 = (32, 128, 1, 1, 1);
+        self.pll3_h7 = (32, 128, 1, 1, 1);
         self.hse_startup = 0;
         self.lsi_startup = 0;
         self.pll_startup = 0;
@@ -1076,6 +1083,13 @@ impl Behavior for RccBehavior {
         self.hsidiv_g0 = if self.family == RccFamily::C0 { 2 } else { 0 };
         self.msi_range_l4 = MSI_L4_DEFAULT_RANGE;
         self.pllsrc_l4 = 0;
+        self.msis_range_u5 = 4;
+        self.msi_range_l0 = 5;
+        self.pll_l0 = (false, 3, 2);
+        self.pll_u5 = (0, 1, 129, 2);
+        self.hsidiv_h5 = 0;
+        self.pll_h5 = (0, 0, 129, 2);
+        self.pll_g0 = (1, 1, 16, 1);
         self.prediv_f3 = 1;
     }
     fn on_read(&mut self, view: &mut Registers<&mut [u32]>, offset: u32, value: u32) -> u32 {

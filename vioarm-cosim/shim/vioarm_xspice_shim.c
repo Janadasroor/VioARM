@@ -310,23 +310,38 @@ static void vioarm_step(struct co_info *pinfo) {
     if (!ctx || !ctx->vio) return;
 
     double target = pinfo->vtime;
-    uint32_t hz = vioarm_cosim_cpu_hz(ctx->vio);
+    uint32_t hz_before = vioarm_cosim_cpu_hz(ctx->vio);
     /* Auto-scale peripheral quantum above 16 MHz (<=0.25 us granularity, 0 at <=16 MHz). */
-    uint64_t want_q = (hz > 16000000u) ? (uint64_t)(hz / 8000000u) : 0u;
+    uint64_t want_q = (hz_before > 16000000u) ? (uint64_t)(hz_before / 8000000u) : 0u;
     if (want_q > 32u) want_q = 32u;
     if (want_q != ctx->last_quantum) {
         (void)vioarm_cosim_set_fast_quantum(ctx->vio, want_q);
         ctx->last_quantum = want_q;
     }
-    double mcu_time = (hz > 0) ? ((double)vioarm_cosim_get_cycles(ctx->vio) / (double)hz) : ctx->last_time;
-    double dt = target - mcu_time;
+    /* Integrate MCU simulated time incrementally across steps rather than
+     * computing total_cycles / current_hz, which breaks on dynamic clock
+     * switches (e.g. 8 MHz -> 72 MHz PLL lock or 72 MHz -> 8 MHz BOR reset). */
+    double dt = target - ctx->last_time;
     if (dt > 0.0) {
+        uint64_t cyc_before = vioarm_cosim_get_cycles(ctx->vio);
         int32_t rc = vioarm_cosim_step_duration(ctx->vio, dt);
         if (rc < 0) {
             fprintf(stderr, "vioarm_xspice_shim: step_duration(%.9g) failed (%d): %s\n",
                     dt, rc, vioarm_cosim_last_error());
         }
-        ctx->last_time = target;
+        uint32_t hz_after = vioarm_cosim_cpu_hz(ctx->vio);
+        uint64_t cyc_after = vioarm_cosim_get_cycles(ctx->vio);
+        if (hz_before > 0 && hz_after == hz_before && cyc_after >= cyc_before) {
+            ctx->last_time += (double)(cyc_after - cyc_before) / (double)hz_before;
+        } else {
+            ctx->last_time = target;
+            uint64_t new_q = (hz_after > 16000000u) ? (uint64_t)(hz_after / 8000000u) : 0u;
+            if (new_q > 32u) new_q = 32u;
+            if (new_q != ctx->last_quantum) {
+                (void)vioarm_cosim_set_fast_quantum(ctx->vio, new_q);
+                ctx->last_quantum = new_q;
+            }
+        }
     }
 
     unsigned int total_out = ctx->out_count + ctx->inout_count;
