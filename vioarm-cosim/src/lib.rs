@@ -1947,8 +1947,8 @@ mod header_sync_tests {
 
     #[test]
     fn checked_in_header_matches_cbindgen_output() {
-        let fresh = include_str!(concat!(env!("OUT_DIR"), "/vioarm_cosim.h"));
-        let checked_in = include_str!("../include/vioarm_cosim.h");
+        let fresh = include_str!(concat!(env!("OUT_DIR"), "/vioarm_cosim.h")).replace("\r\n", "\n");
+        let checked_in = include_str!("../include/vioarm_cosim.h").replace("\r\n", "\n");
         assert_eq!(
             fresh, checked_in,
             "include/vioarm_cosim.h drifted from src/lib.rs \

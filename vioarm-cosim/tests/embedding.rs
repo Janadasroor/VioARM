@@ -6,7 +6,7 @@
 //! beyond the proven `ldr/movs/str/b .` shape): store `0x5A` to the
 //! snapshot span, then spin.
 
-use std::ffi::{CStr, CString};
+use std::ffi::{c_char, CStr, CString};
 use std::ptr;
 use vioarm_cosim::{
     vioarm_cosim_api_version, vioarm_cosim_board_clock, vioarm_cosim_board_count,
@@ -68,8 +68,8 @@ fn read_byte(handle: *mut vioarm_cosim::VioArmHandle, addr: u32) -> u8 {
     val
 }
 
-fn get_string(mut probe: impl FnMut(*mut i8, usize) -> i32) -> String {
-    let mut buf = vec![0i8; 64];
+fn get_string(mut probe: impl FnMut(*mut c_char, usize) -> i32) -> String {
+    let mut buf = vec![0 as c_char; 64];
     assert_eq!(probe(buf.as_mut_ptr(), buf.len()), 0, "{}", last_error());
     // SAFETY: written NUL-terminated by the callee; read back immediately.
     unsafe { CStr::from_ptr(buf.as_ptr()) }
@@ -187,7 +187,7 @@ fn embedding_misuse_fails_closed() {
         vioarm_cosim_write_data(ptr::null_mut(), 0x2000_0000, 1),
         VIOARM_ERR_NULL_HANDLE
     );
-    let mut name = vec![0i8; 32];
+    let mut name = vec![0 as c_char; 32];
     assert_eq!(
         vioarm_cosim_device_name(ptr::null_mut(), 0, name.as_mut_ptr(), name.len()),
         VIOARM_ERR_NULL_HANDLE
@@ -432,7 +432,7 @@ fn embedding_null_handles_fail_closed() {
         vioarm_cosim_write_data(null, 0x2000_0000, 1),
         VIOARM_ERR_NULL_HANDLE
     );
-    let mut name = vec![0i8; 32];
+    let mut name = vec![0 as c_char; 32];
     assert_eq!(
         vioarm_cosim_device_name(null, 0, name.as_mut_ptr(), name.len()),
         VIOARM_ERR_NULL_HANDLE
