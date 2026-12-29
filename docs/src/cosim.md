@@ -14,7 +14,8 @@ Three layers, each with a single responsibility:
 - **`vioarm-cosim` (Rust, C ABI, `libvioarm_cosim.so`):** Exposes 41 `extern "C"`
   functions (`vioarm-cosim/include/vioarm_cosim.h`) for instance creation,
   `.bin`/`.hex`/`.elf` loading (including STM32 CubeIDE `0x0800_0000` boot-alias
-  mapping), time stepping, digital pins, 32-channel ADC injection (`0..32`),
+  mapping), time stepping, digital pins, 32-channel ADC injection (`0..32`;
+  note: the XSPICE shim exposes `vioarm_adc0..15`, `NUM_ADC_CH = 16`),
   dual-channel DAC readout (`0..=1`), VDD brown-out control, snapshots, and
   introspection. Status codes: `0` ok, `1` halted, `2` breakpoint, `< 0` error
   (detail in `vioarm_cosim_last_error`).
@@ -62,7 +63,8 @@ a_vdd  [v_vdd]   v_vdd_mon  jit_vdd
 
 ## Test Suites & Standalone Projects
 
-All runners live under `vioarm-cosim/shim/`:
+All canonical runners live under `vioarm-cosim/shim/` (separate from the
+legacy `cosim/tests/run.py` C++ shim runner):
 
 - **300-Example Catalog (`examples_100/run_all_300.py`):** 14 domain suites
   (`suite_01_power_supply.py` .. `suite_14_robotics_aero_test.py`), 300/300

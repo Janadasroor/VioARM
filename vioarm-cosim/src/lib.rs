@@ -1,7 +1,8 @@
 //! C ABI embedding surface for VioARM: the host side of co-simulation.
 //!
-//! The XSPICE shim (`vioarm_cosim` shared library, built from C++ against
-//! this crate's `cdylib`, mirroring VioAVR's `avr_cosim_shim.cpp`) drives
+//! The XSPICE shim (`vioarm-cosim/shim/vioarm_xspice_shim.c`, or the
+//! legacy `cosim/` C++ shim — C/C++ shims built against this crate's
+//! `cdylib`, mirroring VioAVR's `avr_cosim_shim.cpp`) drives
 //! simulations through the `extern "C"` functions below: create a machine
 //! for a named board, advance it by SPICE seconds, and query clocks. Pin
 //! and analog bridges (P1-3/P1-4) build on the same handle.
@@ -277,9 +278,12 @@ fn guard(body: impl FnOnce() -> i32) -> i32 {
 /// Loading follows the host convention shared with `vioarm-qemu` and the
 /// golden tests: firmware goes to the board's boot alias (`0x0` on STM32),
 /// because stores to the gated `0x0800_0000` main-flash window are dropped
-/// while the FLASH controller is locked. The shim must rebase STM32 images
-/// to the alias before calling (raw binaries via `bin_base`; ELF/HEX
-/// segments must already target it).
+/// while the FLASH controller is locked. For ELF/HEX images,
+/// `Machine::load_image` (`vioarm-core/src/machine.rs`) automatically
+/// unlocks flash and mirrors `0x0800_0000..0x0C00_0000` segments to `0x0`
+/// when no segment starts at `0x0` and addresses `0..8` are empty; raw
+/// binaries ([`VIOARM_FW_BIN`]) should pass `bin_base = 0x0` or
+/// `0x0800_0000`.
 #[no_mangle]
 pub extern "C" fn vioarm_cosim_create(
     board: *const c_char,
@@ -1908,9 +1912,11 @@ pub extern "C" fn vioarm_cosim_inject(
 /// retire order, at the end of stepping calls ([`vioarm_cosim_step_duration`]
 /// with a callback armed observes the same A–D pin watch as
 /// [`vioarm_cosim_run_quantum`]; [`vioarm_cosim_run_quantum`] additionally
-/// fills its buffer). `None` disables. `ctx` is opaque (may be null).
+/// fills its buffer). `NULL` disables. `ctx` is opaque (may be null).
 /// Callbacks are observe-only: reentrant entries fail with
-/// [`VIOARM_ERR_REENTRY`]. Returns 0 or [`VIOARM_ERR_NULL_HANDLE`].
+/// [`VIOARM_ERR_REENTRY`], and an unwinding callback aborts the call with
+/// [`VIOARM_ERR_PANIC`]. Returns 0, [`VIOARM_ERR_NULL_HANDLE`],
+/// [`VIOARM_ERR_REENTRY`], or [`VIOARM_ERR_PANIC`].
 #[no_mangle]
 pub extern "C" fn vioarm_cosim_set_event_callback(
     handle: *mut VioArmHandle,

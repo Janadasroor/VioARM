@@ -5,20 +5,20 @@
 | stm32f103 | M3 | 64 KiB | 20 KiB | GPIO(A–G)+USART(1–3+4/5)+TIM(1–14)+ADC+SPI+I2C+CAN+DMA2+FSMC+USB — 51/51 closed |
 | stm32f107 | M3 | 256 KiB | 64 KiB | +ETH+USB+CAN2 — 47/47 closed |
 | stm32f407 | M4 | 1 MiB | 128 KiB+CCM | +FPU+DMA F4 paced (TIM/ADC/SPI/USART request lines) |
-| stm32h743 | M7 | 2 MiB | 512 KiB | +FPU-DP+SDRAM+QSPI+DTCM/AXI 0x20000+0x60000+FDCAN1+LPTIM1-5 |
-| **577 Dnames** | M0/M3/M4/M7 | 16K–2M | 4K–512K | **577 boards `100%` `bootable` `45` `SVD` donors + removal deltas `577` `per_dname.rs` `true-generation` `F2`/`F7`/`G0` `IROM1/IRAM1` `H7` `DTCM` `all_boards()` `all_per_dnames()` `RCC` `HPRE/PPRE` → `APB` timer ratios `FLASH` `WS` fetch stalls |
-| tm4c123gh6pz | M4F | 256 KiB | 32 KiB | Tiva C 123 100-pin: all but SYSEXC/UDMA behavioral (65/67; 3rd comparator + GPIO G/H/J/K + I2C4/5; T3 firmware-proven with the same tm4c ELFs, byte-identical logs; 43/51 123 dice covered via subsets) |
-| tm4c123gh6zrb | M4F | 256 KiB | 32 KiB | Tiva C 123 BGA: all but SYSEXC/UDMA behavioral (70/72; GPIO L/M/N/P/Q; T3 firmware-proven with the same tm4c ELFs, byte-identical logs; 51/51 123 dice covered) |
-| tm4c123gh6pm | M4F | 256 KiB | 32 KiB | Tiva C: all but SYSEXC/UDMA behavioral (56/58; T3 firmware-proven: Dhrystone 9.124, CoreMark valid, e2e; `ti-roadmap.md` P3; other 50 dice need own-SVD donors) |
-| tm4c1294ncpdt | M4F | 1 MiB | 256 KiB | Tiva C 129: all but SYSEXC/UDMA behavioral (62/64; T3 firmware-proven: Dhrystone 9.124, CoreMark valid, e2e; `ti-roadmap.md` 129 T3; family fully enumerated via subsets) |
-| tm4c129xnczad | M4F | 1 MiB | 256 KiB | Tiva C 129 maximal superset: all but SYSEXC/UDMA behavioral (70/72; T3 firmware-proven with the same 129 ELFs, tick-identical) |
+| stm32h743 | M7 | 2 MiB | DTCM 128 KiB + AXI 512 KiB + SRAM1–4 + BKPSRAM | +FPU-DP+SDRAM+QSPI+`DTCM = 128 KiB (0x20000)`+`AXI SRAM = 512 KiB (0x80000)`+`SRAM1–4` (128+128+32+64 KiB)+`BKPSRAM` (4 KiB)+FDCAN1+LPTIM1-5 |
+| **577 Dnames** | M0/M3/M4/M7/M33 | 16K–4M | 4K–3M | **577 D-names (`all_per_dnames()`) vs 511 concrete board constructors (`all_boards()`)**: `45` `SVD` donors + removal deltas (`per_dname.rs`); `F2`/`F7`/`G0` `IROM1/IRAM1`, `H7` `DTCM`, `RCC` `HPRE/PPRE` → `APB` timer ratios, `FLASH` `WS` fetch stalls. Newer STM32 families also supported: `stm32c0`, `stm32l0`, `stm32l1`, `stm32wl`, `stm32wb`, `stm32mp1`. |
+| tm4c123gh6pz | M4F | 256 KiB | 32 KiB | Tiva C 123 100-pin: `Udma` behavioral (mounted in `board.rs`, proven by `udma_tm4c129x.rs`; not latch-only), only `SYSEXC` non-behavioral (66/67; 3rd comparator + GPIO G/H/J/K + I2C4/5; T3 firmware-proven). D-name coverage: **52** `tm4c123*` (donor `gh6pz`: 28 dice) |
+| tm4c123gh6zrb | M4F | 256 KiB | 32 KiB | Tiva C 123 BGA: `Udma` behavioral (mounted in `board.rs`, proven by `udma_tm4c129x.rs`; not latch-only), only `SYSEXC` non-behavioral (71/72; GPIO L/M/N/P/Q; T3 firmware-proven). D-name coverage: **52** `tm4c123*` (donor `gh6zrb`: 9 dice) |
+| tm4c123gh6pm | M4F | 256 KiB | 32 KiB | Tiva C: `Udma` behavioral (mounted in `board.rs`, proven by `udma_tm4c129x.rs`; not latch-only), only `SYSEXC` non-behavioral (57/58; T3 firmware-proven: Dhrystone 9.124, CoreMark valid, e2e; `ti-roadmap.md` P3). D-name coverage: **52** `tm4c123*` (donors: `gh6pm`: 15, `gh6pz`: 28, `gh6zrb`: 9) |
+| tm4c1294ncpdt | M4F | 1 MiB | 256 KiB | Tiva C 129: `Udma` behavioral (mounted in `board.rs`, proven by `udma_tm4c129x.rs`; not latch-only), only `SYSEXC` non-behavioral (63/64; T3 firmware-proven: Dhrystone 9.124, CoreMark valid, e2e; `ti-roadmap.md` 129 T3). D-name coverage: **20** `tm4c129*` (donor `1294ncpdt`: 1 die) |
+| tm4c129xnczad | M4F | 1 MiB | 256 KiB | Tiva C 129 maximal superset: `Udma` behavioral (mounted in `board.rs`, proven by `udma_tm4c129x.rs`; not latch-only), only `SYSEXC` non-behavioral (71/72; T3 firmware-proven with the same 129 ELFs, tick-identical). D-name coverage: **20** `tm4c129*` (donors: `1294ncpdt`: 1, `129xnczad`: 19) |
 | stm32f207/f217 | M3 | 256K–1M | 64–128K | `F4`-gen set, no `FPU`, `ETH`/`DCMI` per die, paced DMA + `LPTIM1` |
 | stm32f722/f746/f767/f730 | M7 | 256K–2M | 64–512K | `F4`-gen set, `QUADSPI`/`FMC` latch, `F730` own donor, paced DMA + `LPTIM1` |
 | stm32g031/g081/g050/g061/g0c1 | M0+ | 16–512K | 4–144K | `G031` behaviors, `FLASH`/`I2C`/`EXTI`/`SYSCFG` latch, `G0` `RCC`, `FDCAN`-cut + `LPTIM` |
-| stm32u535/u575/u5g9 | M33 | 128K–4M | 128K–3M | `GPIO`/`TIM`/`USART`/`RTC`/`RNG`/`CRC`/`WDG`/`FDCAN`-cut/`LPTIM`, `SPI`/`ADC`/`FLASH` latch |
-| stm32h503/h533/h563 | M33 | 128K–2M | 32–640K | same set, `H533` own donor (`_S` aliases) |
-| stm32wba55 | M33 | 512K–1M | 128–512K | same set, radio permanently latch-only |
-| stm32l552/l562 | M33 | 256–512K | 128–256K | same set + `ADC` (plain names) |
+| stm32u535/u575/u5g9 | M33 | 128K–4M | 128K–3M | `GPIO`/`TIM`/`USART`/`RTC`/`RNG`/`CRC`/`WDG`/`FDCAN`-cut/`LPTIM` + behavioral `SPI`, `ADC`, `FLASH` (`FlashL4`), `Cache`, `Gpdma`, `I3c`, `Octospi`, `Pka`, `Otfdec` |
+| stm32h503/h533/h563 | M33 | 128K–2M | 32–640K | same M33 behavioral set (`SPI`, `ADC`, `FlashL4`, `Cache`, `Gpdma`, `I3c`, `Octospi`, `Pka`, `Otfdec`, `LPTIM`), `H533` own donor (`_S` aliases) |
+| stm32wba55 | M33 | 512K–1M | 128–512K | same M33 behavioral set + behavioral `Ble::new_wba()` (`PacketBehavior`) |
+| stm32l552/l562 | M33 | 256–512K | 128–256K | same M33 behavioral set + `ADC` (plain names); `stm32l552` aliases the `stm32l562` donor with crypto blocks stripped (`AES`, `OTFDEC1`, `PKA`, `SEC_AES`, `SEC_OTFDEC1`, `SEC_PKA`) |
 
 ## Pin labels (`vioarm boards --pins`)
 
@@ -26,13 +26,14 @@ HIL wiring needs human pin names, not SVD windows:
 
 ```sh
 vioarm boards --pins stm32f103   # one board
-vioarm boards --pins all         # all 13 tables
+vioarm boards --pins all         # all 20 tables
 ```
 
 Tables live in `vioarm-core/src/pins.rs` (`pin_labels`, `PIN_BOARDS`):
 `stm32f103`, `stm32f107`, `stm32f407`, `stm32f401`, `stm32f072`,
-`stm32f030`, `stm32f303xe`, `stm32l476`, `stm32g474xx`, `stm32h743`,
-`stm32u575`, `stm32wba55`, `stm32l552`. Each row is `PIN: FUNCTION` in
+`stm32f030`, `stm32f031`, `stm32f042`, `stm32f091`, `stm32f100`,
+`stm32f101`, `stm32f102`, `stm32f105`, `stm32f303xe`, `stm32l476`,
+`stm32g474xx`, `stm32h743`, `stm32u575`, `stm32wba55`, `stm32l552`. Each row is `PIN: FUNCTION` in
 the default alternate-function mapping firmware actually uses
 (`PA9: USART1_TX`, `PC13: GPIO_O`, …); the full AF matrix is explicitly
 out of scope. Unknown boards error with the valid list. `vioarm docs

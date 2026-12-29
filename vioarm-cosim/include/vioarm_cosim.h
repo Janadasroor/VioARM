@@ -278,9 +278,12 @@ const char *vioarm_cosim_last_error(void);
  * Loading follows the host convention shared with `vioarm-qemu` and the
  * golden tests: firmware goes to the board's boot alias (`0x0` on STM32),
  * because stores to the gated `0x0800_0000` main-flash window are dropped
- * while the FLASH controller is locked. The shim must rebase STM32 images
- * to the alias before calling (raw binaries via `bin_base`; ELF/HEX
- * segments must already target it).
+ * while the FLASH controller is locked. For ELF/HEX images,
+ * `Machine::load_image` (`vioarm-core/src/machine.rs`) automatically
+ * unlocks flash and mirrors `0x0800_0000..0x0C00_0000` segments to `0x0`
+ * when no segment starts at `0x0` and addresses `0..8` are empty; raw
+ * binaries ([`VIOARM_FW_BIN`]) should pass `bin_base = 0x0` or
+ * `0x0800_0000`.
  */
 struct VioArmHandle *vioarm_cosim_create(const char *board,
                                          const uint8_t *fw,
@@ -706,9 +709,11 @@ int32_t vioarm_cosim_inject(struct VioArmHandle *handle,
  * retire order, at the end of stepping calls ([`vioarm_cosim_step_duration`]
  * with a callback armed observes the same A–D pin watch as
  * [`vioarm_cosim_run_quantum`]; [`vioarm_cosim_run_quantum`] additionally
- * fills its buffer). `None` disables. `ctx` is opaque (may be null).
+ * fills its buffer). `NULL` disables. `ctx` is opaque (may be null).
  * Callbacks are observe-only: reentrant entries fail with
- * [`VIOARM_ERR_REENTRY`]. Returns 0 or [`VIOARM_ERR_NULL_HANDLE`].
+ * [`VIOARM_ERR_REENTRY`], and an unwinding callback aborts the call with
+ * [`VIOARM_ERR_PANIC`]. Returns 0, [`VIOARM_ERR_NULL_HANDLE`],
+ * [`VIOARM_ERR_REENTRY`], or [`VIOARM_ERR_PANIC`].
  */
 int32_t vioarm_cosim_set_event_callback(struct VioArmHandle *handle,
                                         VioArmEventCallback callback,

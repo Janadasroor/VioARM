@@ -1586,7 +1586,7 @@ fn parse_u32(s: &str) -> Result<u32, String> {
 }
 
 /// `--board` help: the core follows the board family (WP-K1).
-const BOARD_HELP: &str = "Board to boot (core follows family: virtual/F0/C0/G0/L0 = M0, F1/F2/F3/F4/G4/L4 = M3/M4, F7/H7 = M7, U5/H5/WBA/L5 = M33; Thumb-2 .w needs an M3+ board)";
+const BOARD_HELP: &str = "Board to boot (core follows family: virtual/F0/C0/G0/L0 = M0, F1/F2/F3/F4/G4/L1/L4/MP1/WB/WL/tm4c123*/tm4c129* (TI Tiva) = M3/M4, F7/H7 = M7, M23 = v8M-baseline, U5/H5/WBA/L5 = M33; Thumb-2 .w needs an M3+ board)";
 
 #[derive(Parser, Debug)]
 #[command(author, version, about = format!("{} — cool CLI", "VioARM".bright_cyan().bold()), long_about = None, color = clap::ColorChoice::Auto)]
@@ -1785,7 +1785,7 @@ fn banner() {
     );
     println!(
         "{}",
-        "  boards: 45 SVD → 577 Dnames | periphs: 584 | 1328 lib tests".dimmed()
+        "  boards: 45 SVD → 577 Dnames | periphs: 584 | 2050+ core/JIT tests".dimmed()
     );
 }
 
@@ -2835,29 +2835,29 @@ const DOC_TOPICS: &[&str] = &[
 /// One-line topic text (`None` for unknown topics).
 fn docs_text(topic: &str) -> Option<String> {
     match topic {
-        "dma" => Some(format!("{}", "DMA — F1 7ch MEM2MEM 1/tick PL arbitrate, F4 8 streams MBURST/PBURST INCR4/8/16 FTH quarter/half/3q/full (dma_f4.rs:196) — per-request USART1 ch4/5".bright_green())),
-        "tim" => Some(format!("{}", "TIM — 16/32b PSC→PCLK, ARR, UIF, OCxM 000-111 PWM1/2 OPM, BDTR MOE/BKIN DTG, encoder SMS 011 Hall 100 (timer.rs:112)".bright_green())),
-        "adc" => Some(format!("{}", "ADC — F1 CR2 SWSTART, F4 dual C_ADC CDR combine, F0/H7/F3 ISR ADRDY ADEN ADSTART, JSQR/JDR JEOC, HTR/LTR AWD (adc.rs:113)".bright_green())),
+        "dma" => Some(format!("{}", "DMA — F1 7ch MEM2MEM 1/tick PL arbitrate, F4 8 streams MBURST/PBURST INCR4/8/16 FTH quarter/half/3q/full (vioarm-core/src/device/stm32/dma_f4.rs) — per-request USART1 ch4/5".bright_green())),
+        "tim" => Some(format!("{}", "TIM — 16/32b PSC→PCLK, ARR, UIF, OCxM 000-111 PWM1/2 OPM, BDTR MOE/BKIN DTG, encoder SMS 011 Hall 100 (vioarm-core/src/device/stm32/timer.rs)".bright_green())),
+        "adc" => Some(format!("{}", "ADC — F1 CR2 SWSTART, F4 dual C_ADC CDR combine, F0/H7/F3 ISR ADRDY ADEN ADSTART, JSQR/JDR JEOC, HTR/LTR AWD (vioarm-core/src/device/stm32/adc.rs)".bright_green())),
         "periphs" => Some(format!("{}", "Periphs — GPIO F1 BSRR F4 MODER, RCC HSIRDY SWS→SW, PWR WUF, RTC WPR INIT, CAN 28-bank filter, USB OTG HS FS double-buffer, ETH H7 MAC, SDIO CRC16".bright_green())),
         "arch" => Some(format!("{}", "Arch — ARMv6-M (M0/M0+) / v7-M (M3/M4) / v7E-M (M7) / v8M-baseline (M23) / v8M-mainline (M33+DSP+FPv5-SP); DWT CYCCNT TRM CPI vs 1c/insn cycles; MPU regions; Thumb-2 .w needs M3+ (cpu/mod.rs:44)".bright_green())),
         "core" => Some(format!("{}", "Core — NVIC + SysTick + DWT per machine; semihosting BKPT 0xAB (WRITEC/WRITE0/READC/CLOCK/ISTTY/EXIT); ITM stimulus + RTT channel 0; backtrace ring 256, history on halt (machine.rs, semihost.rs)".bright_green())),
-        "usart" => Some(format!("{}", "USART — SR/DR/BRR/CR1..3 (F1 SR@0x00 UE13, F0 ISR/RDR/TDR UE0); TXE/TC/RXNE read-to-clear; RXNEIE+UE level IRQ; LIN break LBD; DMA1 TX ch4/RX ch5 routing (usart.rs:1)".bright_green())),
-        "spi" => Some(format!("{}", "SPI — CR1 SPE/MSTR/BR/DFF/CRCEN/SSM+NSS, SR TXE/RXNE/BSY/MODF, TXCRCR/RXCRCR, I2S gate; master/slave pairs over the fabric, MOSI drain + MISO inject (spi.rs:1)".bright_green())),
-        "i2c" => Some(format!("{}", "I2C — master state machine; CR1 START/STOP/ACK, SR1 SB/ADDR/BTF/TXE/RXNE, 7-bit addr via DR, CCR/TRISE timing (i2c.rs:1)".bright_green())),
-        "can" => Some(format!("{}", "CAN — bxCAN INRQ/INAK handshake, TX mailboxes TXRQ/RQCP/TXOK, RX FIFOs FMP/FULL/FOVR+RFOM, 28-bank mask/list filters, TX/RX0/RX1/SCE lines; FDCAN full/cut/stub tiers on H7/G0/M33 (can.rs:1, fdcan.rs)".bright_green())),
-        "usb" => Some(format!("{}", "USB — OTG FS/HS reunited (GLOBAL/HOST/DEVICE/PWRCLK + FIFO RAM); device ENUMDNE/SETUP/bulk; host HPRT/SOF scheduler + virtual CDC-ACM (usb.rs:1)".bright_green())),
-        "eth" => Some(format!("{}", "ETH — F1/F4 MAC+DMA descriptor rings with host inject/drain; H7 EthH7 enhanced descriptors, MACPFR filter, MDIO link-up PHY, static-IP ARP/ICMP echo (eth.rs:1)".bright_green())),
-        "sdio" => Some(format!("{}", "SDIO — CMD/ARG/RESPCMD/RESP1, CMDSENT/CMDREND/DATAEND/DBCKEND, DCTRL/DLEN blocks, real CRC-16, ICR W1C, IRQ 49 (sdio.rs:1)".bright_green())),
-        "fmc" => Some(format!("{}", "FMC — LTDC VSYNC, DMA2D blit TC, BDMA/MDMA channels, QSPI/OCTOSPI gates, SAI/DFSDM/HRTIM ticks; external RAM at 0xC0000000/0x90000000 (fmc.rs:1)".bright_green())),
-        "h7" => Some(format!("{}", "H7 — stm32h743 2M flash/512K RAM (DTCM+AXI), FDCAN1 full M_CAN, LPTIM1-5, PLL1 + TIMPRE x4 timer ratios, FMC/QSPI (boards.md)".bright_green())),
+        "usart" => Some(format!("{}", "USART — SR/DR/BRR/CR1..3 (F1 SR@0x00 UE13, F0 ISR/RDR/TDR UE0); TXE/TC/RXNE read-to-clear; RXNEIE+UE level IRQ; LIN break LBD; DMA1 TX ch4/RX ch5 routing (vioarm-core/src/device/stm32/usart.rs)".bright_green())),
+        "spi" => Some(format!("{}", "SPI — CR1 SPE/MSTR/BR/DFF/CRCEN/SSM+NSS, SR TXE/RXNE/BSY/MODF, TXCRCR/RXCRCR, I2S gate; master/slave pairs over the fabric, MOSI drain + MISO inject (vioarm-core/src/device/stm32/spi.rs)".bright_green())),
+        "i2c" => Some(format!("{}", "I2C — master state machine; CR1 START/STOP/ACK, SR1 SB/ADDR/BTF/TXE/RXNE, 7-bit addr via DR, CCR/TRISE timing (vioarm-core/src/device/stm32/i2c.rs)".bright_green())),
+        "can" => Some(format!("{}", "CAN — bxCAN INRQ/INAK handshake, TX mailboxes TXRQ/RQCP/TXOK, RX FIFOs FMP/FULL/FOVR+RFOM, 28-bank mask/list filters, TX/RX0/RX1/SCE lines; FDCAN full/cut/stub tiers on H7/G0/M33 (vioarm-core/src/device/stm32/can.rs, vioarm-core/src/device/stm32/fdcan.rs)".bright_green())),
+        "usb" => Some(format!("{}", "USB — OTG FS/HS reunited (GLOBAL/HOST/DEVICE/PWRCLK + FIFO RAM); device ENUMDNE/SETUP/bulk; host HPRT/SOF scheduler + virtual CDC-ACM (vioarm-core/src/device/stm32/usb.rs)".bright_green())),
+        "eth" => Some(format!("{}", "ETH — F1/F4 MAC+DMA descriptor rings with host inject/drain; H7 EthH7 enhanced descriptors, MACPFR filter, MDIO link-up PHY, static-IP ARP/ICMP echo (vioarm-core/src/device/stm32/eth.rs)".bright_green())),
+        "sdio" => Some(format!("{}", "SDIO — CMD/ARG/RESPCMD/RESP1, CMDSENT/CMDREND/DATAEND/DBCKEND, DCTRL/DLEN blocks, real CRC-16, ICR W1C, IRQ 49 (vioarm-core/src/device/stm32/sdio.rs)".bright_green())),
+        "fmc" => Some(format!("{}", "FMC — LTDC VSYNC, DMA2D blit TC, BDMA/MDMA channels, QSPI/OCTOSPI gates, SAI/DFSDM/HRTIM ticks; external RAM at 0xC0000000/0x90000000 (vioarm-core/src/device/stm32/fmc.rs)".bright_green())),
+        "h7" => Some(format!("{}", "H7 — stm32h743 2M flash/512K RAM (DTCM+AXI), FDCAN1 full M_CAN, LPTIM1-5, PLL1 + TIMPRE x4 timer ratios, FMC/QSPI (docs/src/boards.md)".bright_green())),
         "run" => Some(format!("{}", "Run — .bin/.elf/.hex auto-detected; --board (family core) --base --budget (default 1M) --semihost --fast K/--jit --pin-log c13 --pin-sample N; reruns byte-identical".bright_green())),
         "trace" => Some(format!("{}", "Trace — text per-cycle snapshot, jsonl per-retire stream, vcd waveform (32-bit pc + --pin-log pins, board-clock #ns, change-only, fixed $date); --output file, stdout stays text/jsonl".bright_green())),
         "record" => Some(format!("{}", "Record — golden vioarm-golden-v1 (image digest, halt, cycles/cyccnt, channels, RAM snaps; --snap BASE:LEN default 0x20000000:0x1000); replay diffs field-by-field, --patch ADDR=VAL, exit 1 on any diff".bright_green())),
         "benchmark" => Some(format!("{}", "Benchmark — bare-nop/board-boot/usart-tx kernels on the release Machine; --cycles N --board B --fail-under <mips> exits 1; plain kernel mips wall-ms rows (docs/src/benchmark.md)".bright_green())),
         "scoreboard" => Some(format!("{}", "Scoreboard — third-party firmware proof: Dhrystone 1.135 DMIPS/MHz, mbedTLS selftests PASSED, ThreadX demo PASSED, Embench-IoT 19/19, TFLM hello_world bit-exact vs x86, CoreMark 2.067/MHz, FreeRTOS 250ms exact (docs/src/scoreboard.md)".bright_green())),
-        "gdb" => Some(format!("{}", "GDB — RSP g/G regs, m/M mem, c/s continue/step, Z0 sw breakpoints (bkpt swap + step-over re-arm), H faked, D/k quit, W exit on semihosting; no watchpoints; --jit TB stops + quanta continue (vioarm-gdb/src/lib.rs:296)".bright_green())),
+        "gdb" => Some(format!("{}", "GDB — RSP ? halt reason, g/G & p/P regs, m/M mem, c/s continue/step, Z0 sw breakpoints (bkpt swap + step-over re-arm), H faked, QStartNoAckMode, qSupported, qXfer:features:read:target.xml, D/k quit, W exit on semihosting; no watchpoints; --jit TB stops + quanta continue (vioarm-gdb/src/lib.rs:296)".bright_green())),
         "embedding" => Some(format!("{}", "Embedding — C ABI: vioarm_cosim_api_version, snapshot_save/restore (CPU+0x20000000:0x1000), get_pc/get_sp/get_cycles/get_instructions, read_data/write_data (VIOARM_ERR_BUS on unmapped), device_* / board_* catalog incl. board_pin (see docs/src/embedding.md)".bright_green())),
-        "cosim" | "spice" => Some(format!("{}", "Co-sim — VioMATRIXC XSPICE d_cosim + viospice_jit (vioarm_adc0..15, vioarm_dac0..1, vioarm_vdd BOR), CubeIDE 0x0800_0000 .hex/.elf, incremental clock/BOR sync; 300-example catalog (examples_100/run_all_300.py) + 13 flagship projects (projects/proj1..13) (see docs/src/cosim.md)".bright_green())),
+        "cosim" | "spice" => Some(format!("{}", "Co-sim — VioMATRIXC XSPICE d_cosim + viospice_jit (vioarm_adc0..15, vioarm_dac0..1, vioarm_vdd BOR), CubeIDE 0x0800_0000 .hex/.elf, incremental clock/BOR sync; 300-example catalog (vioarm-cosim/shim/examples_100/run_all_300.py) + 13 flagship projects (vioarm-cosim/shim/projects/proj1..13) (see docs/src/cosim.md)".bright_green())),
         "debug" => Some(format!("{}", "Debug — REPL: step(s)/next(n) continue(c) regs(r) set <reg> <val> mem <addr> [val] disas [addr] [N] break <pc|name> [if <reg> ==|!= <val>] breaks delete clear watch|rwatch|awatch <addr> unwatch snapshot restore budget history quit; ELF symbols label disas + resolve break names; halts print the 32-deep backtrace. GDB: vioarm gdb image --port 3333, then target remote :3333 (breakpoints, single-step, quanta continue, semihosting W exit)".bright_green())),
         _ => None,
     }
@@ -2881,20 +2881,20 @@ fn docs_topic(topic: Option<String>) {
                 "periphs".bright_green()
             );
             println!(
-                "  {} — ARMv6-M/7-M/7E-M/8M-baseline M4F M7 FPv5-D16, DWT cyccnt, MPU",
+                "  {} — ARMv6-M/7-M/7E-M/8M-baseline/8M-mainline (M33) M4F M7 FPv5-D16, DWT cyccnt, MPU",
                 "arch".bright_green()
             );
             println!("  {} — C ABI version/snapshots/introspection/memory/catalog (see docs/src/embedding.md)", "embedding".bright_green());
             println!("  {} — VioMATRIXC XSPICE shim (ADC0..15, DAC0..1, VDD BOR), 300 examples + Projects 1-13 (see docs/src/cosim.md)", "cosim".bright_green());
             println!(
-                "  {} — run `vioarm boards` for 45 tables, `vioarm run <hex> --board stm32h743`",
+                "  {} — run `vioarm boards` for 26 full board tables (45 SVD donors → 577 Dnames), `vioarm run <hex> --board stm32h743`",
                 "quick".bright_yellow()
             );
         }
         "boards" => {
             println!(
                 "{}",
-                "Boards — 45 SVD tables → 577 Dnames (vioarm-core/src/board.rs:11851)"
+                "Boards — 26 full board tables (45 SVD donors → 577 Dnames) (vioarm-core/src/board.rs:14883)"
                     .bright_cyan()
                     .bold()
             );
@@ -2907,7 +2907,7 @@ fn docs_topic(topic: Option<String>) {
                     format!("0x{:08x}", peris[0].base).dimmed()
                 );
             }
-            println!("{}", "pins: vioarm boards --pins stm32f103 (13 tables, default-AF labels; see docs/src/boards.md)".dimmed());
+            println!("{}", "pins: vioarm boards --pins stm32f103 (20 tables, default-AF labels; see docs/src/boards.md)".dimmed());
         }
         _ => match docs_text(t.as_str()) {
             Some(text) => println!("{text}"),
@@ -2956,7 +2956,7 @@ fn debug_repl(image: PathBuf, board: Board, base: u32) {
         let cmd = rl.trim();
         match cmd {
             "help" | "h" | "?" => {
-                println!("{}: step(s)/next(n) continue(c) regs(r) set <reg> <val> mem <addr> [val] disas [addr] [N] break <pc|name> [if <reg> ==|!= <val>] breaks delete <pc|name> clear watch|rw|aw <addr> unwatch <addr> snapshot restore budget <n> history [N] quit(q)", "commands".bright_green());
+                println!("{}: step(s)/next(n) continue(c) regs(r) set <reg> <val> mem <addr> [val] disas [addr] [N] break <pc|name> [if <reg> ==|!= <val>] breaks delete <pc|name> clear watch|rwatch|awatch <addr> unwatch <addr> snapshot restore budget <n> history [N] quit(q)", "commands".bright_green());
             }
             "step" | "s" | "n" | "next" => match m.step() {
                 Ok(_) => {
@@ -3577,7 +3577,7 @@ fn main() {
                 banner();
                 println!(
                     "{}",
-                    "Boards — 45 SVD tables → 577 Dnames".bright_cyan().bold()
+                    "Boards — 26 full board tables (45 SVD donors → 577 Dnames)".bright_cyan().bold()
                 );
                 for (name, peris) in board::all_chip_tables() {
                     println!(

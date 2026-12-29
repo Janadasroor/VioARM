@@ -1,9 +1,9 @@
 # Trust scope
 
-Version: Phase C complete (`aa333b4`), 2026-09-21. This page states exactly
-what VioARM claims about its 21 SVD boards and what it does not. It is
-versioned with `boards-roadmap.md`: any change to the claims lands here in
-the same commit.
+Version: Phase C complete, 2026-09-21 (updated with TI Tiva C donors). This page
+states exactly what VioARM claims about its 24 audited donor boards (21 STM32 +
+3 TM4C) and what it does not. It is versioned with `boards-roadmap.md`: any
+change to the claims lands here in the same commit.
 
 ## How to read the claims
 
@@ -12,11 +12,14 @@ the same commit.
   lib tests and board-level direct-poke proofs (`*_closeout.rs`).
 - **T3 (proven)**: T2 plus real firmware evidence on that board
   (scoreboard programs, fabric pairs, vectors through the registers).
-- **T1 (latch)**: a pure register file. Only one remains across 1,046 bus
-  windows, documented below — everything else is T2+.
+  Note: `tm4c123gh6pz` and `tm4c123gh6zrb` are also T3 firmware-proven
+  (`tiva123pz`/`tiva123zrb` gates, e2e/Dhrystone/CoreMark).
+- **T1 (latch)**: a pure register file. Four remain across 1,240 bus
+  windows (one each on `stm32h743`, `tm4c123gh6pm`, `tm4c1294ncpdt`, and
+  `tm4c129xnczad`) — everything else is T2+.
 - **Audit**: `cargo run -p vioarm-core --example board_audit`
-  (address-coverage matching). Current matrix: **1,045 behavioral, 1 latch,
-  44 core-owned**, in `boards.md`.
+  (address-coverage matching). Table totals below: **1,240 windows,
+  1,236 behavioral, 4 latches** across 24 boards (21 STM32 + 3 TM4C).
 
 ## Per-board claims (24/24 closed)
 
@@ -101,5 +104,5 @@ Per-driver limits beyond this list live in the module docs (`device/stm32/*.rs`)
 cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo run -p vioarm-core --example board_audit
-cargo test -p vioarm-core --test f5_all_chips
+cargo test -p vioarm-core --test integration f5_all_chips
 ```

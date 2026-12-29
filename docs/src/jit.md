@@ -43,7 +43,7 @@
   `BENCHMARKS.md` holds the tables and the regression policy).
 - Soundness trail: `jit-roadmap.md` (phases D1–D8/S0–S6/T1–T7, gates
   G1–G3 with stop clauses), differential suites (`jit_differential`,
-  `jit_cycles`, `jit_fuzz` 600 seeded trials + `fuzz/fuzz_jit.rs` CI
+  `jit_cycles`, `jit_fuzz` 600 seeded trials + `fuzz/src/bin/fuzz_jit.rs` CI
   target, `jit_fp` 8280 FP edge comparisons, `jit_hooks`,
   `jit_coverage`, `jit_semihost`, `jit_fabric`).
 - Second-host execution (R8): the full `--features jit` lib suite plus

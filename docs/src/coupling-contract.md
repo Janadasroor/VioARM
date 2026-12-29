@@ -1,8 +1,10 @@
 # Live-coupling contract (machine-driven bridge mode)
 
-Two coupling directions, one timebase. SPICE-master (the `cosim/` shim +
-`vioarm.cm` bridges) owns virtual time and pulls the machine in 1µs
-quanta. Machine-driven (this page) reverses it for long digital soaks
+Two coupling directions, one timebase. SPICE-master (the canonical C
+XSPICE shim `vioarm-cosim/shim/vioarm_xspice_shim.c`, or the legacy
+`cosim/` C++ shim + `vioarm.cm` bridges) owns virtual time and pulls the
+machine in 1µs quanta. Machine-driven (this page) reverses it for long
+digital soaks
 with sparse analog events: the machine runs ahead at most one quantum
 and publishes timestamped pin/analog changes; the consumer steps to the
 stamps. No in-tree solver, ever; virtual time only.
@@ -90,7 +92,9 @@ Test: `couple::tests::queue_refuses_past_capacity_in_order`.
 ## MUST-8 — SPICE-master untouched
 
 `MUST`: the existing `step_duration` / `run_cycles` path is behaviorally
-untouched — its suites (`analog_pair`, `vioarm-cosim` smoke/pins/analog
-loopbacks, `cosim/tests/run.py` scenarios) stay green unchanged.
+untouched — its suites (`vioarm-core/tests/integration/analog_pair.rs`,
+`vioarm-cosim` smoke/pins/analog loopbacks, legacy `cosim/tests/run.py`
+scenarios, and `vioarm-core/tests/integration/couple_quantum.rs` for
+MUST-1..MUST-6) stay green unchanged.
 
 Test: those suites, unmodified.
