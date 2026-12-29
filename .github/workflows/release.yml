@@ -1,0 +1,269 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux-x86-64:
+    name: Package (Linux x86_64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: release-linux-x86_64-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Build CLI and C ABI embedding library
+        run: cargo build --release -p vioarm-cli -p vioarm-cosim
+
+      - name: Test C ABI crate
+        run: cargo test --release -p vioarm-cosim
+
+      - name: Stage & Archive
+        run: |
+          VERSION="${GITHUB_REF_NAME//\//-}"
+          PKG_DIR="vioarm-${VERSION}-linux-x86_64"
+          mkdir -p "${PKG_DIR}/bin" \
+                   "${PKG_DIR}/lib/pkgconfig" \
+                   "${PKG_DIR}/include" \
+                   "${PKG_DIR}/share/cmake/VioARM" \
+                   "${PKG_DIR}/bindings/python"
+          cp target/release/vioarm-cli "${PKG_DIR}/bin/"
+          cp target/release/libvioarm_cosim.so "${PKG_DIR}/lib/"
+          cp target/release/libvioarm_cosim.a "${PKG_DIR}/lib/"
+          cp vioarm-cosim/include/vioarm_cosim.h "${PKG_DIR}/include/"
+          cp packaging/vioarm-cosim.pc "${PKG_DIR}/lib/pkgconfig/"
+          cp packaging/FindVioARM.cmake "${PKG_DIR}/share/cmake/VioARM/"
+          if [ -f bindings/python/vioarm.py ]; then
+            cp bindings/python/vioarm.py "${PKG_DIR}/bindings/python/"
+          fi
+          cp LICENSE README.md "${PKG_DIR}/"
+          "${PKG_DIR}/bin/vioarm-cli" --help >/dev/null
+          tar -czf "${PKG_DIR}.tar.gz" "${PKG_DIR}/"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vioarm-linux-x86_64
+          path: vioarm-*-linux-x86_64.tar.gz
+
+  linux-arm64:
+    name: Package (Linux arm64)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: release-linux-arm64-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Build CLI and C ABI embedding library
+        run: cargo build --release -p vioarm-cli -p vioarm-cosim
+
+      - name: Test C ABI crate
+        run: cargo test --release -p vioarm-cosim
+
+      - name: Stage & Archive
+        run: |
+          VERSION="${GITHUB_REF_NAME//\//-}"
+          PKG_DIR="vioarm-${VERSION}-linux-arm64"
+          mkdir -p "${PKG_DIR}/bin" \
+                   "${PKG_DIR}/lib/pkgconfig" \
+                   "${PKG_DIR}/include" \
+                   "${PKG_DIR}/share/cmake/VioARM" \
+                   "${PKG_DIR}/bindings/python"
+          cp target/release/vioarm-cli "${PKG_DIR}/bin/"
+          cp target/release/libvioarm_cosim.so "${PKG_DIR}/lib/"
+          cp target/release/libvioarm_cosim.a "${PKG_DIR}/lib/"
+          cp vioarm-cosim/include/vioarm_cosim.h "${PKG_DIR}/include/"
+          cp packaging/vioarm-cosim.pc "${PKG_DIR}/lib/pkgconfig/"
+          cp packaging/FindVioARM.cmake "${PKG_DIR}/share/cmake/VioARM/"
+          if [ -f bindings/python/vioarm.py ]; then
+            cp bindings/python/vioarm.py "${PKG_DIR}/bindings/python/"
+          fi
+          cp LICENSE README.md "${PKG_DIR}/"
+          "${PKG_DIR}/bin/vioarm-cli" --help >/dev/null
+          tar -czf "${PKG_DIR}.tar.gz" "${PKG_DIR}/"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vioarm-linux-arm64
+          path: vioarm-*-linux-arm64.tar.gz
+
+  macos:
+    name: Package (macOS arm64)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: release-macos-arm64-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Build CLI and C ABI embedding library
+        run: cargo build --release -p vioarm-cli -p vioarm-cosim
+
+      - name: Test C ABI crate
+        run: cargo test --release -p vioarm-cosim
+
+      - name: Stage & Archive
+        run: |
+          VERSION="${GITHUB_REF_NAME//\//-}"
+          PKG_DIR="vioarm-${VERSION}-macos-arm64"
+          mkdir -p "${PKG_DIR}/bin" \
+                   "${PKG_DIR}/lib/pkgconfig" \
+                   "${PKG_DIR}/include" \
+                   "${PKG_DIR}/share/cmake/VioARM" \
+                   "${PKG_DIR}/bindings/python"
+          cp target/release/vioarm-cli "${PKG_DIR}/bin/"
+          cp target/release/libvioarm_cosim.dylib "${PKG_DIR}/lib/"
+          cp target/release/libvioarm_cosim.a "${PKG_DIR}/lib/"
+          cp vioarm-cosim/include/vioarm_cosim.h "${PKG_DIR}/include/"
+          cp packaging/vioarm-cosim.pc "${PKG_DIR}/lib/pkgconfig/"
+          cp packaging/FindVioARM.cmake "${PKG_DIR}/share/cmake/VioARM/"
+          if [ -f bindings/python/vioarm.py ]; then
+            cp bindings/python/vioarm.py "${PKG_DIR}/bindings/python/"
+          fi
+          cp LICENSE README.md "${PKG_DIR}/"
+          "${PKG_DIR}/bin/vioarm-cli" --help >/dev/null
+          tar -czf "${PKG_DIR}.tar.gz" "${PKG_DIR}/"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vioarm-macos-arm64
+          path: vioarm-*-macos-arm64.tar.gz
+
+  windows:
+    name: Package (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: release-windows-x64-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Build CLI and C ABI embedding library
+        run: cargo build --release -p vioarm-cli -p vioarm-cosim
+
+      - name: Test C ABI crate
+        run: cargo test --release -p vioarm-cosim
+
+      - name: Stage & Archive
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME -replace '/', '-'
+          $pkgDir = "vioarm-$version-windows-x64"
+          New-Item -ItemType Directory -Force -Path "$pkgDir\bin", "$pkgDir\lib\pkgconfig", "$pkgDir\include", "$pkgDir\share\cmake\VioARM", "$pkgDir\bindings\python" | Out-Null
+          Copy-Item "target\release\vioarm-cli.exe" "$pkgDir\bin\"
+          Copy-Item "target\release\vioarm_cosim.dll" "$pkgDir\lib\"
+          if (Test-Path "target\release\vioarm_cosim.dll.lib") {
+            Copy-Item "target\release\vioarm_cosim.dll.lib" "$pkgDir\lib\"
+          }
+          if (Test-Path "target\release\vioarm_cosim.lib") {
+            Copy-Item "target\release\vioarm_cosim.lib" "$pkgDir\lib\"
+          }
+          Copy-Item "vioarm-cosim\include\vioarm_cosim.h" "$pkgDir\include\"
+          Copy-Item "packaging\vioarm-cosim.pc" "$pkgDir\lib\pkgconfig\"
+          Copy-Item "packaging\FindVioARM.cmake" "$pkgDir\share\cmake\VioARM\"
+          if (Test-Path "bindings\python\vioarm.py") {
+            Copy-Item "bindings\python\vioarm.py" "$pkgDir\bindings\python\"
+          }
+          Copy-Item "LICENSE", "README.md" "$pkgDir\"
+          Compress-Archive -Path $pkgDir -DestinationPath "$pkgDir.zip"
+
+      - name: Smoke Test Release Zip (clean PATH)
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME -replace '/', '-'
+          $zip = "vioarm-$version-windows-x64.zip"
+          $dest = Join-Path $env:RUNNER_TEMP "vioarm-smoke"
+          if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
+          Expand-Archive -Path $zip -DestinationPath $dest
+          $exe = Get-ChildItem -Path $dest -Recurse -Filter "vioarm-cli.exe" | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $exe) { throw "vioarm-cli.exe not found in $zip" }
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $out = & $exe --help
+          if ($LASTEXITCODE -ne 0) { throw "vioarm-cli.exe --help failed with exit code $LASTEXITCODE" }
+          Write-Host "Smoke test passed: $exe ($($out.Count) lines)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vioarm-windows-x64
+          path: vioarm-*-windows-x64.zip
+
+  publish:
+    name: Create GitHub Release
+    needs: [linux-x86-64, linux-arm64, macos, windows]
+    runs-on: ubuntu-latest
+    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.linux-x86-64.result == 'success' && needs.windows.result == 'success' && (needs.linux-arm64.result == 'success' || needs.linux-arm64.result == 'skipped') && (needs.macos.result == 'success' || needs.macos.result == 'cancelled' || needs.macos.result == 'skipped')
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+
+      - name: Generate Checksums
+        run: |
+          sha256sum vioarm-* > checksums.txt
+          {
+            echo "### Release Asset Checksums (SHA-256)"
+            echo '```'
+            cat checksums.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            vioarm-*
+            checksums.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

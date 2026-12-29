@@ -774,12 +774,8 @@ impl RccBehavior {
                             3 => hse,
                             _ => 0,
                         };
-                        if divm == 0 {
-                            0
-                        } else {
-                            let ref_ck = src / divm;
-                            ref_ck.saturating_mul(n.max(1)) / p.max(1)
-                        }
+                        src.checked_div(divm)
+                            .map_or(0, |ref_ck| ref_ck.saturating_mul(n.max(1)) / p.max(1))
                     }
                     _ => hsi,
                 }
@@ -1713,10 +1709,8 @@ impl Behavior for RccBehavior {
                     self.lsi_startup = LSI_STARTUP_TICKS;
                 }
             }
-            (RccFamily::H5, U5_CSR_OFFSET) => {
-                if word & CSR_G4_RMVF != 0 {
-                    return word & !(CSR_RESET_FLAGS | CSR_G4_RMVF);
-                }
+            (RccFamily::H5, U5_CSR_OFFSET) if word & CSR_G4_RMVF != 0 => {
+                return word & !(CSR_RESET_FLAGS | CSR_G4_RMVF);
             }
             _ => {}
         }

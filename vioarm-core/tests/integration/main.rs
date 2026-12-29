@@ -3,6 +3,8 @@
 //! Keeps all 77 non-JIT integration suites in a single link unit instead of
 //! linking 77 separate executables on every `cargo test`.
 
+#![allow(clippy::identity_op)]
+
 mod adc_scan;
 mod analog_bus;
 mod analog_extras;

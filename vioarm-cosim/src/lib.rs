@@ -932,9 +932,9 @@ pub extern "C" fn vioarm_cosim_set_external_voltage(
         let mv = (volts * 1000.0) as u32;
         with_handle(handle, |harness| {
             let machine = harness.machine_mut();
-            if channel == 0 && machine.apin_inject_mv(mv) {
-                0
-            } else if machine.adc_inject_mv(channel as u8, mv) {
+            if (channel == 0 && machine.apin_inject_mv(mv))
+                || machine.adc_inject_mv(channel as u8, mv)
+            {
                 0
             } else {
                 set_error(format!("no analog channel {channel} attached"));

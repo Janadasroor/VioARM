@@ -4348,6 +4348,9 @@ const STM32H743_ADC_FW: &str = r#"
 void reset(void) {
     // Enable ADC12 clock
     *(volatile unsigned *)RCC_AHB1ENR |= RCC_AHB1ENR_ADC12EN;
+    // Exit deep power-down and enable voltage regulator (RM0433 §25.4.6)
+    *(volatile unsigned *)(ADC12_BASE + ADC_CR) &= ~(1u << 29);
+    *(volatile unsigned *)(ADC12_BASE + ADC_CR) |= (1u << 28);
     // ADEN
     *(volatile unsigned *)(ADC12_BASE + ADC_CR) |= ADC_CR_ADEN;
     while (!(*(volatile unsigned *)(ADC12_BASE + 0x00) & 1u)) {}

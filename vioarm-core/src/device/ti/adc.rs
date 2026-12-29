@@ -252,9 +252,9 @@ impl Behavior for AdcBehavior {
         if offset == ISC_OFF {
             // W1C: clear raw flags; reads show masked status.
             let word = view.merged(offset, val, shift);
-            for seq in 0..4 {
+            for (seq, inr) in self.inr.iter_mut().enumerate() {
                 if word & (1 << seq) != 0 {
-                    self.inr[seq] = false;
+                    *inr = false;
                 }
             }
             self.refresh(view);

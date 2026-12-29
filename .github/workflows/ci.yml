@@ -396,3 +396,46 @@ jobs:
       - name: Bounded trials
         working-directory: fuzz
         run: ./target/release/fuzz_jit --trials 150
+
+  cosim-shim:
+    name: Co-sim XSPICE shim build (ubuntu-latest, stable)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cosim-shim-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Build vioarm-cosim cdylib
+        run: cargo build --release -p vioarm-cosim
+
+      - name: Verify standalone XSPICE shim build & exported symbols
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/Janadasroor/VioMATRIXC.git .viomatrixc
+          git -C .viomatrixc sparse-checkout set src/include/ngspice
+          cc -O2 -fPIC -shared -Wall -Wextra \
+            -I.viomatrixc/src/include \
+            -Ivioarm-cosim/include \
+            vioarm-cosim/shim/vioarm_xspice_shim.c \
+            -Ltarget/release -lvioarm_cosim \
+            -Wl,-rpath,'$ORIGIN/../../target/release' \
+            -o vioarm-cosim/shim/libvioarm_xspice_shim.so
+          for sym in Cosim_setup viospice_jit_lookup_v2; do
+            nm -D --defined-only vioarm-cosim/shim/libvioarm_xspice_shim.so | grep -q " ${sym}$" || { echo "Missing shim symbol: ${sym}"; exit 1; }
+          done
+          for sym in vioarm_cosim_create vioarm_cosim_destroy vioarm_cosim_step_duration vioarm_cosim_get_active_handle vioarm_cosim_set_fast_quantum; do
+            nm -D --defined-only target/release/libvioarm_cosim.so | grep -q " ${sym}$" || { echo "Missing cosim symbol: ${sym}"; exit 1; }
+          done
+          rm -rf .viomatrixc vioarm-cosim/shim/libvioarm_xspice_shim.so
+

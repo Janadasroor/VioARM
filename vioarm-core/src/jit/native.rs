@@ -1034,8 +1034,8 @@ mod tests {
             pc: 0,
         };
         let base = &regs as *const Registers as usize;
-        for i in 0..13 {
-            let expect = &regs.r[i] as *const u32 as usize;
+        for (i, reg) in regs.r.iter().enumerate() {
+            let expect = reg as *const u32 as usize;
             assert_eq!(base + reg_offset(i) as usize, expect, "r{i} offset");
         }
     }

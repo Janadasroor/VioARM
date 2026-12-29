@@ -542,7 +542,7 @@ impl Rtc {
                 .iter()
                 .find(|i| i.name.to_ascii_uppercase().contains("ALARM"))
             {
-                return Some(16 + irq.number as u8);
+                return Some(16 + irq.number);
             }
         }
         None

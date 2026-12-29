@@ -439,8 +439,7 @@ impl Pwr {
     #[must_use]
     pub fn new_for<D: Device>() -> Self {
         let def = D::peripheral("PWR").expect("generated tables contain PWR");
-        let mut behavior = PwrBehavior::default();
-        behavior.is_h5 = def
+        let is_h5 = def
             .registers
             .iter()
             .any(|r| r.name == "PWR_VOSCR" || r.name == "VOSCR");
@@ -449,8 +448,12 @@ impl Pwr {
             .iter()
             .any(|r| r.name == "PWR_VOSR" || r.name == "VOSR");
         let has_radioscr = def.registers.iter().any(|r| r.name == "PWR_RADIOSCR");
-        behavior.is_wba = !behavior.is_h5 && has_vosr && has_radioscr;
-        behavior.is_u5 = !behavior.is_h5 && has_vosr && !has_radioscr;
+        let mut behavior = PwrBehavior {
+            is_h5,
+            is_wba: !is_h5 && has_vosr && has_radioscr,
+            is_u5: !is_h5 && has_vosr && !has_radioscr,
+            ..PwrBehavior::default()
+        };
         behavior.is_mp1 = !behavior.is_h5
             && !behavior.is_u5
             && !behavior.is_wba

@@ -2391,12 +2391,10 @@ fn m33_full_board<D: crate::device::svd::Device>(
         let ram_base = |n: u32| {
             D::peripheral(if n == 1 { "FDCAN1_RAM" } else { "FDCAN2_RAM" })
                 .map(|ram| ram.base)
-                .or_else(|| {
-                    if is_h5_rcc || (is_l5_rcc && n == 1) {
-                        Some(if n == 1 { 0x4000_AC00 } else { 0x4000_AF50 })
-                    } else {
-                        None
-                    }
+                .or(if is_h5_rcc || (is_l5_rcc && n == 1) {
+                    Some(if n == 1 { 0x4000_AC00 } else { 0x4000_AF50 })
+                } else {
+                    None
                 })
         };
         if live("FDCAN1") || live("FDCAN") {
