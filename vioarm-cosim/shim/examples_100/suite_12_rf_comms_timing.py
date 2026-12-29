@@ -49,47 +49,206 @@ def _pulse_widths(t: np.ndarray, y: np.ndarray, thresh: float = 1.65) -> list[fl
     return widths
 
 
-# ---------------------------------------------------------------------------
-# 226: UART-style 8N1 async serial bit-bang TX (PA0) frame verifier
-# ---------------------------------------------------------------------------
-def ex226() -> ExampleResult:
-    c_code = """
-#include "stm32f103_common.h"
+# Shared bare-metal STM32F103 hardware register definitions & 72 MHz clock setup
+# (Matches suite_04_signal_audio_dac.py / suite_06_comms_protection_safety.py)
+_STM32_RF_HDR = r"""
+#include <stdint.h>
 
-static void uart_tx_byte(uint8_t b) {
-    /* START bit (0) */
-    GPIOA_ODR = 0U;
-    delay_loops(18U);
-    /* 8 data bits LSB-first */
-    for (uint32_t i = 0U; i < 8U; i++) {
-        GPIOA_ODR = (b >> i) & 1U;
-        delay_loops(18U);
-    }
-    /* STOP bit (1) */
-    GPIOA_ODR = 1U;
-    delay_loops(24U);
+#define REG32(addr) (*(volatile uint32_t *)(addr))
+
+/* Flash & RCC */
+#define FLASH_ACR    REG32(0x40022000UL)
+#define RCC_CR       REG32(0x40021000UL)
+#define RCC_CFGR     REG32(0x40021004UL)
+#define RCC_AHBENR   REG32(0x40021014UL)
+#define RCC_APB2ENR  REG32(0x40021018UL)
+#define RCC_APB1ENR  REG32(0x4002101CUL)
+
+/* GPIOA & GPIOB */
+#define GPIOA_CRL    REG32(0x40010800UL)
+#define GPIOA_CRH    REG32(0x40010804UL)
+#define GPIOA_IDR    REG32(0x40010808UL)
+#define GPIOA_ODR    REG32(0x4001080CUL)
+#define GPIOA_BSRR   REG32(0x40010810UL)
+#define GPIOB_CRL    REG32(0x40010C00UL)
+#define GPIOB_IDR    REG32(0x40010C08UL)
+#define GPIOB_ODR    REG32(0x40010C0CUL)
+#define GPIOB_BSRR   REG32(0x40010C10UL)
+
+/* EXTI (0x40010400) */
+#define EXTI_IMR     REG32(0x40010400UL)
+#define EXTI_RTSR    REG32(0x40010408UL)
+#define EXTI_FTSR    REG32(0x4001040CUL)
+#define EXTI_PR      REG32(0x40010414UL)
+
+/* TIM2 (0x40000000) */
+#define TIM2_CR1     REG32(0x40000000UL)
+#define TIM2_DIER    REG32(0x4000000CUL)
+#define TIM2_SR      REG32(0x40000010UL)
+#define TIM2_EGR     REG32(0x40000014UL)
+#define TIM2_PSC     REG32(0x40000028UL)
+#define TIM2_ARR     REG32(0x4000002CUL)
+
+/* ADC1 (0x40012400) */
+#define ADC1_SR      REG32(0x40012400UL)
+#define ADC1_CR2     REG32(0x40012408UL)
+#define ADC1_SQR3    REG32(0x40012434UL)
+#define ADC1_DR      REG32(0x4001244CUL)
+#define ADC1_DR_ADDR 0x4001244CUL
+
+/* DAC (0x40007400) */
+#define DAC_CR       REG32(0x40007400UL)
+#define DAC_DHR12R1  REG32(0x40007408UL)
+#define DAC_DHR12R2  REG32(0x40007414UL)
+
+/* DMA1 Channel 1 (0x40020000) */
+#define DMA1_ISR     REG32(0x40020000UL)
+#define DMA1_IFCR    REG32(0x40020004UL)
+#define DMA1_CCR1    REG32(0x40020008UL)
+#define DMA1_CNDTR1  REG32(0x4002000CUL)
+#define DMA1_CPAR1   REG32(0x40020010UL)
+#define DMA1_CMAR1   REG32(0x40020014UL)
+
+/* NVIC */
+#define NVIC_ISER0   REG32(0xE000E100UL)
+
+extern uint32_t _estack;
+extern uint32_t _sidata, _sdata, _edata, _sbss, _ebss;
+
+void Reset_Handler(void);
+void Default_Handler(void);
+
+static inline void SystemClock_Config_72MHz(void) {
+    FLASH_ACR = (1UL << 4) | 2UL; /* PRFTBE + 2 wait states */
+    RCC_CR |= (1UL << 16);        /* HSEON */
+    while ((RCC_CR & (1UL << 17)) == 0UL) {}
+    /* PLLSRC=HSE, PLLMUL=x9 (72 MHz), ADCPRE=/6, PPRE1=/2 */
+    RCC_CFGR = (7UL << 18) | (1UL << 16) | (2UL << 14) | (4UL << 8);
+    RCC_CR |= (1UL << 24);        /* PLLON */
+    while ((RCC_CR & (1UL << 25)) == 0UL) {}
+    RCC_CFGR = (RCC_CFGR & ~3UL) | 2UL; /* SW = PLL */
+    while (((RCC_CFGR >> 2) & 3UL) != 2UL) {}
 }
 
-void app_main(void) {
-    RCC_APB2ENR |= (1UL << 2);
-    GPIOA_CRL = 0x00000002UL; /* PA0 TX */
-    GPIOA_ODR = 1U;           /* Idle high */
-    delay_loops(24U);
-    uart_tx_byte(0xA5U);      /* LSB-first: 1,0,1,0,0,1,0,1 */
+static inline void copy_data_bss(void) {
+    uint32_t *src = &_sidata;
+    uint32_t *dst = &_sdata;
+    while (dst < &_edata) *dst++ = *src++;
+    for (dst = &_sbss; dst < &_ebss; dst++) *dst = 0U;
+}
+
+static inline void tim2_init_irq(uint32_t psc, uint32_t arr) {
+    RCC_APB1ENR |= (1UL << 0);
+    TIM2_PSC  = psc;
+    TIM2_ARR  = arr;
+    TIM2_EGR  = 1U;
+    TIM2_SR   = 0U;
+    TIM2_DIER = 1U;
+    NVIC_ISER0 |= (1UL << 28);
+    TIM2_CR1  = 1U;
+}
+
+static inline uint32_t adc1_read_ch(uint32_t ch) {
+    ADC1_SQR3 = ch & 0x1FUL;
+    ADC1_CR2 = (1UL << 22) | 1UL;
+    while ((ADC1_SR & (1UL << 1)) == 0U) {}
+    return ADC1_DR & 0x0FFFU;
+}
+"""
+
+
+def _vec_table(exti0: bool = False, tim2: bool = True) -> str:
+    e0 = "EXTI0_IRQHandler" if exti0 else "Default_Handler"
+    t2 = "TIM2_IRQHandler" if tim2 else "Default_Handler"
+    decls = ""
+    if exti0:
+        decls += "void EXTI0_IRQHandler(void);\n"
+    if tim2:
+        decls += "void TIM2_IRQHandler(void);\n"
+    return decls + f"""
+__attribute__((section(".isr_vector"), used))
+const uint32_t vector_table[16 + 29] = {{
+    (uint32_t)&_estack, (uint32_t)Reset_Handler,
+    (uint32_t)Default_Handler, (uint32_t)Default_Handler,
+    (uint32_t)Default_Handler, (uint32_t)Default_Handler,
+    (uint32_t)Default_Handler, 0, 0, 0, 0,
+    (uint32_t)Default_Handler, (uint32_t)Default_Handler, 0,
+    (uint32_t)Default_Handler, (uint32_t)Default_Handler,
+    (uint32_t)Default_Handler, (uint32_t)Default_Handler, (uint32_t)Default_Handler, (uint32_t)Default_Handler,
+    (uint32_t)Default_Handler, (uint32_t)Default_Handler, (uint32_t){e0}, (uint32_t)Default_Handler,
+    (uint32_t)Default_Handler, (uint32_t)Default_Handler, (uint32_t)Default_Handler, (uint32_t)Default_Handler,
+    (uint32_t)Default_Handler, (uint32_t)Default_Handler, (uint32_t)Default_Handler, (uint32_t)Default_Handler,
+    (uint32_t)Default_Handler, (uint32_t)Default_Handler, (uint32_t)Default_Handler, (uint32_t)Default_Handler,
+    (uint32_t)Default_Handler, (uint32_t)Default_Handler, (uint32_t)Default_Handler, (uint32_t)Default_Handler,
+    (uint32_t)Default_Handler, (uint32_t)Default_Handler, (uint32_t)Default_Handler, (uint32_t)Default_Handler,
+    (uint32_t){t2}, /* IRQ 28 */
+}};
+
+void Default_Handler(void) {{
+    for (;;) {{ __asm__ volatile("wfi"); }}
+}}
+"""
+
+
+_MOD_2N2222 = ".model Q2N2222 NPN(IS=1e-14 BF=200 VAF=100 CJC=8p CJE=25p TF=0.4n)"
+_MOD_SCHOTTKY = ".model D_SCHOTTKY D(IS=1e-6 N=1.05 RS=0.5 CJO=10p)"
+_MOD_VSWITCH = ".model VSW SW(Ron=0.1 Roff=1Meg Vt=1.5 Vh=0.2)"
+
+
+# ---------------------------------------------------------------------------
+# 226: UART 8N1 async serial TX (72 MHz TIM2 IRQ 28 + WFI + 2N2222 line driver)
+# ---------------------------------------------------------------------------
+def ex226() -> ExampleResult:
+    c_code = _STM32_RF_HDR + _vec_table(exti0=False, tim2=True) + r"""
+/* UART frame for 0xA5 (LSB-first): START(0), 1,0,1,0,0,1,0,1, STOP(1) */
+static const uint8_t kFrame[10] = {0U, 1U, 0U, 1U, 0U, 0U, 1U, 0U, 1U, 1U};
+static volatile uint32_t g_bit_idx = 0U;
+
+void TIM2_IRQHandler(void) {
+    TIM2_SR = 0U;
+    if (g_bit_idx < 10U) {
+        uint32_t bit = kFrame[g_bit_idx++];
+        /* Invert for 2N2222 common-emitter open-collector line driver */
+        GPIOA_BSRR = bit ? (1UL << 16) : (1UL << 0);
+    } else {
+        /* Idle high -> base low (Q1 OFF, pull-up holds TX at 3.3V) */
+        GPIOA_BSRR = (1UL << 16);
+        TIM2_CR1 = 0U;
+    }
+}
+
+void Reset_Handler(void) {
+    copy_data_bss();
+    SystemClock_Config_72MHz();
+    RCC_APB2ENR |= (1UL << 2);  /* GPIOA */
+    GPIOA_CRL = 0x00000003UL;   /* PA0 = 50 MHz push-pull */
+    GPIOA_BSRR = (1UL << 16);   /* Idle high on inverted line driver */
+
+    /* TIM2 bit-period timer: 60 us/bit (72 MHz / 72 / 60) */
+    tim2_init_irq(71U, 59U);
+
     for (;;) {
-        GPIOA_ODR = 1U;
+        __asm__ volatile("wfi");
     }
 }
 """
 
     def netlist(shim: Path, fw: Path, wave: Path) -> str:
-        return f"""* Ex226: UART 8N1 Async Serial Bit-Bang TX (0xA5)
+        return f"""* Ex226: 72MHz TIM2-IRQ UART 8N1 TX (0xA5) + 2N2222 Open-Collector Line Driver
 .model mcu d_cosim(simulation="{shim}" lib_args=["stm32f103" "{fw}" "-" "PA0"] delay=1n)
 a_mcu null [d_tx] null mcu
 
 .model d2a dac_bridge(out_low=0.0 out_high=3.3 t_rise=30n t_fall=30n)
-a_out [d_tx] [v_tx] d2a
-Rtx v_tx 0 100k
+a_out [d_tx] [v_drv] d2a
+Rdrv v_drv 0 100k
+
+* 2N2222 open-collector inverting line driver with 3.3V pull-up & capacitive line load
+Vdd v_dd 0 DC 3.3
+{_MOD_2N2222}
+Rb v_drv v_b 4.7k
+Q1 v_tx v_b 0 Q2N2222
+Rpu v_dd v_tx 1k
+Cline v_tx 0 220p
 
 .tran 2u 900u 0 2u
 .control
@@ -109,49 +268,70 @@ quit
         ok = (r_edges == 4) and (f_edges == 4) and (v_end > 3.0)
         return ok, f"rise={r_edges}, fall={f_edges}, idle_end={v_end:.2f}V"
 
-    return build_and_run(226, SUITE, "uart_tx_8n1", "UART 8N1 Bit-Bang TX Frame", c_code, netlist, 1, verify)
+    return build_and_run(226, SUITE, "uart_tx_8n1", "UART 8N1 TIM2-IRQ + 2N2222 TX", c_code, netlist, 1, verify)
 
 
 # ---------------------------------------------------------------------------
-# 227: SPI Mode-0 master SCK/MOSI/CS burst generator (PA0..PA2)
+# 227: SPI Mode-0 master SCK/MOSI/CS (72 MHz TIM2 IRQ 28 + WFI + 2N2222 SCK drv)
 # ---------------------------------------------------------------------------
 def ex227() -> ExampleResult:
-    c_code = """
-#include "stm32f103_common.h"
+    c_code = _STM32_RF_HDR + _vec_table(exti0=False, tim2=True) + r"""
+static volatile uint32_t g_phase = 0U;
 
-void app_main(void) {
-    RCC_APB2ENR |= (1UL << 2);
-    GPIOA_CRL = 0x00000222UL; /* PA0=SCK, PA1=MOSI, PA2=CS */
-    GPIOA_ODR = (1UL << 2);   /* CS idle high, SCK low */
-    delay_loops(20U);
-
-    uint8_t byte = 0xB2U;     /* 10110010 MSB-first */
-    GPIOA_ODR = 0U;           /* CS low */
-    delay_loops(10U);
-    for (int32_t i = 7; i >= 0; i--) {
-        uint32_t mosi = ((uint32_t)byte >> i) & 1U;
-        GPIOA_ODR = (mosi << 1);            /* SCK=0, setup MOSI */
-        delay_loops(10U);
-        GPIOA_ODR = (mosi << 1) | 1U;       /* SCK=1, sample edge */
-        delay_loops(10U);
+void TIM2_IRQHandler(void) {
+    TIM2_SR = 0U;
+    uint32_t p = g_phase++;
+    const uint8_t byte = 0xB2U; /* 10110010 MSB-first */
+    if (p == 0U) {
+        /* CS low, SCK idle low (PA0=1 inverted by 2N2222), MOSI=0 */
+        GPIOA_ODR = 1U;
+    } else if (p <= 16U) {
+        uint32_t idx = (p - 1U) >> 1;
+        uint32_t mosi = ((uint32_t)byte >> (7U - idx)) & 1U;
+        uint32_t sck_hi = (p - 1U) & 1U; /* odd phases -> SCK rising edge */
+        /* PA0 inverted for 2N2222 SCK driver */
+        GPIOA_ODR = (sck_hi ? 0U : 1U) | (mosi << 1);
+    } else {
+        /* CS high, SCK idle low (PA0=1 inverted) */
+        GPIOA_ODR = (1UL << 2) | 1U;
+        TIM2_CR1 = 0U;
     }
-    GPIOA_ODR = (1UL << 2);   /* CS high, SCK low */
+}
+
+void Reset_Handler(void) {
+    copy_data_bss();
+    SystemClock_Config_72MHz();
+    RCC_APB2ENR |= (1UL << 2);
+    GPIOA_CRL = 0x00000333UL;    /* PA0=SCK_N, PA1=MOSI, PA2=CS */
+    GPIOA_ODR = (1UL << 2) | 1U; /* CS idle high, SCK idle low */
+
+    /* TIM2 half-bit clock: 35 us per edge -> ~14.3 kHz SCK */
+    tim2_init_irq(71U, 34U);
+
     for (;;) {
-        __asm__ volatile("nop");
+        __asm__ volatile("wfi");
     }
 }
 """
 
     def netlist(shim: Path, fw: Path, wave: Path) -> str:
-        return f"""* Ex227: SPI Mode-0 Master SCK/MOSI/CS Burst (0xB2)
+        return f"""* Ex227: 72MHz TIM2-IRQ SPI Mode-0 Master (0xB2) + 2N2222 SCK Line Driver
 .model mcu d_cosim(simulation="{shim}" lib_args=["stm32f103" "{fw}" "-" "PA0;PA1;PA2"] delay=1n)
 a_mcu null [d_sck d_mosi d_cs] null mcu
 
 .model d2a dac_bridge(out_low=0.0 out_high=3.3 t_rise=30n t_fall=30n)
-a_out [d_sck d_mosi d_cs] [v_sck v_mosi v_cs] d2a
-R0 v_sck 0 100k
+a_out [d_sck d_mosi d_cs] [v_sck_n v_mosi v_cs] d2a
+R0 v_sck_n 0 100k
 R1 v_mosi 0 100k
 R2 v_cs 0 100k
+
+* 2N2222 inverting line driver for SCK + capacitive bus load
+Vdd v_dd 0 DC 3.3
+{_MOD_2N2222}
+Rb_sck v_sck_n v_b 4.7k
+Q_sck v_sck v_b 0 Q2N2222
+Rpu_sck v_dd v_sck 1k
+Cbus v_sck 0 100p
 
 .tran 2u 900u 0 2u
 .control
@@ -172,71 +352,87 @@ quit
         ok = (sck_edges == 8) and (mosi_ptp > 3.0) and (cs_min < 0.3) and (cs_end > 3.0)
         return ok, f"SCK_edges={sck_edges}, MOSI_ptp={mosi_ptp:.2f}V, CS_min={cs_min:.2f}V, CS_end={cs_end:.2f}V"
 
-    return build_and_run(227, SUITE, "spi_mode0", "SPI Mode-0 Master Burst", c_code, netlist, 3, verify)
+    return build_and_run(227, SUITE, "spi_mode0", "SPI Mode-0 TIM2-IRQ + 2N2222", c_code, netlist, 3, verify)
 
 
 # ---------------------------------------------------------------------------
-# 228: I2C open-drain START/byte/STOP bus waveform generator (PA0 SCL, PA1 SDA)
+# 228: I2C open-drain START/byte/STOP (72 MHz TIM2 IRQ 28 + WFI + 2N2222 OC)
 # ---------------------------------------------------------------------------
 def ex228() -> ExampleResult:
-    c_code = """
-#include "stm32f103_common.h"
+    c_code = _STM32_RF_HDR + _vec_table(exti0=False, tim2=True) + r"""
+/* Encoded (SCL, SDA) bus levels: bit0=SCL, bit1=SDA */
+static const uint8_t kI2cSeq[] = {
+    3U, 3U,                         /* Idle high/high */
+    1U, 0U,                         /* START: SDA drops while SCL high, then SCL low */
+    /* Byte 0x55 (0101_0101 MSB-first): 3 phases per bit (setup, SCL high, SCL low) */
+    0U, 1U, 0U,                     /* bit7 = 0 */
+    2U, 3U, 2U,                     /* bit6 = 1 */
+    0U, 1U, 0U,                     /* bit5 = 0 */
+    2U, 3U, 2U,                     /* bit4 = 1 */
+    0U, 1U, 0U,                     /* bit3 = 0 */
+    2U, 3U, 2U,                     /* bit2 = 1 */
+    0U, 1U, 0U,                     /* bit1 = 0 */
+    2U, 3U, 2U,                     /* bit0 = 1 */
+    0U, 1U, 3U                      /* STOP: SDA rises while SCL high */
+};
+static volatile uint32_t g_idx = 0U;
 
-static void i2c_set(uint32_t scl, uint32_t sda) {
-    GPIOA_ODR = (scl & 1U) | ((sda & 1U) << 1);
+static inline void i2c_drive_oc(uint32_t scl_hi, uint32_t sda_hi) {
+    /* Invert for 2N2222 open-collector bus drivers (base low -> pull-up high) */
+    uint32_t odr = (scl_hi ? 0U : 1U) | (sda_hi ? 0U : 2U);
+    GPIOA_ODR = odr;
 }
 
-void app_main(void) {
-    RCC_APB2ENR |= (1UL << 2);
-    GPIOA_CRL = 0x00000022UL; /* PA0=SCL, PA1=SDA */
-    i2c_set(1U, 1U);          /* Idle high/high */
-    delay_loops(18U);
-
-    /* START: SDA drops while SCL is high */
-    i2c_set(1U, 0U);
-    delay_loops(12U);
-    i2c_set(0U, 0U);
-    delay_loops(10U);
-
-    /* 8 data bits: 0x55 */
-    uint8_t byte = 0x55U;
-    for (int32_t i = 7; i >= 0; i--) {
-        uint32_t bit = ((uint32_t)byte >> i) & 1U;
-        i2c_set(0U, bit);
-        delay_loops(8U);
-        i2c_set(1U, bit);
-        delay_loops(10U);
-        i2c_set(0U, bit);
-        delay_loops(6U);
+void TIM2_IRQHandler(void) {
+    TIM2_SR = 0U;
+    uint32_t n = (uint32_t)(sizeof(kI2cSeq) / sizeof(kI2cSeq[0]));
+    if (g_idx < n) {
+        uint32_t st = kI2cSeq[g_idx++];
+        i2c_drive_oc(st & 1U, (st >> 1) & 1U);
+    } else {
+        i2c_drive_oc(1U, 1U);
+        TIM2_CR1 = 0U;
     }
+}
 
-    /* STOP: SDA rises while SCL is high */
-    i2c_set(0U, 0U);
-    delay_loops(8U);
-    i2c_set(1U, 0U);
-    delay_loops(10U);
-    i2c_set(1U, 1U);
+void Reset_Handler(void) {
+    copy_data_bss();
+    SystemClock_Config_72MHz();
+    RCC_APB2ENR |= (1UL << 2);      /* GPIOA */
+    GPIOA_CRL = 0x00000033UL;       /* PA0=SCL_N, PA1=SDA_N (50 MHz push-pull) */
+    i2c_drive_oc(1U, 1U);           /* Idle high/high on open-collector bus */
+
+    /* TIM2 @ 30 us/phase (72 MHz / 72 / 30) -> ~930 us full I2C frame */
+    tim2_init_irq(71U, 29U);
+
     for (;;) {
-        __asm__ volatile("nop");
+        __asm__ volatile("wfi");
     }
 }
 """
 
     def netlist(shim: Path, fw: Path, wave: Path) -> str:
-        return f"""* Ex228: I2C Open-Drain START/Byte/STOP Bus Generator
+        return f"""* Ex228: 72MHz TIM2-IRQ I2C Open-Collector START/Byte/STOP + 2N2222 Bus Drivers
 .model mcu d_cosim(simulation="{shim}" lib_args=["stm32f103" "{fw}" "-" "PA0;PA1"] delay=1n)
 a_mcu null [d_scl d_sda] null mcu
 
 .model d2a dac_bridge(out_low=0.0 out_high=3.3 t_rise=30n t_fall=30n)
-a_out [d_scl d_sda] [v_scl_d v_sda_d] d2a
+a_out [d_scl d_sda] [v_scl_n v_sda_n] d2a
+R0 v_scl_n 0 100k
+R1 v_sda_n 0 100k
 
-* Open-drain pull-up bus emulation via diodes + 4.7k pull-ups
+* Dual 2N2222 open-collector I2C pull-up bus with bus capacitance
 Vdd v_vdd 0 DC 3.3
-.model d_od D(Is=1e-9 N=1.05 Rs=1)
+{_MOD_2N2222}
+Rb_scl v_scl_n v_bscl 4.7k
+Q_scl v_scl v_bscl 0 Q2N2222
 Rpu_scl v_vdd v_scl 4.7k
+C_scl v_scl 0 100p
+
+Rb_sda v_sda_n v_bsda 4.7k
+Q_sda v_sda v_bsda 0 Q2N2222
 Rpu_sda v_vdd v_sda 4.7k
-D_scl v_scl v_scl_d d_od
-D_sda v_sda v_sda_d d_od
+C_sda v_sda 0 100p
 
 .tran 2u 1.2m 0 2u
 .control
@@ -258,45 +454,56 @@ quit
         ok = (scl_edges >= 8) and (sda_ptp > 2.0) and (scl_end > 3.0) and (sda_end > 3.0) and start_seen
         return ok, f"SCL_edges={scl_edges}, SDA_ptp={sda_ptp:.2f}V, START={start_seen}, end=({scl_end:.1f},{sda_end:.1f})V"
 
-    return build_and_run(228, SUITE, "i2c_open_drain", "I2C Open-Drain START/Byte/STOP", c_code, netlist, 2, verify)
+    return build_and_run(228, SUITE, "i2c_open_drain", "I2C TIM2-IRQ + 2N2222 OC", c_code, netlist, 2, verify)
 
 
 # ---------------------------------------------------------------------------
-# 229: 1-Wire reset pulse & presence-detect handshake (PA0/PA1)
+# 229: 1-Wire reset/presence (72 MHz TIM2 IRQ 28 + WFI + 2N2222 OC + Schottky)
 # ---------------------------------------------------------------------------
 def ex229() -> ExampleResult:
-    c_code = """
-#include "stm32f103_common.h"
+    c_code = _STM32_RF_HDR + _vec_table(exti0=False, tim2=True) + r"""
+static volatile uint32_t g_tick = 0U;
+static volatile uint32_t g_saw_pres = 0U;
 
-void app_main(void) {
-    RCC_APB2ENR |= (1UL << 2);
-    GPIOA_CRL = 0x00000242UL; /* PA0=DQ_TX(out), PA1=PRES_IN(in), PA2=OK_FLAG(out) */
-    GPIOA_ODR = 1U;           /* Idle high */
-    delay_loops(20U);
-
-    /* Master reset pulse low */
-    GPIOA_ODR = 0U;
-    delay_loops(45U);
-    /* Release line high */
-    GPIOA_ODR = 1U;
-
-    /* Wait for slave presence pulse (PA1 low) */
-    uint32_t saw_pres = 0U;
-    for (uint32_t i = 0U; i < 800U; i++) {
+void TIM2_IRQHandler(void) {
+    TIM2_SR = 0U;
+    uint32_t t = g_tick++;
+    if (t < 5U) {
+        /* Master reset pulse low (PA0=1 drives 2N2222 ON -> v_tx pulled low) */
+        GPIOA_BSRR = (1UL << 0);
+    } else if (t == 5U) {
+        /* Release line high (PA0=0 -> pull-up brings v_tx to 3.3V) */
+        GPIOA_BSRR = (1UL << 16);
+    } else {
+        /* Wait for slave presence pulse (PA1 low during 260u..360u) */
         if ((GPIOA_IDR & (1UL << 1)) == 0U) {
-            saw_pres = 1U;
-            break;
+            g_saw_pres = 1U;
+            GPIOA_BSRR = (1UL << 2); /* Assert OK_FLAG (PA2=1) */
+            TIM2_CR1 = 0U;
+        } else if (t > 24U) {
+            TIM2_CR1 = 0U;
         }
     }
-    GPIOA_ODR = 1U | (saw_pres << 2);
+}
+
+void Reset_Handler(void) {
+    copy_data_bss();
+    SystemClock_Config_72MHz();
+    RCC_APB2ENR |= (1UL << 2);  /* GPIOA */
+    GPIOA_CRL = 0x00000343UL;   /* PA0=DQ_TX_N, PA1=PRES_IN, PA2=OK_FLAG */
+    GPIOA_ODR = 0U;             /* Idle: DQ_TX released high, OK_FLAG=0 */
+
+    /* TIM2 @ 20 us tick -> ~100 us reset pulse + presence sampling */
+    tim2_init_irq(71U, 19U);
+
     for (;;) {
-        __asm__ volatile("nop");
+        __asm__ volatile("wfi");
     }
 }
 """
 
     def netlist(shim: Path, fw: Path, wave: Path) -> str:
-        return f"""* Ex229: 1-Wire Reset Pulse & Presence-Detect Handshake
+        return f"""* Ex229: 72MHz TIM2-IRQ 1-Wire Reset/Presence Handshake + 2N2222 OC & Schottky Clamp
 .model a2d adc_bridge(in_low=0.8 in_high=2.0)
 .model d2a dac_bridge(out_low=0.0 out_high=3.3 t_rise=30n t_fall=30n)
 
@@ -306,9 +513,28 @@ a_in [v_pres] [d_pres] a2d
 
 .model mcu d_cosim(simulation="{shim}" lib_args=["stm32f103" "{fw}" "PA1" "PA0;PA2"] delay=1n)
 a_mcu [d_pres] [d_tx d_ok] null mcu
-a_out [d_tx d_ok] [v_tx v_ok] d2a
-R0 v_tx 0 100k
-R1 v_ok 0 100k
+a_out [d_tx d_ok] [v_tx_n v_ok_in] d2a
+R0 v_tx_n 0 100k
+R1 v_ok_in 0 100k
+
+* 2N2222 open-collector 1-Wire DQ TX driver with 4.7k pull-up & Schottky clamp
+Vdd v_dd 0 DC 3.3
+{_MOD_2N2222}
+{_MOD_SCHOTTKY}
+Rb_tx v_tx_n v_btx 4.7k
+Q_tx v_tx v_btx 0 Q2N2222
+Rpu_tx v_dd v_tx 4.7k
+C_tx v_tx 0 100p
+D_clamp v_tx v_dd D_SCHOTTKY
+
+* Fail-safe dual-2N2222 non-inverting buffer for OK_FLAG
+Rb1 v_ok_in v_b1 4.7k
+Q1 v_mid v_b1 0 Q2N2222
+Rpu1 v_dd v_mid 1k
+Rb2 v_mid v_b2 4.7k
+Q2 v_ok v_b2 0 Q2N2222
+Rpu2 v_dd v_ok 1k
+C_ok v_ok 0 100p
 
 .tran 2u 800u 0 2u
 .control
@@ -329,32 +555,55 @@ quit
         ok = (tx_min < 0.2) and (tx_end > 3.0) and (pres_min < 0.2) and (ok_end > 3.0)
         return ok, f"TX_min={tx_min:.2f}V, TX_end={tx_end:.2f}V, PRES_min={pres_min:.2f}V, OK={ok_end:.2f}V"
 
-    return build_and_run(229, SUITE, "onewire_handshake", "1-Wire Reset & Presence Handshake", c_code, netlist, 3, verify)
+    return build_and_run(229, SUITE, "onewire_handshake", "1-Wire TIM2-IRQ+2N2222+Schottky", c_code, netlist, 3, verify)
 
 
 # ---------------------------------------------------------------------------
-# 230: Manchester line-code encoder (PA0 data -> PA1 Manchester)
+# 230: Manchester encoder (72 MHz EXTI0 IRQ 6 + TIM2 IRQ 28 + 2N2222 driver)
 # ---------------------------------------------------------------------------
 def ex230() -> ExampleResult:
-    c_code = """
-#include "stm32f103_common.h"
+    c_code = _STM32_RF_HDR + _vec_table(exti0=True, tim2=True) + r"""
+static volatile uint32_t g_data_bit = 0U;
+static volatile uint32_t g_half = 0U;
 
-void app_main(void) {
-    RCC_APB2ENR |= (1UL << 2);
-    GPIOA_CRL = 0x00000024UL; /* PA0=DATA_IN, PA1=MANCH_OUT */
+void EXTI0_IRQHandler(void) {
+    EXTI_PR = 1UL;
+    g_data_bit = GPIOA_IDR & 1U;
+}
+
+void TIM2_IRQHandler(void) {
+    TIM2_SR = 0U;
+    /* IEEE 802.3 Manchester: 0 -> H then L, 1 -> L then H */
+    uint32_t out = g_half ? (g_data_bit ? 1U : 0U) : (g_data_bit ? 0U : 1U);
+    g_half ^= 1U;
+    /* Invert PA1 for 2N2222 line driver */
+    GPIOA_BSRR = out ? (1UL << 17) : (1UL << 1);
+}
+
+void Reset_Handler(void) {
+    copy_data_bss();
+    SystemClock_Config_72MHz();
+    RCC_APB2ENR |= (1UL << 2);  /* GPIOA */
+    GPIOA_CRL = 0x00000034UL;   /* PA0=DATA_IN, PA1=MANCH_N */
+    g_data_bit = GPIOA_IDR & 1U;
+
+    /* EXTI0 on both edges for data transitions */
+    EXTI_RTSR = 1UL;
+    EXTI_FTSR = 1UL;
+    EXTI_IMR  = 1UL;
+    NVIC_ISER0 |= (1UL << 6);
+
+    /* TIM2 half-bit symbol clock: 25 us per half-bit (20 kbps Manchester) */
+    tim2_init_irq(71U, 24U);
+
     for (;;) {
-        uint32_t bit = GPIOA_IDR & 1U;
-        /* IEEE 802.3 Manchester: 0 -> H then L, 1 -> L then H */
-        GPIOA_ODR = (bit ? 0U : 1U) << 1;
-        delay_loops(12U);
-        GPIOA_ODR = (bit ? 1U : 0U) << 1;
-        delay_loops(12U);
+        __asm__ volatile("wfi");
     }
 }
 """
 
     def netlist(shim: Path, fw: Path, wave: Path) -> str:
-        return f"""* Ex230: Manchester Line-Code Encoder (PA0 -> PA1)
+        return f"""* Ex230: 72MHz EXTI0+TIM2 Manchester Encoder + 2N2222 Line Driver & RC Filter
 .model a2d adc_bridge(in_low=0.8 in_high=2.0)
 .model d2a dac_bridge(out_low=0.0 out_high=3.3 t_rise=30n t_fall=30n)
 
@@ -363,8 +612,17 @@ a_in [v_data] [d_data] a2d
 
 .model mcu d_cosim(simulation="{shim}" lib_args=["stm32f103" "{fw}" "PA0" "PA1"] delay=1n)
 a_mcu [d_data] [d_man] null mcu
-a_out [d_man] [v_man] d2a
-Rm v_man 0 100k
+a_out [d_man] [v_man_n] d2a
+Rm v_man_n 0 100k
+
+* 2N2222 inverting line driver + RC baseband shaping filter
+Vdd v_dd 0 DC 3.3
+{_MOD_2N2222}
+Rb v_man_n v_b 4.7k
+Q1 v_man_raw v_b 0 Q2N2222
+Rpu v_dd v_man_raw 1k
+Rflt v_man_raw v_man 220
+Cflt v_man 0 1n
 
 .tran 2u 900u 0 2u
 .control
@@ -383,43 +641,65 @@ quit
         ok = (de == 2) and (me >= 6) and (ptp_in(t, v_man, 0.0, 900e-6) > 3.0)
         return ok, f"data_rise={de}, manch_rise={me}"
 
-    return build_and_run(230, SUITE, "manchester_enc", "Manchester Line-Code Encoder", c_code, netlist, 2, verify)
+    return build_and_run(230, SUITE, "manchester_enc", "Manchester EXTI0+TIM2 + 2N2222", c_code, netlist, 2, verify)
 
 
 # ---------------------------------------------------------------------------
-# 231: NRZ-to-RZ pulse shaper & RC channel eye monitor
+# 231: NRZ-to-RZ pulse shaper (72 MHz TIM2 IRQ 28 + WFI + dual-2N2222 + RC)
 # ---------------------------------------------------------------------------
 def ex231() -> ExampleResult:
-    c_code = """
-#include "stm32f103_common.h"
+    c_code = _STM32_RF_HDR + _vec_table(exti0=False, tim2=True) + r"""
+static const uint8_t kBits[8] = {1U, 1U, 0U, 1U, 1U, 1U, 0U, 1U};
+static volatile uint32_t g_phase = 0U;
 
-void app_main(void) {
-    RCC_APB2ENR |= (1UL << 2);
-    GPIOA_CRL = 0x00000022UL; /* PA0=NRZ, PA1=RZ */
-    static const uint8_t bits[8] = {1U, 1U, 0U, 1U, 1U, 1U, 0U, 1U};
-    for (uint32_t i = 0U; i < 8U; i++) {
-        uint32_t b = bits[i];
-        GPIOA_ODR = b | (b << 1);  /* First half of bit */
-        delay_loops(14U);
-        GPIOA_ODR = b;             /* Second half: RZ returns to 0 */
-        delay_loops(14U);
+void TIM2_IRQHandler(void) {
+    TIM2_SR = 0U;
+    uint32_t p = g_phase++;
+    if (p < 16U) {
+        uint32_t b = kBits[p >> 1];
+        uint32_t rz = ((p & 1U) == 0U) ? b : 0U; /* Return to zero on second half */
+        GPIOA_ODR = b | (rz << 1);
+    } else {
+        GPIOA_ODR = 0U;
+        TIM2_CR1 = 0U;
     }
+}
+
+void Reset_Handler(void) {
+    copy_data_bss();
+    SystemClock_Config_72MHz();
+    RCC_APB2ENR |= (1UL << 2);  /* GPIOA */
+    GPIOA_CRL = 0x00000033UL;   /* PA0=NRZ, PA1=RZ (50 MHz push-pull) */
     GPIOA_ODR = 0U;
+
+    /* TIM2 @ 40 us half-bit -> 80 us/bit (8 bits = 640 us) */
+    tim2_init_irq(71U, 39U);
+
     for (;;) {
-        __asm__ volatile("nop");
+        __asm__ volatile("wfi");
     }
 }
 """
 
     def netlist(shim: Path, fw: Path, wave: Path) -> str:
-        return f"""* Ex231: NRZ-to-RZ Pulse Shaper & RC Channel Eye Monitor
+        return f"""* Ex231: 72MHz TIM2-IRQ NRZ-to-RZ Pulse Shaper + Dual-2N2222 Driver & RC Eye Channel
 .model mcu d_cosim(simulation="{shim}" lib_args=["stm32f103" "{fw}" "-" "PA0;PA1"] delay=1n)
 a_mcu null [d_nrz d_rz] null mcu
 
 .model d2a dac_bridge(out_low=0.0 out_high=3.3 t_rise=30n t_fall=30n)
-a_out [d_nrz d_rz] [v_nrz v_rz] d2a
+a_out [d_nrz d_rz] [v_nrz v_rz_in] d2a
 R0 v_nrz 0 100k
-R1 v_rz 0 100k
+R1 v_rz_in 0 100k
+
+* Fail-safe dual-2N2222 non-inverting line driver for RZ signal
+Vdd v_dd 0 DC 3.3
+{_MOD_2N2222}
+Rb1 v_rz_in v_b1 4.7k
+Q1 v_mid v_b1 0 Q2N2222
+Rpu1 v_dd v_mid 1k
+Rb2 v_mid v_b2 4.7k
+Q2 v_rz v_b2 0 Q2N2222
+Rpu2 v_dd v_rz 1k
 
 * RC band-limited channel
 Rch v_rz v_eye 1k
@@ -445,38 +725,51 @@ quit
         ok = (rz_e >= 5) and (rz_e > nrz_e) and (rz_avg < nrz_avg) and (eye_ptp > 1.2)
         return ok, f"NRZ_e={nrz_e}/avg={nrz_avg:.2f}V, RZ_e={rz_e}/avg={rz_avg:.2f}V, EYE_ptp={eye_ptp:.2f}V"
 
-    return build_and_run(231, SUITE, "nrz_to_rz_eye", "NRZ-to-RZ Pulse Shaper & Eye", c_code, netlist, 3, verify)
+    return build_and_run(231, SUITE, "nrz_to_rz_eye", "NRZ-to-RZ TIM2-IRQ + 2N2222", c_code, netlist, 3, verify)
 
 
 # ---------------------------------------------------------------------------
-# 232: RS-485 differential driver DE/RE direction controller (PA0 TX, PA1 DE)
+# 232: RS-485 DE/RE differential driver (72 MHz TIM2 IRQ + 2N2222 + VSWITCH)
 # ---------------------------------------------------------------------------
 def ex232() -> ExampleResult:
-    c_code = """
-#include "stm32f103_common.h"
+    c_code = _STM32_RF_HDR + _vec_table(exti0=False, tim2=True) + r"""
+static volatile uint32_t g_step = 0U;
 
-void app_main(void) {
-    RCC_APB2ENR |= (1UL << 2);
-    GPIOA_CRL = 0x00000022UL; /* PA0=TX, PA1=DE */
-    GPIOA_ODR = 0U;           /* DE=0 (listen/Hi-Z) */
-    delay_loops(30U);
-
-    /* Enable driver DE=1 and transmit alternating bits */
-    for (uint32_t i = 0U; i < 6U; i++) {
-        uint32_t tx = i & 1U;
+void TIM2_IRQHandler(void) {
+    TIM2_SR = 0U;
+    uint32_t s = g_step++;
+    if (s == 0U) {
+        /* DE=0 listen/Hi-Z */
+        GPIOA_ODR = 0U;
+    } else if (s <= 6U) {
+        /* Enable driver DE=1 and transmit alternating bits */
+        uint32_t tx = (s - 1U) & 1U;
         GPIOA_ODR = (1UL << 1) | tx;
-        delay_loops(18U);
+    } else {
+        /* Return to DE=0 Hi-Z */
+        GPIOA_ODR = 0U;
+        TIM2_CR1 = 0U;
     }
-    /* Return to DE=0 */
+}
+
+void Reset_Handler(void) {
+    copy_data_bss();
+    SystemClock_Config_72MHz();
+    RCC_APB2ENR |= (1UL << 2);
+    GPIOA_CRL = 0x00000033UL; /* PA0=TX, PA1=DE */
     GPIOA_ODR = 0U;
+
+    /* TIM2 symbol timer: 90 us/symbol */
+    tim2_init_irq(71U, 89U);
+
     for (;;) {
-        __asm__ volatile("nop");
+        __asm__ volatile("wfi");
     }
 }
 """
 
     def netlist(shim: Path, fw: Path, wave: Path) -> str:
-        return f"""* Ex232: RS-485 Differential Driver DE/RE Direction Controller
+        return f"""* Ex232: 72MHz TIM2-IRQ RS-485 Differential Driver + 2N2222 & VSWITCH
 .model mcu d_cosim(simulation="{shim}" lib_args=["stm32f103" "{fw}" "-" "PA0;PA1"] delay=1n)
 a_mcu null [d_tx d_de] null mcu
 
@@ -485,16 +778,20 @@ a_out [d_tx d_de] [v_tx v_de] d2a
 R0 v_tx 0 100k
 R1 v_de 0 100k
 
-* Differential driver active when DE=1, tri-stated to 1.65V bias when DE=0
-Vhi v_hi 0 DC 3.3
-Vlo v_lo 0 DC 0.0
+* 2N2222 differential driver pair (5V RS-485 swing) + VSWITCH tri-state T/R enable
+Vdd v_dd 0 DC 5.0
 Vmid v_mid 0 DC 1.65
-B_a_drv v_a_drv 0 V=(V(v_tx) > 1.65 ? 3.3 : 0.0)
-B_b_drv v_b_drv 0 V=(V(v_tx) > 1.65 ? 0.0 : 3.3)
+{_MOD_2N2222}
+{_MOD_VSWITCH}
+Rb_b v_tx v_bb 470
+Q_b v_b_drv v_bb 0 Q2N2222
+Rpu_b v_dd v_b_drv 33
+Rb_a v_b_drv v_ba 470
+Q_a v_a_drv v_ba 0 Q2N2222
+Rpu_a v_dd v_a_drv 33
 
-.model sw1 SW(Ron=0.1 Roff=1Meg Vt=1.5 Vh=0.2)
-S_a v_a_drv v_a v_de 0 sw1
-S_b v_b_drv v_b v_de 0 sw1
+S_a v_a_drv v_a v_de 0 VSW
+S_b v_b_drv v_b v_de 0 VSW
 R_bias_a v_a v_mid 10k
 R_bias_b v_b v_mid 10k
 R_term v_a v_b 120
@@ -520,50 +817,91 @@ quit
         ok = (d_max > 2.5) and (d_min < -2.5) and (d_off < 0.2)
         return ok, f"Vdiff_en=[{d_min:.2f}, {d_max:.2f}]V, |Vdiff|_off={d_off:.2f}V"
 
-    return build_and_run(232, SUITE, "rs485_de_ctrl", "RS-485 DE/RE Differential Driver", c_code, netlist, 3, verify)
+    return build_and_run(232, SUITE, "rs485_de_ctrl", "RS-485 TIM2-IRQ + 2N2222/VSW", c_code, netlist, 3, verify)
 
 
 # ---------------------------------------------------------------------------
-# 233: CAN-bus recessive/dominant differential transceiver monitor
+# 233: CAN monitor (72 MHz TIM2+DMA1_CH1 + VSW + Schottky + dual-2N2222)
 # ---------------------------------------------------------------------------
 def ex233() -> ExampleResult:
-    c_code = """
-#include "stm32f103_common.h"
+    c_code = _STM32_RF_HDR + _vec_table(exti0=False, tim2=True) + r"""
+#define CAN_BUF_LEN 2U
+static volatile uint16_t g_can_buf[CAN_BUF_LEN];
 
-void app_main(void) {
-    RCC_APB2ENR |= (1UL << 2);
-    GPIOA_CRL = 0x00000002UL; /* PA0=DOM_DETECT */
-    adc1_init();
+void TIM2_IRQHandler(void) {
+    TIM2_SR = 0U;
+    /* Trigger ADC1 CH0 -> DMA1_CH1 circular differential voltage buffer */
+    ADC1_CR2 = (1UL << 22) | (1UL << 8) | 1UL;
+}
+
+void Reset_Handler(void) {
+    copy_data_bss();
+    SystemClock_Config_72MHz();
+    RCC_AHBENR  |= (1UL << 0);              /* DMA1 */
+    RCC_APB2ENR |= (1UL << 2) | (1UL << 9); /* GPIOA + ADC1 */
+    GPIOA_CRL = 0x00000003UL;               /* PA0=DOM_DETECT */
+    GPIOA_ODR = 0U;
+
+    DMA1_CCR1   = 0U;
+    DMA1_CPAR1  = ADC1_DR_ADDR;
+    DMA1_CMAR1  = (uint32_t)&g_can_buf[0];
+    DMA1_CNDTR1 = CAN_BUF_LEN;
+    DMA1_CCR1   = (1UL << 10) | (1UL << 8) | (1UL << 7) | (1UL << 5) | (1UL << 0);
+
+    ADC1_SQR3 = 0U;
+    ADC1_CR2  = (1UL << 8) | 1UL;
+
+    /* TIM2 @ 20 us/sample -> 40 us DMA block update */
+    tim2_init_irq(71U, 19U);
+
     for (;;) {
-        uint32_t v = adc1_read(0U);
+        while ((DMA1_ISR & (1UL << 1)) == 0UL) {
+            __asm__ volatile("wfi");
+        }
+        DMA1_IFCR = (1UL << 1);
+        uint32_t v = ((uint32_t)(g_can_buf[0] & 0x0FFFU) + (uint32_t)(g_can_buf[1] & 0x0FFFU)) >> 1;
         /* v_diff is 0V recessive, 2.0V dominant; trip > 1.0V (1241) */
-        GPIOA_ODR = (v > 1241U) ? 1U : 0U;
+        GPIOA_BSRR = (v > 1241U) ? (1UL << 0) : (1UL << 16);
     }
 }
 """
 
     def netlist(shim: Path, fw: Path, wave: Path) -> str:
-        return f"""* Ex233: CAN-Bus Recessive/Dominant Differential Transceiver Monitor
+        return f"""* Ex233: 72MHz TIM2+DMA1_CH1 CAN Differential Monitor + VSWITCH + Schottky + Dual-2N2222
 .model mcu d_cosim(simulation="{shim}" lib_args=["stm32f103" "{fw}" "-" "PA0"] delay=1n)
 a_mcu null [d_det] null mcu
 
 .model d2a dac_bridge(out_low=0.0 out_high=3.3 t_rise=30n t_fall=30n)
-a_out [d_det] [v_det] d2a
-Rdet v_det 0 100k
+a_out [d_det] [v_det_in] d2a
+Rdet_in v_det_in 0 100k
+
+* Fail-safe dual-2N2222 non-inverting buffer (DOM_DETECT=0.05V during reset/boot)
+Vdd v_dd 0 DC 3.3
+{_MOD_2N2222}
+{_MOD_SCHOTTKY}
+{_MOD_VSWITCH}
+Rb1 v_det_in v_b1 4.7k
+Q1 v_mid v_b1 0 Q2N2222
+Rpu1 v_dd v_mid 1k
+Rb2 v_mid v_b2 4.7k
+Q2 v_det v_b2 0 Q2N2222
+Rpu2 v_dd v_det 1k
+Cdet v_det 0 100p
 
 * CAN TXD command: 1=recessive (0V diff), 0=dominant (2.0V diff)
 Vdom v_dom 0 PWL(0 0  150u 0  155u 3.3  350u 3.3  355u 0  550u 0  555u 3.3  700u 3.3  705u 0  850u 0)
-.model sw1 SW(Ron=0.1 Roff=1Meg Vt=1.5 Vh=0.2)
 Vch_hi v_ch_hi 0 DC 3.5
 Vcl_lo v_cl_lo 0 DC 1.5
 Vrec v_rec 0 DC 2.5
-S_ch v_ch_hi v_canh v_dom 0 sw1
-S_cl v_cl_lo v_canl v_dom 0 sw1
+S_ch v_ch_hi v_canh v_dom 0 VSW
+S_cl v_cl_lo v_canl v_dom 0 VSW
 R_ch_rec v_canh v_rec 10k
 R_cl_rec v_canl v_rec 10k
 R_term v_canh v_canl 120
+C_bus v_canh v_canl 100p
 
 B_diff v_diff 0 V=(V(v_canh) - V(v_canl))
+D_clamp v_diff v_dd D_SCHOTTKY
 
 .model jit_adc0 viospice_jit(jit_id="vioarm_adc0")
 a_adc0 [v_diff] v_m0 jit_adc0
@@ -589,52 +927,75 @@ quit
         ok = (diff_rec < 0.2) and (det_rec < 0.2) and (diff_dom > 1.7) and (det_dom > 3.0) and (det_rec2 < 0.2)
         return ok, f"Rec={diff_rec:.2f}V/det={det_rec:.1f}V, Dom={diff_dom:.2f}V/det={det_dom:.1f}V, Rec2={det_rec2:.1f}V"
 
-    return build_and_run(233, SUITE, "can_diff_mon", "CAN Recessive/Dominant Monitor", c_code, netlist, 4, verify)
+    return build_and_run(233, SUITE, "can_diff_mon", "CAN DMA1+VSW+Schottky+2N2222", c_code, netlist, 4, verify)
 
 
 # ---------------------------------------------------------------------------
-# 234: IR NEC 38kHz carrier burst modulator (PA0) + RC envelope demod
+# 234: IR NEC 38kHz carrier burst (72 MHz TIM2 IRQ + 2N2222 + LC + Schottky)
 # ---------------------------------------------------------------------------
 def ex234() -> ExampleResult:
-    c_code = """
-#include "stm32f103_common.h"
+    c_code = _STM32_RF_HDR + _vec_table(exti0=False, tim2=True) + r"""
+static volatile uint32_t g_tick = 0U;
 
-static void carrier_burst(uint32_t cycles) {
-    for (uint32_t i = 0U; i < cycles; i++) {
-        GPIOA_ODR = 1U;
-        delay_loops(3U);
-        GPIOA_ODR = 0U;
-        delay_loops(3U);
+void TIM2_IRQHandler(void) {
+    TIM2_SR = 0U;
+    uint32_t t = g_tick++;
+    /* Mark 1: 24 half-cycles (~312us), Space 1: 16 ticks (~208us), Mark 2: 24 half-cycles (~312us) */
+    if (t < 24U) {
+        GPIOA_BSRR = (t & 1U) ? (1UL << 16) : (1UL << 0);
+    } else if (t < 40U) {
+        GPIOA_BSRR = (1UL << 0);  /* Base HIGH -> 2N2222 pulls v_ir LOW (space) */
+    } else if (t < 64U) {
+        GPIOA_BSRR = (t & 1U) ? (1UL << 16) : (1UL << 0);
+    } else {
+        GPIOA_BSRR = (1UL << 0);  /* Base HIGH -> 2N2222 pulls v_ir LOW (idle) */
+        TIM2_CR1 = 0U;
     }
 }
 
-void app_main(void) {
+void Reset_Handler(void) {
+    copy_data_bss();
+    SystemClock_Config_72MHz();
     RCC_APB2ENR |= (1UL << 2);
-    GPIOA_CRL = 0x00000002UL; /* PA0=IR_LED */
-    GPIOA_ODR = 0U;
-    carrier_burst(20U);  /* Mark 1 */
-    delay_loops(70U);    /* Space 1 */
-    carrier_burst(12U);  /* Mark 2 */
+    GPIOA_CRL = 0x00000003UL; /* PA0=IR_DRV */
+    GPIOA_BSRR = (1UL << 0);  /* Idle v_ir LOW */
+
+    /* TIM2 38.5 kHz carrier half-period: 13 us (72 MHz / 72 / 13) */
+    tim2_init_irq(71U, 12U);
+
     for (;;) {
-        GPIOA_ODR = 0U;
+        __asm__ volatile("wfi");
     }
 }
 """
 
     def netlist(shim: Path, fw: Path, wave: Path) -> str:
-        return f"""* Ex234: IR NEC Carrier Burst Modulator + RC Envelope Demod
+        return f"""* Ex234: 72MHz TIM2-IRQ IR NEC 38kHz Carrier + 2N2222 + LC Tank + Schottky Demod
 .model mcu d_cosim(simulation="{shim}" lib_args=["stm32f103" "{fw}" "-" "PA0"] delay=1n)
 a_mcu null [d_ir] null mcu
 
 .model d2a dac_bridge(out_low=0.0 out_high=3.3 t_rise=20n t_fall=20n)
-a_out [d_ir] [v_ir] d2a
-Rir v_ir 0 100k
+a_out [d_ir] [v_ir_drv] d2a
+Rir v_ir_drv 0 100k
 
-* Diode-RC envelope detector
-.model d_env D(Is=1e-6 N=1.05 Rs=1)
-D1 v_ir v_env d_env
+* 2N2222 IR LED/carrier driver
+Vdd v_dd 0 DC 3.3
+{_MOD_2N2222}
+{_MOD_SCHOTTKY}
+Rb v_ir_drv v_b 4.7k
+Q_ir v_ir v_b 0 Q2N2222
+Rpu v_dd v_ir 470
+
+* 38kHz LC resonant coupling (isolated from collector) + Schottky diode-RC envelope detector
+R_iso v_ir v_ac_i 2.2k
+Ccp v_ac_i v_ac 100n
+Ltank v_ac v_tank 100u
+Ctank v_tank 0 175n
+Rtank v_tank 0 1k
+
+D1 v_ir v_env D_SCHOTTKY
 Cenv v_env 0 10n
-Renv v_env 0 6.8k
+Renv v_env 0 3.3k
 
 .tran 2u 950u 0 2u
 .control
@@ -654,22 +1015,49 @@ quit
         ok = (edges >= 20) and (env_peak > 1.8) and (env_end < 0.8)
         return ok, f"carrier_edges={edges}, env_peak={env_peak:.2f}V, env_end={env_end:.2f}V"
 
-    return build_and_run(234, SUITE, "ir_nec_carrier", "IR NEC Carrier Burst & Demod", c_code, netlist, 2, verify)
+    return build_and_run(234, SUITE, "ir_nec_carrier", "IR NEC 38kHz TIM2+2N2222+LC", c_code, netlist, 2, verify)
 
 
 # ---------------------------------------------------------------------------
-# 235: RF RSSI logarithmic detector signal-strength bargraph (vioarm_adc0)
+# 235: RF RSSI log detector bargraph (72 MHz TIM2 + DMA1_CH1 ADC + RC filter)
 # ---------------------------------------------------------------------------
 def ex235() -> ExampleResult:
-    c_code = """
-#include "stm32f103_common.h"
+    c_code = _STM32_RF_HDR + _vec_table(exti0=False, tim2=True) + r"""
+#define RSSI_BUF_LEN 2U
+static volatile uint16_t g_rssi_buf[RSSI_BUF_LEN];
 
-void app_main(void) {
-    RCC_APB2ENR |= (1UL << 2);
-    GPIOA_CRL = 0x00002222UL; /* PA0..PA3 bargraph */
-    adc1_init();
+void TIM2_IRQHandler(void) {
+    TIM2_SR = 0U;
+    /* Trigger ADC1 CH0 -> DMA1_CH1 circular RSSI buffer */
+    ADC1_CR2 = (1UL << 22) | (1UL << 8) | 1UL;
+}
+
+void Reset_Handler(void) {
+    copy_data_bss();
+    SystemClock_Config_72MHz();
+    RCC_AHBENR  |= (1UL << 0);              /* DMA1 */
+    RCC_APB2ENR |= (1UL << 2) | (1UL << 9); /* GPIOA + ADC1 */
+    GPIOA_CRL = 0x00003333UL;               /* PA0..PA3 bargraph */
+    GPIOA_ODR = 0U;
+
+    DMA1_CCR1   = 0U;
+    DMA1_CPAR1  = ADC1_DR_ADDR;
+    DMA1_CMAR1  = (uint32_t)&g_rssi_buf[0];
+    DMA1_CNDTR1 = RSSI_BUF_LEN;
+    DMA1_CCR1   = (1UL << 10) | (1UL << 8) | (1UL << 7) | (1UL << 5) | (1UL << 0);
+
+    ADC1_SQR3 = 0U;
+    ADC1_CR2  = (1UL << 8) | 1UL;           /* DMA | ADON */
+
+    /* TIM2 @ 100 kSa/s (10 us) -> 20 us DMA block update */
+    tim2_init_irq(71U, 9U);
+
     for (;;) {
-        uint32_t v = adc1_read(0U);
+        while ((DMA1_ISR & (1UL << 1)) == 0UL) {
+            __asm__ volatile("wfi");
+        }
+        DMA1_IFCR = (1UL << 1);
+        uint32_t v = ((uint32_t)(g_rssi_buf[0] & 0x0FFFU) + (uint32_t)(g_rssi_buf[1] & 0x0FFFU)) >> 1;
         uint32_t bar = 0U;
         if (v > 868U)  bar |= 0x1U; /* > 0.7V */
         if (v > 1737U) bar |= 0x2U; /* > 1.4V */
@@ -681,7 +1069,7 @@ void app_main(void) {
 """
 
     def netlist(shim: Path, fw: Path, wave: Path) -> str:
-        return f"""* Ex235: RF RSSI Logarithmic Detector Bargraph (vioarm_adc0)
+        return f"""* Ex235: 72MHz TIM2+DMA1 RF RSSI Log Detector Bargraph + RC Anti-Alias Filter
 .model mcu d_cosim(simulation="{shim}" lib_args=["stm32f103" "{fw}" "-" "PA0;PA1;PA2;PA3"] delay=1n)
 a_mcu null [d0 d1 d2 d3] null mcu
 
@@ -692,8 +1080,10 @@ R1 v1 0 100k
 R2 v2 0 100k
 R3 v3 0 100k
 
-* Stepped RSSI detector voltage
-Vrssi v_rssi 0 PWL(0 0.4  190u 0.4  200u 1.2  390u 1.2  400u 2.0  590u 2.0  600u 2.8  800u 2.8)
+* Stepped RSSI detector voltage -> RC baseband anti-alias filter
+Vrssi v_rssi_raw 0 PWL(0 0.4  190u 0.4  200u 1.2  390u 1.2  400u 2.0  590u 2.0  600u 2.8  800u 2.8)
+Raa v_rssi_raw v_rssi 1k
+Caa v_rssi 0 4.7n
 .model jit_adc0 viospice_jit(jit_id="vioarm_adc0")
 a_adc0 [v_rssi] v_m0 jit_adc0
 Rm0 v_m0 0 1Meg
@@ -718,39 +1108,50 @@ quit
         ok = (b == [0, 1, 2, 4])
         return ok, f"bars={b} (expected [0, 1, 2, 4])"
 
-    return build_and_run(235, SUITE, "rf_rssi_bar", "RF RSSI Log Detector Bargraph", c_code, netlist, 5, verify)
+    return build_and_run(235, SUITE, "rf_rssi_bar", "RF RSSI DMA1+TIM2 Bargraph", c_code, netlist, 5, verify)
 
 
 # ---------------------------------------------------------------------------
-# 236: RF PA VSWR reflected-power foldback (vioarm_adc0..1)
+# 236: RF PA VSWR foldback (72 MHz TIM2 IRQ + VSWITCH T/R + 2N2222 + Schottky)
 # ---------------------------------------------------------------------------
 def ex236() -> ExampleResult:
-    c_code = """
-#include "stm32f103_common.h"
+    c_code = _STM32_RF_HDR + _vec_table(exti0=False, tim2=True) + r"""
+static volatile uint32_t g_last_dac = 0xFFFFU;
 
-void app_main(void) {
-    RCC_APB2ENR |= (1UL << 2);
-    GPIOA_CRL = 0x00000002UL; /* PA0=VSWR_FAULT */
-    dac_init_dual();
-    adc1_init();
+void TIM2_IRQHandler(void) {
+    TIM2_SR = 0U;
+    uint32_t fwd = adc1_read_ch(0U);
+    uint32_t ref = adc1_read_ch(1U);
+    uint32_t fault = (ref * 5U > fwd * 2U) ? 1U : 0U; /* ref/fwd > 0.4 */
+    GPIOA_BSRR = fault ? (1UL << 0) : (1UL << 16);
+    uint32_t target = fault ? 1241U : 3103U; /* 1.0V foldback vs 2.5V nominal */
+    if (target != g_last_dac) {
+        DAC_DHR12R1 = target;
+        g_last_dac = target;
+    }
+}
 
-    uint32_t last_dac = 0xFFFFU;
+void Reset_Handler(void) {
+    copy_data_bss();
+    SystemClock_Config_72MHz();
+    RCC_APB2ENR |= (1UL << 2) | (1UL << 9); /* GPIOA + ADC1 */
+    RCC_APB1ENR |= (1UL << 29);             /* DAC */
+    GPIOA_CRL = 0x00000003UL;               /* PA0=VSWR_FAULT / T/R protect */
+    GPIOA_ODR = 0U;
+    DAC_CR = (1UL << 0);                    /* EN1 */
+    ADC1_CR2 = 1UL;                         /* ADON */
+
+    /* TIM2 VSWR protection loop @ 50 kSa/s (20 us) */
+    tim2_init_irq(71U, 19U);
+
     for (;;) {
-        uint32_t fwd = adc1_read(0U);
-        uint32_t ref = adc1_read(1U);
-        uint32_t fault = (ref * 5U > fwd * 2U) ? 1U : 0U; /* ref/fwd > 0.4 */
-        GPIOA_ODR = fault;
-        uint32_t target = fault ? 1241U : 3103U; /* 1.0V foldback vs 2.5V nominal */
-        if (target != last_dac) {
-            DAC_DHR12R1 = target;
-            last_dac = target;
-        }
+        __asm__ volatile("wfi");
     }
 }
 """
 
     def netlist(shim: Path, fw: Path, wave: Path) -> str:
-        return f"""* Ex236: RF PA VSWR Reflected-Power Foldback (vioarm_adc0..1 + dac0)
+        return f"""* Ex236: 72MHz TIM2-IRQ RF PA VSWR Foldback + 2N2222 PA + VSWITCH T/R + Schottky
 .model mcu d_cosim(simulation="{shim}" lib_args=["stm32f103" "{fw}" "-" "PA0"] delay=1n)
 a_mcu null [d_flt] null mcu
 
@@ -763,8 +1164,24 @@ Vref0 v_zero 0 DC 0
 a_dac0 [v_zero] v_drv jit_dac0
 Rdrv v_drv 0 100k
 
+* 2N2222 RF PA bias stage + VSWITCH T/R antenna protection switch
+Vdd v_dd 0 DC 5.0
+{_MOD_2N2222}
+{_MOD_SCHOTTKY}
+{_MOD_VSWITCH}
+Rb_pa v_drv v_bpa 4.7k
+Q_pa v_pa_c v_bpa 0 Q2N2222
+Rc_pa v_dd v_pa_c 100
+S_tr v_pa_c v_ant v_flt 0 VSW
+R_ant v_ant 0 50
+
+* Directional coupler forward/reflected envelope detectors into ADC0/ADC1
 Vfwd v_fwd 0 DC 2.0
 Vref v_ref 0 PWL(0 0.2  240u 0.2  250u 1.4  540u 1.4  550u 0.2  800u 0.2)
+D_fwd v_fwd v_fwd_d D_SCHOTTKY
+D_ref v_ref v_ref_d D_SCHOTTKY
+Rfwd_pd v_fwd_d 0 100k
+Rref_pd v_ref_d 0 100k
 
 .model jit_adc0 viospice_jit(jit_id="vioarm_adc0")
 .model jit_adc1 viospice_jit(jit_id="vioarm_adc1")
@@ -791,31 +1208,42 @@ quit
         ok = (f0 < 0.2) and (d0 > 2.2) and (f1 > 3.0) and (d1 < 1.3) and (f2 < 0.2) and (d2 > 2.2)
         return ok, f"Pre=({f0:.1f},{d0:.2f}V), Mis=({f1:.1f},{d1:.2f}V), Rec=({f2:.1f},{d2:.2f}V)"
 
-    return build_and_run(236, SUITE, "rf_vswr_foldback", "RF PA VSWR Reflected Foldback", c_code, netlist, 3, verify)
+    return build_and_run(236, SUITE, "rf_vswr_foldback", "RF PA VSWR TIM2+2N2222+VSW", c_code, netlist, 3, verify)
 
 
 # ---------------------------------------------------------------------------
-# 237: PLL phase-frequency detector (PFD) charge-pump filter lock monitor
+# 237: PLL PFD monitor (72 MHz TIM2 IRQ 28 + WFI + VSWITCH charge-pump)
 # ---------------------------------------------------------------------------
 def ex237() -> ExampleResult:
-    c_code = """
-#include "stm32f103_common.h"
+    c_code = _STM32_RF_HDR + _vec_table(exti0=False, tim2=True) + r"""
+void TIM2_IRQHandler(void) {
+    TIM2_SR = 0U;
+    uint32_t idr = GPIOA_IDR;
+    uint32_t ref = idr & 1U;
+    uint32_t fb  = (idr >> 1) & 1U;
+    uint32_t up = (ref && !fb) ? 1U : 0U;
+    uint32_t dn = (!ref && fb) ? 1U : 0U;
+    GPIOA_BSRR = (up ? (1UL << 2) : (1UL << 18)) | (dn ? (1UL << 3) : (1UL << 19));
+}
 
-void app_main(void) {
-    RCC_APB2ENR |= (1UL << 2);
-    GPIOA_CRL = 0x00002244UL; /* PA0=REF, PA1=FB, PA2=UP, PA3=DN */
+void Reset_Handler(void) {
+    copy_data_bss();
+    SystemClock_Config_72MHz();
+    RCC_APB2ENR |= (1UL << 2);  /* GPIOA */
+    GPIOA_CRL = 0x00003344UL;   /* PA0=REF, PA1=FB, PA2=UP, PA3=DN */
+    GPIOA_ODR = 0U;
+
+    /* TIM2 @ 10 us sampling across 5 kHz (200 us period) REF/FB */
+    tim2_init_irq(71U, 9U);
+
     for (;;) {
-        uint32_t ref = GPIOA_IDR & 1U;
-        uint32_t fb  = (GPIOA_IDR >> 1) & 1U;
-        uint32_t up = (ref && !fb) ? 1U : 0U;
-        uint32_t dn = (!ref && fb) ? 1U : 0U;
-        GPIOA_ODR = (up << 2) | (dn << 3);
+        __asm__ volatile("wfi");
     }
 }
 """
 
     def netlist(shim: Path, fw: Path, wave: Path) -> str:
-        return f"""* Ex237: PLL PFD Charge-Pump Filter Lock Monitor
+        return f"""* Ex237: 72MHz TIM2-IRQ PLL PFD + VSWITCH Charge-Pump & RC Loop Filter
 .model a2d adc_bridge(in_low=0.8 in_high=2.0)
 .model d2a dac_bridge(out_low=0.0 out_high=3.3 t_rise=30n t_fall=30n)
 
@@ -830,10 +1258,17 @@ a_out [d_up d_dn] [v_up v_dn] d2a
 R0 v_up 0 100k
 R1 v_dn 0 100k
 
-* Charge-pump RC loop filter (up charges toward 3.3V, dn discharges toward 0V)
-B_cp v_cp 0 V=(1.65 + 0.5*(V(v_up) - V(v_dn)))
-Rlf v_cp v_vc 10k
+* VSWITCH charge-pump pull-up (3.3V) / pull-down (0V) into RC loop filter
+{_MOD_VSWITCH}
+Vdd v_dd 0 DC 3.3
+Vmid v_mid 0 DC 1.65
+S_up v_dd v_cp_up v_up 0 VSW
+S_dn v_cp_dn 0 v_dn 0 VSW
+R_up v_cp_up v_vc 10k
+R_dn v_cp_dn v_vc 10k
+R_bias v_mid v_vc 47k
 Clf v_vc 0 10n
+.ic v(v_vc)=1.65
 
 .tran 2u 900u 0 2u
 .control
@@ -853,31 +1288,53 @@ quit
         ok = (up_e >= 3) and (dn_e >= 3) and (1.2 < vc_avg < 2.1)
         return ok, f"UP_e={up_e}, DN_e={dn_e}, Vctrl_avg={vc_avg:.2f}V"
 
-    return build_and_run(237, SUITE, "pll_pfd_cp", "PLL PFD Charge-Pump Monitor", c_code, netlist, 3, verify)
+    return build_and_run(237, SUITE, "pll_pfd_cp", "PLL PFD TIM2-IRQ + VSW CP", c_code, netlist, 3, verify)
 
 
 # ---------------------------------------------------------------------------
-# 238: FSK 2-tone frequency-shift modulator (PA0 bit -> PA1 FSK)
+# 238: FSK 2-tone modulator (72 MHz EXTI0 + TIM2 dyn ARR + 2N2222 + LC tank)
 # ---------------------------------------------------------------------------
 def ex238() -> ExampleResult:
-    c_code = """
-#include "stm32f103_common.h"
+    c_code = _STM32_RF_HDR + _vec_table(exti0=True, tim2=True) + r"""
+static volatile uint32_t g_fsk_out = 0U;
 
-void app_main(void) {
+void EXTI0_IRQHandler(void) {
+    EXTI_PR = 1UL;
+    uint32_t bit = GPIOA_IDR & 1U;
+    /* Switch FSK carrier half-period: bit0=45us, bit1=14us (no EGR re-trigger) */
+    TIM2_ARR = bit ? 13U : 44U;
+}
+
+void TIM2_IRQHandler(void) {
+    TIM2_SR = 0U;
+    g_fsk_out ^= 1U;
+    /* Drive PA1 (inverted by 2N2222 RF output amplifier) */
+    GPIOA_BSRR = g_fsk_out ? (1UL << 1) : (1UL << 17);
+}
+
+void Reset_Handler(void) {
+    copy_data_bss();
+    SystemClock_Config_72MHz();
     RCC_APB2ENR |= (1UL << 2);
-    GPIOA_CRL = 0x00000024UL; /* PA0=DATA_BIT, PA1=FSK_OUT */
-    uint32_t out = 0U;
+    GPIOA_CRL = 0x00000034UL; /* PA0=DATA_BIT, PA1=FSK_DRV */
+
+    /* EXTI0 on both edges to shift tone immediately on bit transition */
+    EXTI_RTSR = 1UL;
+    EXTI_FTSR = 1UL;
+    EXTI_IMR  = 1UL;
+    NVIC_ISER0 |= (1UL << 6);
+
+    /* Initial tone = bit0 (45 us half-period) */
+    tim2_init_irq(71U, (GPIOA_IDR & 1U) ? 13U : 44U);
+
     for (;;) {
-        uint32_t bit = GPIOA_IDR & 1U;
-        out ^= 1U;
-        GPIOA_ODR = (out << 1);
-        delay_loops(bit ? 5U : 22U);
+        __asm__ volatile("wfi");
     }
 }
 """
 
     def netlist(shim: Path, fw: Path, wave: Path) -> str:
-        return f"""* Ex238: FSK 2-Tone Frequency-Shift Modulator (PA0 -> PA1)
+        return f"""* Ex238: 72MHz EXTI0+TIM2 FSK 2-Tone Modulator + 2N2222 RF Amp & LC Tank
 .model a2d adc_bridge(in_low=0.8 in_high=2.0)
 .model d2a dac_bridge(out_low=0.0 out_high=3.3 t_rise=30n t_fall=30n)
 
@@ -886,8 +1343,21 @@ a_in [v_bit] [d_bit] a2d
 
 .model mcu d_cosim(simulation="{shim}" lib_args=["stm32f103" "{fw}" "PA0" "PA1"] delay=1n)
 a_mcu [d_bit] [d_fsk] null mcu
-a_out [d_fsk] [v_fsk] d2a
-Rf v_fsk 0 100k
+a_out [d_fsk] [v_fsk_drv] d2a
+Rf v_fsk_drv 0 100k
+
+* 2N2222 RF output amplifier + isolated LC resonant bandpass tank
+Vdd v_dd 0 DC 3.3
+{_MOD_2N2222}
+Rb v_fsk_drv v_b 4.7k
+Q_rf v_fsk v_b 0 Q2N2222
+Rpu v_dd v_fsk 470
+
+R_iso v_fsk v_ac_i 2.2k
+Ccp v_ac_i v_ac 100n
+Ltank v_ac v_tank 100u
+Ctank v_tank 0 100n
+Rtank v_tank 0 1k
 
 .tran 2u 1.0m 0 2u
 .control
@@ -906,29 +1376,56 @@ quit
         ok = (e_low >= 2) and (e_hi >= 2 * e_low)
         return ok, f"edges_bit0={e_low}, edges_bit1={e_hi}"
 
-    return build_and_run(238, SUITE, "fsk_2tone_mod", "FSK 2-Tone Modulator", c_code, netlist, 2, verify)
+    return build_and_run(238, SUITE, "fsk_2tone_mod", "FSK 2-Tone EXTI0+TIM2+2N2222", c_code, netlist, 2, verify)
 
 
 # ---------------------------------------------------------------------------
-# 239: ASK/OOK RF envelope detector & data slicer
+# 239: ASK/OOK slicer (72 MHz TIM2+DMA1 + LC tank + Schottky + Sallen-Key LPF)
 # ---------------------------------------------------------------------------
 def ex239() -> ExampleResult:
-    c_code = """
-#include "stm32f103_common.h"
+    c_code = _STM32_RF_HDR + _vec_table(exti0=False, tim2=True) + r"""
+#define ENV_BUF_LEN 2U
+static volatile uint16_t g_env_buf[ENV_BUF_LEN];
 
-void app_main(void) {
-    RCC_APB2ENR |= (1UL << 2);
-    GPIOA_CRL = 0x00000002UL; /* PA0=DATA_OUT */
-    adc1_init();
+void TIM2_IRQHandler(void) {
+    TIM2_SR = 0U;
+    /* Trigger ADC1 CH0 -> DMA1_CH1 circular envelope buffer */
+    ADC1_CR2 = (1UL << 22) | (1UL << 8) | 1UL;
+}
+
+void Reset_Handler(void) {
+    copy_data_bss();
+    SystemClock_Config_72MHz();
+    RCC_AHBENR  |= (1UL << 0);              /* DMA1 */
+    RCC_APB2ENR |= (1UL << 2) | (1UL << 9); /* GPIOA + ADC1 */
+    GPIOA_CRL = 0x00000003UL;               /* PA0=DATA_OUT */
+    GPIOA_ODR = 0U;
+
+    DMA1_CCR1   = 0U;
+    DMA1_CPAR1  = ADC1_DR_ADDR;
+    DMA1_CMAR1  = (uint32_t)&g_env_buf[0];
+    DMA1_CNDTR1 = ENV_BUF_LEN;
+    DMA1_CCR1   = (1UL << 10) | (1UL << 8) | (1UL << 7) | (1UL << 5) | (1UL << 0);
+
+    ADC1_SQR3 = 0U;
+    ADC1_CR2  = (1UL << 8) | 1UL;
+
+    /* TIM2 @ 100 kSa/s (10 us) -> 20 us DMA block update */
+    tim2_init_irq(71U, 9U);
+
     for (;;) {
-        uint32_t env = adc1_read(0U);
-        GPIOA_ODR = (env > 1117U) ? 1U : 0U; /* Slice at 0.9V */
+        while ((DMA1_ISR & (1UL << 1)) == 0UL) {
+            __asm__ volatile("wfi");
+        }
+        DMA1_IFCR = (1UL << 1);
+        uint32_t env = ((uint32_t)(g_env_buf[0] & 0x0FFFU) + (uint32_t)(g_env_buf[1] & 0x0FFFU)) >> 1;
+        GPIOA_BSRR = (env > 1117U) ? (1UL << 0) : (1UL << 16); /* Slice at 0.9V */
     }
 }
 """
 
     def netlist(shim: Path, fw: Path, wave: Path) -> str:
-        return f"""* Ex239: ASK/OOK RF Envelope Detector & Data Slicer
+        return f"""* Ex239: 72MHz TIM2+DMA1 ASK/OOK Slicer + 50kHz LC Tank + Schottky + Sallen-Key LPF
 .model mcu d_cosim(simulation="{shim}" lib_args=["stm32f103" "{fw}" "-" "PA0"] delay=1n)
 a_mcu null [d_out] null mcu
 
@@ -936,15 +1433,26 @@ a_mcu null [d_out] null mcu
 a_out [d_out] [v_out] d2a
 Ro v_out 0 100k
 
-* 50kHz carrier gated by baseband OOK envelope
+* 50kHz carrier gated by baseband OOK envelope -> 50kHz LC resonant tank
 Vcar v_car 0 SIN(0 2.5 50k)
 Vmod v_mod 0 PWL(0 0  190u 0  195u 1  480u 1  485u 0  800u 0)
 B_ook v_ook 0 V=(V(v_car) * V(v_mod))
+Rsrc v_ook v_tank 10
+Ltank v_tank 0 100u
+Ctank v_tank 0 100n
 
-.model d_env D(Is=1e-6 N=1.05 Rs=1)
-D1 v_ook v_env d_env
-Cenv v_env 0 10n
-Renv v_env 0 6.8k
+* Real Schottky diode envelope detector
+{_MOD_SCHOTTKY}
+D1 v_tank v_raw D_SCHOTTKY
+Cenv v_raw 0 10n
+Renv v_raw 0 6.8k
+
+* 2nd-order Sallen-Key baseband low-pass filter (~10.7kHz Butterworth)
+Rsk1 v_raw v_ska 1k
+Rsk2 v_ska v_skb 1k
+Csk1 v_ska v_env 22n
+Csk2 v_skb 0 10n
+E_sk v_env 0 v_skb 0 1.0
 
 .model jit_adc0 viospice_jit(jit_id="vioarm_adc0")
 a_adc0 [v_env] v_m0 jit_adc0
@@ -969,50 +1477,70 @@ quit
         ok = (o_pre < 0.2) and (e_on > 1.2) and (o_on > 3.0) and (o_post < 0.2)
         return ok, f"Pre={o_pre:.1f}V, On_env={e_on:.2f}V/out={o_on:.1f}V, Post={o_post:.1f}V"
 
-    return build_and_run(239, SUITE, "ask_ook_slicer", "ASK/OOK Envelope & Slicer", c_code, netlist, 3, verify)
+    return build_and_run(239, SUITE, "ask_ook_slicer", "ASK/OOK DMA1+LC+Schottky+SK", c_code, netlist, 3, verify)
 
 
 # ---------------------------------------------------------------------------
-# 240: Pulse-Position Modulation (PPM) 2-channel frame encoder
+# 240: PPM 2-channel encoder (72 MHz TIM2 dyn ARR + WFI + 2N2222 + RC filter)
 # ---------------------------------------------------------------------------
 def ex240() -> ExampleResult:
-    c_code = """
-#include "stm32f103_common.h"
+    c_code = _STM32_RF_HDR + _vec_table(exti0=False, tim2=True) + r"""
+static volatile uint32_t g_tick = 0U;
 
-static void ppm_pulse(void) {
-    GPIOA_ODR = 1U;
-    delay_loops(6U);
-    GPIOA_ODR = 0U;
+void TIM2_IRQHandler(void) {
+    TIM2_SR = 0U;
+    uint32_t t = g_tick++;
+    if (t < 4U) {
+        GPIOA_ODR = 1U; /* Idle guard ticks before frame 1 */
+        return;
+    }
+    if (t < 32U) {
+        /* 14 ticks/frame x 20us = 280us/frame: SYNC(0), CH0(3), CH1(9) */
+        uint32_t s = (t - 4U) % 14U;
+        uint32_t ppm = (s == 0U || s == 3U || s == 9U) ? 1U : 0U;
+        uint32_t syn = (s == 0U) ? 1U : 0U;
+        /* PA0 inverted for 2N2222 pulse driver */
+        GPIOA_ODR = (ppm ? 0U : 1U) | (syn << 1);
+    } else {
+        GPIOA_ODR = 1U; /* Idle PPM low (inverted), SYNC low */
+        TIM2_CR1 = 0U;
+    }
 }
 
-void app_main(void) {
+void Reset_Handler(void) {
+    copy_data_bss();
     RCC_APB2ENR |= (1UL << 2);
-    GPIOA_CRL = 0x00000022UL; /* PA0=PPM, PA1=SYNC_MARKER */
-    for (uint32_t f = 0U; f < 2U; f++) {
-        GPIOA_ODR = 0x3U;     /* Sync pulse */
-        delay_loops(6U);
-        GPIOA_ODR = 0U;
-        delay_loops(14U);     /* CH0 short slot */
-        ppm_pulse();
-        delay_loops(38U);     /* CH1 long slot */
-        ppm_pulse();
-        delay_loops(20U);
-    }
+    GPIOA_CRL = 0x00000033UL; /* PA0=PPM_N, PA1=SYNC */
+    GPIOA_ODR = 1U;           /* Idle PPM low before PLL lock */
+    SystemClock_Config_72MHz();
+
+    /* Fixed 20 us PPM slot clock (72 MHz / 72 / 20) */
+    tim2_init_irq(71U, 19U);
+
     for (;;) {
-        GPIOA_ODR = 0U;
+        __asm__ volatile("wfi");
     }
 }
 """
 
     def netlist(shim: Path, fw: Path, wave: Path) -> str:
-        return f"""* Ex240: Pulse-Position Modulation (PPM) 2-Channel Frame Encoder
+        return f"""* Ex240: 72MHz TIM2-IRQ PPM 2-Channel Encoder + 2N2222 Pulse Driver & RC Filter
 .model mcu d_cosim(simulation="{shim}" lib_args=["stm32f103" "{fw}" "-" "PA0;PA1"] delay=1n)
 a_mcu null [d_ppm d_sync] null mcu
 
 .model d2a dac_bridge(out_low=0.0 out_high=3.3 t_rise=30n t_fall=30n)
-a_out [d_ppm d_sync] [v_ppm v_sync] d2a
-R0 v_ppm 0 100k
+a_out [d_ppm d_sync] [v_ppm_n v_sync] d2a
+R0 v_ppm_n 0 100k
 R1 v_sync 0 100k
+
+* 2N2222 inverting pulse line driver + RC edge-shaping filter
+Vdd v_dd 0 DC 3.3
+{_MOD_2N2222}
+Rb v_ppm_n v_b 4.7k
+Q1 v_ppm_raw v_b 0 Q2N2222
+Rpu v_dd v_ppm_raw 470
+Rsh v_ppm_raw v_ppm 220
+Csh v_ppm 0 1n
 
 .tran 2u 950u 0 2u
 .control
@@ -1036,64 +1564,94 @@ quit
         g1 = gaps[1] * 1e6 if len(gaps) > 1 else 0.0
         return ok, f"ppm_e={ppm_e}, sync_e={sync_e}, ch0_gap={g0:.1f}us, ch1_gap={g1:.1f}us"
 
-    return build_and_run(240, SUITE, "ppm_2ch_enc", "PPM 2-Channel Frame Encoder", c_code, netlist, 2, verify)
+    return build_and_run(240, SUITE, "ppm_2ch_enc", "PPM 2-Ch TIM2-IRQ + 2N2222", c_code, netlist, 2, verify)
 
 
 # ---------------------------------------------------------------------------
-# 241: Watchdog window timer (rejects too-early and too-late kicks)
+# 241: Window watchdog (72 MHz EXTI0 + TIM2 IRQ 28 + WFI + dual-2N2222)
 # ---------------------------------------------------------------------------
 def ex241() -> ExampleResult:
-    c_code = """
-#include "stm32f103_common.h"
+    c_code = _STM32_RF_HDR + _vec_table(exti0=True, tim2=True) + r"""
+static volatile uint32_t g_cnt = 0U;
+static volatile uint32_t g_ok = 1U;
+static volatile uint32_t g_fault = 0U;
 
-void app_main(void) {
-    RCC_APB2ENR |= (1UL << 2);
-    GPIOA_CRL = 0x00000224UL; /* PA0=KICK, PA1=WDG_OK, PA2=WDG_FAULT */
-    uint32_t prev = 0U;
-    uint32_t cnt = 0U;
-    uint32_t fault = 0U;
-    uint32_t ok = 1U;
+static inline void wwdg_update_outputs(void) {
+    GPIOA_BSRR = (g_ok ? (1UL << 1) : (1UL << 17)) | (g_fault ? (1UL << 2) : (1UL << 18));
+}
+
+void EXTI0_IRQHandler(void) {
+    EXTI_PR = 1UL;
+    if (g_cnt < 6U) {
+        /* Too-early kick (< 60 us) -> fault */
+        g_fault = 1U;
+        g_ok = 0U;
+    } else {
+        /* In-window kick -> clear/ok */
+        g_fault = 0U;
+        g_ok = 1U;
+    }
+    g_cnt = 0U;
+    wwdg_update_outputs();
+}
+
+void TIM2_IRQHandler(void) {
+    TIM2_SR = 0U;
+    g_cnt++;
+    if (g_cnt > 30U) {
+        /* Too-late (timeout > 300 us) -> fault */
+        g_fault = 1U;
+        g_ok = 0U;
+        wwdg_update_outputs();
+    }
+}
+
+void Reset_Handler(void) {
+    copy_data_bss();
+    SystemClock_Config_72MHz();
+    RCC_APB2ENR |= (1UL << 2);  /* GPIOA */
+    GPIOA_CRL = 0x00000334UL;   /* PA0=KICK, PA1=WDG_OK, PA2=WDG_FAULT */
+    wwdg_update_outputs();
+
+    EXTI_RTSR = 1UL;            /* Rising edge kick on PA0 */
+    EXTI_IMR  = 1UL;
+    NVIC_ISER0 |= (1UL << 6);   /* Enable EXTI0 IRQ 6 */
+
+    /* TIM2 @ 10 us window counter tick */
+    tim2_init_irq(71U, 9U);
+
     for (;;) {
-        uint32_t k = GPIOA_IDR & 1U;
-        if (k && !prev) {
-            if (cnt < 20U) {
-                /* Too-early kick -> fault */
-                fault = 1U;
-                ok = 0U;
-            } else {
-                /* In-window kick -> clear/ok */
-                fault = 0U;
-                ok = 1U;
-            }
-            cnt = 0U;
-        } else {
-            cnt++;
-            if (cnt > 120U) {
-                /* Too-late (timeout) -> fault */
-                fault = 1U;
-                ok = 0U;
-            }
-        }
-        prev = k;
-        GPIOA_ODR = (ok << 1) | (fault << 2);
+        __asm__ volatile("wfi");
     }
 }
 """
 
     def netlist(shim: Path, fw: Path, wave: Path) -> str:
-        return f"""* Ex241: Watchdog Window Timer (Rejects Early & Late Kicks)
+        return f"""* Ex241: 72MHz EXTI0+TIM2 Window Watchdog Timer + Dual-2N2222 Fault Driver
 .model a2d adc_bridge(in_low=0.8 in_high=2.0)
 .model d2a dac_bridge(out_low=0.0 out_high=3.3 t_rise=30n t_fall=30n)
 
-* Valid kick at 140u, then TOO-EARLY kick at 165u, then valid kick at 360u, then timeout
+* Valid kick at 140u, then TOO-EARLY kick at 170u, then valid kick at 360u, then timeout
 Vkick v_kick 0 PWL(0 0  135u 0  140u 3.3  150u 3.3  155u 0  165u 0  170u 3.3  180u 3.3  185u 0  355u 0  360u 3.3  370u 3.3  375u 0  900u 0)
 a_in [v_kick] [d_kick] a2d
 
 .model mcu d_cosim(simulation="{shim}" lib_args=["stm32f103" "{fw}" "PA0" "PA1;PA2"] delay=1n)
 a_mcu [d_kick] [d_ok d_flt] null mcu
-a_out [d_ok d_flt] [v_ok v_flt] d2a
+a_out [d_ok d_flt] [v_ok v_flt_in] d2a
 R0 v_ok 0 100k
-R1 v_flt 0 100k
+Cok v_ok 0 100p
+R1 v_flt_in 0 100k
+
+* Fail-safe dual-2N2222 non-inverting fault driver (holds WDG_FAULT=0.05V during boot)
+Vdd v_dd 0 DC 3.3
+{_MOD_2N2222}
+Rb1 v_flt_in v_b1 4.7k
+Q1 v_mid v_b1 0 Q2N2222
+Rpu1 v_dd v_mid 1k
+Rb2 v_mid v_b2 4.7k
+Q2 v_flt v_b2 0 Q2N2222
+Rpu2 v_dd v_flt 1k
+Cflt v_flt 0 100p
 
 .tran 2u 900u 0 2u
 .control
@@ -1114,34 +1672,55 @@ quit
         ok = (flt_init < 0.2) and (flt_early > 3.0) and (ok_good > 3.0) and (flt_late > 3.0)
         return ok, f"init_flt={flt_init:.1f}V, early_flt={flt_early:.1f}V, good_ok={ok_good:.1f}V, late_flt={flt_late:.1f}V"
 
-    return build_and_run(241, SUITE, "wwdg_timer", "Window Watchdog Timer", c_code, netlist, 3, verify)
+    return build_and_run(241, SUITE, "wwdg_timer", "WWDG EXTI0+TIM2+2N2222", c_code, netlist, 3, verify)
 
 
 # ---------------------------------------------------------------------------
-# 242: Precision one-shot monostable pulse stretcher (PA0 in -> PA1 fixed width)
+# 242: One-shot monostable (72 MHz EXTI0 + TIM2 + WFI + 2N2222 pulse driver)
 # ---------------------------------------------------------------------------
 def ex242() -> ExampleResult:
-    c_code = """
-#include "stm32f103_common.h"
+    c_code = _STM32_RF_HDR + _vec_table(exti0=True, tim2=True) + r"""
+void EXTI0_IRQHandler(void) {
+    EXTI_PR = 1UL;
+    /* Assert output pulse (PA1 inverted by 2N2222 -> base low = output high) */
+    GPIOA_BSRR = (1UL << 17);
+    /* Arm TIM2 for exact 150 us monostable pulse width */
+    TIM2_CR1 = 0U;
+    TIM2_PSC = 71U;
+    TIM2_ARR = 149U;
+    TIM2_EGR = 1U;
+    TIM2_SR  = 0U;
+    TIM2_CR1 = 1U;
+}
 
-void app_main(void) {
+void TIM2_IRQHandler(void) {
+    TIM2_SR  = 0U;
+    TIM2_CR1 = 0U;
+    /* Deassert output pulse (base high -> 2N2222 pulls output low) */
+    GPIOA_BSRR = (1UL << 1);
+}
+
+void Reset_Handler(void) {
+    copy_data_bss();
+    SystemClock_Config_72MHz();
     RCC_APB2ENR |= (1UL << 2);
-    GPIOA_CRL = 0x00000024UL; /* PA0=TRIG, PA1=ONE_SHOT */
-    uint32_t prev = 0U;
+    RCC_APB1ENR |= (1UL << 0);
+    GPIOA_CRL = 0x00000034UL; /* PA0=TRIG, PA1=ONE_SHOT_N */
+    GPIOA_BSRR = (1UL << 1);  /* Idle low at 2N2222 collector */
+
+    TIM2_DIER = 1U;
+    EXTI_RTSR = 1UL;
+    EXTI_IMR  = 1UL;
+    NVIC_ISER0 = (1UL << 6) | (1UL << 28);
+
     for (;;) {
-        uint32_t cur = GPIOA_IDR & 1U;
-        if (cur && !prev) {
-            GPIOA_ODR = (1UL << 1);
-            delay_loops(80U);
-            GPIOA_ODR = 0U;
-        }
-        prev = cur;
+        __asm__ volatile("wfi");
     }
 }
 """
 
     def netlist(shim: Path, fw: Path, wave: Path) -> str:
-        return f"""* Ex242: Precision One-Shot Monostable Pulse Stretcher
+        return f"""* Ex242: 72MHz EXTI0+TIM2 One-Shot Monostable Stretcher + 2N2222 Driver & RC Load
 .model a2d adc_bridge(in_low=0.8 in_high=2.0)
 .model d2a dac_bridge(out_low=0.0 out_high=3.3 t_rise=30n t_fall=30n)
 
@@ -1151,8 +1730,16 @@ a_in [v_trig] [d_trig] a2d
 
 .model mcu d_cosim(simulation="{shim}" lib_args=["stm32f103" "{fw}" "PA0" "PA1"] delay=1n)
 a_mcu [d_trig] [d_out] null mcu
-a_out [d_out] [v_out] d2a
-Ro v_out 0 100k
+a_out [d_out] [v_out_n] d2a
+Ro v_out_n 0 100k
+
+* 2N2222 inverting pulse driver + RC load
+Vdd v_dd 0 DC 3.3
+{_MOD_2N2222}
+Rb v_out_n v_b 4.7k
+Q1 v_out v_b 0 Q2N2222
+Rpu v_dd v_out 1k
+Cload v_out 0 470p
 
 .tran 2u 900u 0 2u
 .control
@@ -1171,29 +1758,41 @@ quit
         ws_us = [round(w * 1e6, 1) for w in ws]
         return ok, f"pulses={len(ws)}, widths_us={ws_us}"
 
-    return build_and_run(242, SUITE, "oneshot_stretcher", "One-Shot Monostable Stretcher", c_code, netlist, 2, verify)
+    return build_and_run(242, SUITE, "oneshot_stretcher", "One-Shot EXTI0+TIM2+2N2222", c_code, netlist, 2, verify)
 
 
 # ---------------------------------------------------------------------------
-# 243: Phase-shift detector between two square waves (PA0/PA1)
+# 243: Phase-shift detector (72 MHz TIM2 IRQ 28 + WFI + 2N2222 + RC LPF)
 # ---------------------------------------------------------------------------
 def ex243() -> ExampleResult:
-    c_code = """
-#include "stm32f103_common.h"
+    c_code = _STM32_RF_HDR + _vec_table(exti0=False, tim2=True) + r"""
+void TIM2_IRQHandler(void) {
+    TIM2_SR = 0U;
+    uint32_t idr = GPIOA_IDR;
+    uint32_t a = idr & 1U;
+    uint32_t b = (idr >> 1) & 1U;
+    /* Invert for 2N2222 open-collector output buffer */
+    GPIOA_BSRR = (a ^ b) ? (1UL << 18) : (1UL << 2);
+}
 
-void app_main(void) {
-    RCC_APB2ENR |= (1UL << 2);
-    GPIOA_CRL = 0x00000244UL; /* PA0=CLK_A, PA1=CLK_B, PA2=XOR_OUT */
+void Reset_Handler(void) {
+    copy_data_bss();
+    SystemClock_Config_72MHz();
+    RCC_APB2ENR |= (1UL << 2);  /* GPIOA */
+    GPIOA_CRL = 0x00000344UL;   /* PA0=CLK_A, PA1=CLK_B, PA2=XOR_N (50 MHz push-pull) */
+    GPIOA_BSRR = (1UL << 2);    /* Idle low at 2N2222 collector */
+
+    /* TIM2 @ 10 us sampling (100 kHz, 20x oversampling on 5 kHz square waves) */
+    tim2_init_irq(71U, 9U);
+
     for (;;) {
-        uint32_t a = GPIOA_IDR & 1U;
-        uint32_t b = (GPIOA_IDR >> 1) & 1U;
-        GPIOA_ODR = ((a ^ b) << 2);
+        __asm__ volatile("wfi");
     }
 }
 """
 
     def netlist(shim: Path, fw: Path, wave: Path) -> str:
-        return f"""* Ex243: Phase-Shift Detector (XOR + RC Low-Pass Filter)
+        return f"""* Ex243: 72MHz TIM2-IRQ Phase-Shift Detector (XOR + 2N2222 Driver + RC LPF)
 .model a2d adc_bridge(in_low=0.8 in_high=2.0)
 .model d2a dac_bridge(out_low=0.0 out_high=3.3 t_rise=30n t_fall=30n)
 
@@ -1204,8 +1803,15 @@ a_in [v_a v_b] [d_a d_b] a2d
 
 .model mcu d_cosim(simulation="{shim}" lib_args=["stm32f103" "{fw}" "PA0;PA1" "PA2"] delay=1n)
 a_mcu [d_a d_b] [d_xor] null mcu
-a_out [d_xor] [v_xor] d2a
-Rxor v_xor 0 100k
+a_out [d_xor] [v_xor_n] d2a
+Rxor_in v_xor_n 0 100k
+
+* 2N2222 open-collector XOR driver feeding RC phase-averaging LPF
+Vdd v_dd 0 DC 3.3
+{_MOD_2N2222}
+Rb v_xor_n v_b_drv 4.7k
+Q1 v_xor v_b_drv 0 Q2N2222
+Rpu v_dd v_xor 1k
 
 Rfilt v_xor v_ph 10k
 Cfilt v_ph 0 15n
@@ -1227,42 +1833,49 @@ quit
         ok = (xe >= 6) and (1.2 < ph_avg < 2.1)
         return ok, f"xor_edges={xe}, Vphase_avg={ph_avg:.2f}V (90deg~1.65V)"
 
-    return build_and_run(243, SUITE, "phase_shift_det", "Phase-Shift XOR Detector", c_code, netlist, 2, verify)
+    return build_and_run(243, SUITE, "phase_shift_det", "Phase-Shift TIM2-IRQ + 2N2222", c_code, netlist, 2, verify)
 
 
 # ---------------------------------------------------------------------------
-# 244: Programmable clock divider (/2, /4, /8 selected by PA1/PA2)
+# 244: Programmable clock divider (72 MHz EXTI0 IRQ 6 + WFI + 2N2222 driver)
 # ---------------------------------------------------------------------------
 def ex244() -> ExampleResult:
-    c_code = """
-#include "stm32f103_common.h"
+    c_code = _STM32_RF_HDR + _vec_table(exti0=True, tim2=False) + r"""
+static volatile uint32_t g_cnt = 0U;
+static volatile uint32_t g_out = 0U;
 
-void app_main(void) {
-    RCC_APB2ENR |= (1UL << 2);
-    GPIOA_CRL = 0x00002444UL; /* PA0=CLK_IN, PA1=SEL0, PA2=SEL1, PA3=CLK_OUT */
-    uint32_t prev = 0U;
-    uint32_t cnt = 0U;
-    uint32_t out = 0U;
+void EXTI0_IRQHandler(void) {
+    EXTI_PR = 1UL;
+    uint32_t sel = (GPIOA_IDR >> 1) & 3U;
+    uint32_t div_half = (sel == 0U) ? 1U : ((sel == 1U) ? 2U : 4U); /* /2, /4, /8 */
+    g_cnt++;
+    if (g_cnt >= div_half) {
+        g_cnt = 0U;
+        g_out ^= 1U;
+        /* Invert for 2N2222 open-collector clock buffer */
+        GPIOA_BSRR = g_out ? (1UL << 19) : (1UL << 3);
+    }
+}
+
+void Reset_Handler(void) {
+    copy_data_bss();
+    SystemClock_Config_72MHz();
+    RCC_APB2ENR |= (1UL << 2);  /* GPIOA */
+    GPIOA_CRL = 0x00003444UL;   /* PA0=CLK_IN, PA1=SEL0, PA2=SEL1, PA3=CLK_OUT_N */
+    GPIOA_BSRR = (1UL << 3);    /* Idle low at 2N2222 collector */
+
+    EXTI_RTSR = 1UL;            /* Rising edge on PA0 */
+    EXTI_IMR  = 1UL;
+    NVIC_ISER0 |= (1UL << 6);   /* Enable EXTI0 IRQ 6 */
+
     for (;;) {
-        uint32_t idr = GPIOA_IDR;
-        uint32_t clk = idr & 1U;
-        uint32_t sel = (idr >> 1) & 3U;
-        uint32_t div_half = (sel == 0U) ? 1U : ((sel == 1U) ? 2U : 4U); /* /2, /4, /8 */
-        if (clk && !prev) {
-            cnt++;
-            if (cnt >= div_half) {
-                cnt = 0U;
-                out ^= 1U;
-                GPIOA_ODR = (out << 3);
-            }
-        }
-        prev = clk;
+        __asm__ volatile("wfi");
     }
 }
 """
 
     def netlist(shim: Path, fw: Path, wave: Path) -> str:
-        return f"""* Ex244: Programmable Clock Divider (/2, /4, /8)
+        return f"""* Ex244: 72MHz EXTI0-IRQ Programmable Clock Divider (/2, /4, /8) + 2N2222 Driver
 .model a2d adc_bridge(in_low=0.8 in_high=2.0)
 .model d2a dac_bridge(out_low=0.0 out_high=3.3 t_rise=30n t_fall=30n)
 
@@ -1275,8 +1888,16 @@ a_in [v_clk v_s0 v_s1] [d_clk d_s0 d_s1] a2d
 
 .model mcu d_cosim(simulation="{shim}" lib_args=["stm32f103" "{fw}" "PA0;PA1;PA2" "PA3"] delay=1n)
 a_mcu [d_clk d_s0 d_s1] [d_out] null mcu
-a_out [d_out] [v_out] d2a
-Ro v_out 0 100k
+a_out [d_out] [v_out_n] d2a
+Ro_in v_out_n 0 100k
+
+* 2N2222 open-collector clock output driver + capacitive bus load
+Vdd v_dd 0 DC 3.3
+{_MOD_2N2222}
+Rb v_out_n v_b 4.7k
+Q1 v_out v_b 0 Q2N2222
+Rpu v_dd v_out 1k
+Cbus v_out 0 100p
 
 .tran 2u 1.2m 0 2u
 .control
@@ -1296,41 +1917,54 @@ quit
         ok = (e2 > e4) and (e4 > e8) and (e8 >= 1)
         return ok, f"div2={e2}, div4={e4}, div8={e8}"
 
-    return build_and_run(244, SUITE, "prog_clk_div", "Programmable Clock Divider /2/4/8", c_code, netlist, 2, verify)
+    return build_and_run(244, SUITE, "prog_clk_div", "Clk Div EXTI0+2N2222 /2/4/8", c_code, netlist, 2, verify)
 
 
 # ---------------------------------------------------------------------------
-# 245: Edge-triggered SR flip-flop with async clear (PA0..PA2)
+# 245: Edge-triggered SR FF w/ clear (72 MHz TIM2 IRQ 28 + WFI + 2N2222 drv)
 # ---------------------------------------------------------------------------
 def ex245() -> ExampleResult:
-    c_code = """
-#include "stm32f103_common.h"
+    c_code = _STM32_RF_HDR + _vec_table(exti0=False, tim2=True) + r"""
+static volatile uint32_t g_q = 0U;
+static volatile uint32_t g_ps = 0U;
+static volatile uint32_t g_pr = 0U;
 
-void app_main(void) {
-    RCC_APB2ENR |= (1UL << 2);
-    GPIOA_CRL = 0x00002444UL; /* PA0=SET, PA1=RST, PA2=CLR, PA3=Q */
-    uint32_t q = 0U;
-    uint32_t ps = 0U, pr = 0U;
+void TIM2_IRQHandler(void) {
+    TIM2_SR = 0U;
+    uint32_t idr = GPIOA_IDR;
+    uint32_t s = idr & 1U;
+    uint32_t r = (idr >> 1) & 1U;
+    uint32_t clr = (idr >> 2) & 1U;
+    if (clr) {
+        g_q = 0U;
+    } else {
+        if (s && !g_ps) g_q = 1U;
+        if (r && !g_pr) g_q = 0U;
+    }
+    g_ps = s;
+    g_pr = r;
+    /* Direct drive into fail-safe dual-2N2222 non-inverting buffer (Q=0 during reset) */
+    GPIOA_BSRR = g_q ? (1UL << 3) : (1UL << 19);
+}
+
+void Reset_Handler(void) {
+    copy_data_bss();
+    SystemClock_Config_72MHz();
+    RCC_APB2ENR |= (1UL << 2);  /* GPIOA */
+    GPIOA_CRL = 0x00003444UL;   /* PA0=SET, PA1=RST, PA2=CLR, PA3=Q */
+    GPIOA_BSRR = (1UL << 19);   /* Idle Q=0 */
+
+    /* TIM2 @ 10 us sampling to capture 40 us SET/RST/CLR pulses */
+    tim2_init_irq(71U, 9U);
+
     for (;;) {
-        uint32_t idr = GPIOA_IDR;
-        uint32_t s = idr & 1U;
-        uint32_t r = (idr >> 1) & 1U;
-        uint32_t clr = (idr >> 2) & 1U;
-        if (clr) {
-            q = 0U;
-        } else {
-            if (s && !ps) q = 1U;
-            if (r && !pr) q = 0U;
-        }
-        ps = s;
-        pr = r;
-        GPIOA_ODR = (q << 3);
+        __asm__ volatile("wfi");
     }
 }
 """
 
     def netlist(shim: Path, fw: Path, wave: Path) -> str:
-        return f"""* Ex245: Edge-Triggered SR Flip-Flop with Async Clear
+        return f"""* Ex245: 72MHz TIM2-IRQ Edge-Triggered SR Flip-Flop w/ Async Clear + Dual-2N2222 Buffer
 .model a2d adc_bridge(in_low=0.8 in_high=2.0)
 .model d2a dac_bridge(out_low=0.0 out_high=3.3 t_rise=30n t_fall=30n)
 
@@ -1342,8 +1976,19 @@ a_in [v_set v_rst v_clr] [d_s d_r d_c] a2d
 
 .model mcu d_cosim(simulation="{shim}" lib_args=["stm32f103" "{fw}" "PA0;PA1;PA2" "PA3"] delay=1n)
 a_mcu [d_s d_r d_c] [d_q] null mcu
-a_out [d_q] [v_q] d2a
-Rq v_q 0 100k
+a_out [d_q] [v_q_in] d2a
+Rq_in v_q_in 0 100k
+
+* Fail-safe dual-2N2222 non-inverting buffer (holds Q=0.05V during reset/boot)
+Vdd v_dd 0 DC 3.3
+{_MOD_2N2222}
+Rb1 v_q_in v_b1 4.7k
+Q1 v_mid v_b1 0 Q2N2222
+Rpu1 v_dd v_mid 1k
+Rb2 v_mid v_b2 4.7k
+Q2 v_q v_b2 0 Q2N2222
+Rpu2 v_dd v_q 1k
+Cload v_q 0 220p
 
 .tran 2u 800u 0 2u
 .control
@@ -1365,32 +2010,43 @@ quit
         ok = (q0 < 0.2) and (q1 > 3.0) and (q2 < 0.2) and (q3 > 3.0) and (q4 < 0.2)
         return ok, f"Q=[{q0:.1f},{q1:.1f},{q2:.1f},{q3:.1f},{q4:.1f}]V"
 
-    return build_and_run(245, SUITE, "sr_ff_clr", "Edge-Triggered SR FF w/ Clear", c_code, netlist, 4, verify)
+    return build_and_run(245, SUITE, "sr_ff_clr", "SR FF TIM2-IRQ + 2N2222", c_code, netlist, 4, verify)
 
 
 # ---------------------------------------------------------------------------
-# 246: Digital majority voter (2-of-3 triple-modular redundancy PA0..PA2)
+# 246: Digital majority voter (72 MHz TIM2 IRQ 28 + WFI + 2N2222 driver)
 # ---------------------------------------------------------------------------
 def ex246() -> ExampleResult:
-    c_code = """
-#include "stm32f103_common.h"
+    c_code = _STM32_RF_HDR + _vec_table(exti0=False, tim2=True) + r"""
+void TIM2_IRQHandler(void) {
+    TIM2_SR = 0U;
+    uint32_t idr = GPIOA_IDR;
+    uint32_t a = idr & 1U;
+    uint32_t b = (idr >> 1) & 1U;
+    uint32_t c = (idr >> 2) & 1U;
+    uint32_t maj = ((a + b + c) >= 2U) ? 1U : 0U;
+    /* Direct drive into fail-safe dual-2N2222 non-inverting buffer (VOTE=0 during reset) */
+    GPIOA_BSRR = maj ? (1UL << 3) : (1UL << 19);
+}
 
-void app_main(void) {
-    RCC_APB2ENR |= (1UL << 2);
-    GPIOA_CRL = 0x00002444UL; /* PA0..PA2 inputs, PA3=VOTE */
+void Reset_Handler(void) {
+    copy_data_bss();
+    SystemClock_Config_72MHz();
+    RCC_APB2ENR |= (1UL << 2);  /* GPIOA */
+    GPIOA_CRL = 0x00003444UL;   /* PA0..PA2 inputs, PA3=VOTE */
+    GPIOA_BSRR = (1UL << 19);   /* Idle VOTE=0 */
+
+    /* TIM2 @ 10 us sampling across 150 us TMR windows */
+    tim2_init_irq(71U, 9U);
+
     for (;;) {
-        uint32_t idr = GPIOA_IDR;
-        uint32_t a = idr & 1U;
-        uint32_t b = (idr >> 1) & 1U;
-        uint32_t c = (idr >> 2) & 1U;
-        uint32_t maj = ((a + b + c) >= 2U) ? 1U : 0U;
-        GPIOA_ODR = (maj << 3);
+        __asm__ volatile("wfi");
     }
 }
 """
 
     def netlist(shim: Path, fw: Path, wave: Path) -> str:
-        return f"""* Ex246: Digital Majority Voter (2-of-3 TMR)
+        return f"""* Ex246: 72MHz TIM2-IRQ Digital Majority Voter (2-of-3 TMR) + Dual-2N2222 Buffer
 .model a2d adc_bridge(in_low=0.8 in_high=2.0)
 .model d2a dac_bridge(out_low=0.0 out_high=3.3 t_rise=30n t_fall=30n)
 
@@ -1402,8 +2058,19 @@ a_in [v_a v_b v_c] [d_a d_b d_c] a2d
 
 .model mcu d_cosim(simulation="{shim}" lib_args=["stm32f103" "{fw}" "PA0;PA1;PA2" "PA3"] delay=1n)
 a_mcu [d_a d_b d_c] [d_v] null mcu
-a_out [d_v] [v_v] d2a
-Rv v_v 0 100k
+a_out [d_v] [v_v_in] d2a
+Rv_in v_v_in 0 100k
+
+* Fail-safe dual-2N2222 non-inverting buffer (holds VOTE=0.05V during reset/boot)
+Vdd v_dd 0 DC 3.3
+{_MOD_2N2222}
+Rb1 v_v_in v_b1 4.7k
+Q1 v_mid v_b1 0 Q2N2222
+Rpu1 v_dd v_mid 1k
+Rb2 v_mid v_b2 4.7k
+Q2 v_v v_b2 0 Q2N2222
+Rpu2 v_dd v_v 1k
+Cload v_v 0 100p
 
 .tran 2u 900u 0 2u
 .control
@@ -1423,41 +2090,68 @@ quit
         ok = (got == expected)
         return ok, f"vote={got} (expected {expected})"
 
-    return build_and_run(246, SUITE, "tmr_majority_voter", "2-of-3 TMR Majority Voter", c_code, netlist, 4, verify)
+    return build_and_run(246, SUITE, "tmr_majority_voter", "TMR Voter TIM2-IRQ + 2N2222", c_code, netlist, 4, verify)
 
 
 # ---------------------------------------------------------------------------
-# 247: 4-to-1 analog multiplexer channel scanner (PB0..PB1 sel -> vioarm_adc0)
+# 247: 4-to-1 analog mux scanner (72 MHz TIM2+DMA1_CH1 + VSWITCH + Schottky)
 # ---------------------------------------------------------------------------
 def ex247() -> ExampleResult:
-    c_code = """
-#include "stm32f103_common.h"
+    c_code = _STM32_RF_HDR + _vec_table(exti0=False, tim2=True) + r"""
+#define MUX_BUF_LEN 2U
+static volatile uint16_t g_mux_buf[MUX_BUF_LEN];
+static volatile uint32_t g_ch = 0U;
 
-void app_main(void) {
-    RCC_APB2ENR |= (1UL << 2) | (1UL << 3); /* GPIOA & GPIOB */
-    GPIOA_CRL = 0x00000022UL; /* PA0..PA1 echo decoded channel */
-    GPIOB_CRL = 0x00000022UL; /* PB0..PB1 mux select */
-    adc1_init();
+void TIM2_IRQHandler(void) {
+    TIM2_SR = 0U;
+    /* Trigger ADC1 CH0 -> DMA1_CH1 circular buffer */
+    ADC1_CR2 = (1UL << 22) | (1UL << 8) | 1UL;
+}
 
-    for (uint32_t ch = 0U; ch < 4U; ch++) {
-        GPIOB_ODR = ch;
-        delay_loops(28U);
-        uint32_t v = adc1_read(0U);
+void Reset_Handler(void) {
+    copy_data_bss();
+    SystemClock_Config_72MHz();
+    RCC_AHBENR  |= (1UL << 0);                          /* DMA1 */
+    RCC_APB2ENR |= (1UL << 2) | (1UL << 3) | (1UL << 9); /* GPIOA + GPIOB + ADC1 */
+    GPIOA_CRL = 0x00000033UL;                           /* PA0..PA1 decoded channel */
+    GPIOB_CRL = 0x00000033UL;                           /* PB0..PB1 mux select */
+    GPIOA_ODR = 0U;
+    GPIOB_ODR = 0U;
+
+    DMA1_CCR1   = 0U;
+    DMA1_CPAR1  = ADC1_DR_ADDR;
+    DMA1_CMAR1  = (uint32_t)&g_mux_buf[0];
+    DMA1_CNDTR1 = MUX_BUF_LEN;
+    DMA1_CCR1   = (1UL << 10) | (1UL << 8) | (1UL << 7) | (1UL << 5) | (1UL << 0);
+
+    ADC1_SQR3 = 0U;
+    ADC1_CR2  = (1UL << 8) | 1UL;
+
+    /* TIM2 @ 60 us/sample -> 120 us per 2-sample DMA block per mux channel */
+    tim2_init_irq(71U, 59U);
+
+    for (;;) {
+        while ((DMA1_ISR & (1UL << 1)) == 0UL) {
+            __asm__ volatile("wfi");
+        }
+        DMA1_IFCR = (1UL << 1);
+        uint32_t v = ((uint32_t)(g_mux_buf[0] & 0x0FFFU) + (uint32_t)(g_mux_buf[1] & 0x0FFFU)) >> 1;
         uint32_t dec = 0U;
         if (v > 1055U) dec = 1U; /* > 0.85V */
         if (v > 1986U) dec = 2U; /* > 1.60V */
         if (v > 2979U) dec = 3U; /* > 2.40V */
         GPIOA_ODR = dec;
-        delay_loops(20U);
-    }
-    for (;;) {
-        __asm__ volatile("nop");
+
+        if (g_ch < 3U) {
+            g_ch++;
+            GPIOB_ODR = g_ch;
+        }
     }
 }
 """
 
     def netlist(shim: Path, fw: Path, wave: Path) -> str:
-        return f"""* Ex247: 4-to-1 Analog Multiplexer Channel Scanner (PB0..PB1 -> ADC0)
+        return f"""* Ex247: 72MHz TIM2+DMA1_CH1 4-to-1 Analog Mux Scanner + VSWITCH + Schottky Clamp
 .model mcu d_cosim(simulation="{shim}" lib_args=["stm32f103" "{fw}" "-" "PA0;PA1;PB0;PB1"] delay=1n)
 a_mcu null [d_a0 d_a1 d_s0 d_s1] null mcu
 
@@ -1479,12 +2173,18 @@ B_e1 v_e1 0 V=(V(v_s0) > 1.65 ? (V(v_s1) < 1.65 ? 3.3 : 0.0) : 0.0)
 B_e2 v_e2 0 V=(V(v_s0) < 1.65 ? (V(v_s1) > 1.65 ? 3.3 : 0.0) : 0.0)
 B_e3 v_e3 0 V=(V(v_s0) > 1.65 ? (V(v_s1) > 1.65 ? 3.3 : 0.0) : 0.0)
 
-.model sw1 SW(Ron=0.1 Roff=1Meg Vt=1.5 Vh=0.2)
-S0 v_c0 v_mux v_e0 0 sw1
-S1 v_c1 v_mux v_e1 0 sw1
-S2 v_c2 v_mux v_e2 0 sw1
-S3 v_c3 v_mux v_e3 0 sw1
+{_MOD_VSWITCH}
+{_MOD_SCHOTTKY}
+S0 v_c0 v_mux v_e0 0 VSW
+S1 v_c1 v_mux v_e1 0 VSW
+S2 v_c2 v_mux v_e2 0 VSW
+S3 v_c3 v_mux v_e3 0 VSW
 Rmux v_mux 0 100k
+Cmux v_mux 0 220p
+
+* Schottky overvoltage clamp to 3.3V rail on ADC input
+Vrail v_rail 0 DC 3.3
+Dclamp v_mux v_rail D_SCHOTTKY
 
 .model jit_adc0 viospice_jit(jit_id="vioarm_adc0")
 a_adc0 [v_mux] v_m0 jit_adc0
@@ -1509,29 +2209,40 @@ quit
         ok = saw_all and (e0 >= 1) and (e1 >= 1) and (m_max - m_min > 2.0)
         return ok, f"mux=[{m_min:.2f},{m_max:.2f}]V, all4={saw_all}, dec_edges=({e0},{e1})"
 
-    return build_and_run(247, SUITE, "amux_4to1_scan", "4-to-1 Analog Mux Scanner", c_code, netlist, 3, verify)
+    return build_and_run(247, SUITE, "amux_4to1_scan", "Mux DMA1+VSW+Schottky", c_code, netlist, 3, verify)
 
 
 # ---------------------------------------------------------------------------
-# 248: Parity error-flag generator on 4-bit parallel bus (PA0..PA3)
+# 248: Parity error-flag generator (72 MHz TIM2 IRQ 28 + WFI + 2N2222 driver)
 # ---------------------------------------------------------------------------
 def ex248() -> ExampleResult:
-    c_code = """
-#include "stm32f103_common.h"
+    c_code = _STM32_RF_HDR + _vec_table(exti0=False, tim2=True) + r"""
+void TIM2_IRQHandler(void) {
+    TIM2_SR = 0U;
+    uint32_t d = GPIOA_IDR & 0x0FU;
+    uint32_t p = (d ^ (d >> 1) ^ (d >> 2) ^ (d >> 3)) & 1U;
+    /* Direct drive into fail-safe dual-2N2222 non-inverting buffer (PARITY=0 during reset) */
+    GPIOA_BSRR = p ? (1UL << 4) : (1UL << 20);
+}
 
-void app_main(void) {
-    RCC_APB2ENR |= (1UL << 2);
-    GPIOA_CRL = 0x00024444UL; /* PA0..PA3 inputs, PA4=EVEN_PARITY */
+void Reset_Handler(void) {
+    copy_data_bss();
+    SystemClock_Config_72MHz();
+    RCC_APB2ENR |= (1UL << 2);  /* GPIOA */
+    GPIOA_CRL = 0x00034444UL;   /* PA0..PA3 inputs, PA4=EVEN_PARITY */
+    GPIOA_BSRR = (1UL << 20);   /* Idle PARITY=0 */
+
+    /* TIM2 @ 10 us sampling across 160 us parallel bus windows */
+    tim2_init_irq(71U, 9U);
+
     for (;;) {
-        uint32_t d = GPIOA_IDR & 0x0FU;
-        uint32_t p = (d ^ (d >> 1) ^ (d >> 2) ^ (d >> 3)) & 1U;
-        GPIOA_ODR = (p << 4);
+        __asm__ volatile("wfi");
     }
 }
 """
 
     def netlist(shim: Path, fw: Path, wave: Path) -> str:
-        return f"""* Ex248: Parity Error-Flag Generator on 4-Bit Parallel Bus
+        return f"""* Ex248: 72MHz TIM2-IRQ 4-Bit Bus Parity Error-Flag Generator + Dual-2N2222 Buffer
 .model a2d adc_bridge(in_low=0.8 in_high=2.0)
 .model d2a dac_bridge(out_low=0.0 out_high=3.3 t_rise=30n t_fall=30n)
 
@@ -1544,8 +2255,19 @@ a_in [v_d0 v_d1 v_d2 v_d3] [d0 d1 d2 d3] a2d
 
 .model mcu d_cosim(simulation="{shim}" lib_args=["stm32f103" "{fw}" "PA0;PA1;PA2;PA3" "PA4"] delay=1n)
 a_mcu [d0 d1 d2 d3] [d_par] null mcu
-a_out [d_par] [v_par] d2a
-Rp v_par 0 100k
+a_out [d_par] [v_par_in] d2a
+Rp_in v_par_in 0 100k
+
+* Fail-safe dual-2N2222 non-inverting buffer (holds PARITY=0.05V during reset/boot)
+Vdd v_dd 0 DC 3.3
+{_MOD_2N2222}
+Rb1 v_par_in v_b1 4.7k
+Q1 v_mid v_b1 0 Q2N2222
+Rpu1 v_dd v_mid 1k
+Rb2 v_mid v_b2 4.7k
+Q2 v_par v_b2 0 Q2N2222
+Rpu2 v_dd v_par 1k
+Cload v_par 0 100p
 
 .tran 2u 800u 0 2u
 .control
@@ -1565,34 +2287,41 @@ quit
         ok = (got == expected)
         return ok, f"parity={got} (expected {expected})"
 
-    return build_and_run(248, SUITE, "parity_4bit", "4-Bit Bus Parity Generator", c_code, netlist, 5, verify)
+    return build_and_run(248, SUITE, "parity_4bit", "Parity 4-Bit TIM2-IRQ + 2N2222", c_code, netlist, 5, verify)
 
 
 # ---------------------------------------------------------------------------
-# 249: Bistable latch / toggle relay on rising button edge
+# 249: Bistable toggle relay (72 MHz EXTI0 + WFI + 2N2222 + Schottky + VSW)
 # ---------------------------------------------------------------------------
 def ex249() -> ExampleResult:
-    c_code = """
-#include "stm32f103_common.h"
+    c_code = _STM32_RF_HDR + _vec_table(exti0=True, tim2=False) + r"""
+static volatile uint32_t g_state = 0U;
 
-void app_main(void) {
-    RCC_APB2ENR |= (1UL << 2);
-    GPIOA_CRL = 0x00000024UL; /* PA0=BTN, PA1=RELAY */
-    uint32_t state = 0U;
-    uint32_t prev = 0U;
+void EXTI0_IRQHandler(void) {
+    EXTI_PR = 1UL;
+    g_state ^= 1U;
+    GPIOA_BSRR = g_state ? (1UL << 1) : (1UL << 17);
+}
+
+void Reset_Handler(void) {
+    copy_data_bss();
+    SystemClock_Config_72MHz();
+    RCC_APB2ENR |= (1UL << 2);  /* GPIOA */
+    GPIOA_CRL = 0x00000034UL;   /* PA0=BTN, PA1=RELAY */
+    GPIOA_BSRR = (1UL << 17);   /* Idle RELAY=0 */
+
+    EXTI_RTSR = 1UL;            /* Rising button edge on PA0 */
+    EXTI_IMR  = 1UL;
+    NVIC_ISER0 |= (1UL << 6);   /* Enable EXTI0 IRQ 6 */
+
     for (;;) {
-        uint32_t cur = GPIOA_IDR & 1U;
-        if (cur && !prev) {
-            state ^= 1U;
-            GPIOA_ODR = (state << 1);
-        }
-        prev = cur;
+        __asm__ volatile("wfi");
     }
 }
 """
 
     def netlist(shim: Path, fw: Path, wave: Path) -> str:
-        return f"""* Ex249: Bistable Latch / Toggle Relay on Rising Button Edge
+        return f"""* Ex249: 72MHz EXTI0-IRQ Bistable Toggle Relay + Dual-2N2222 Driver, Schottky Flyback & VSWITCH
 .model a2d adc_bridge(in_low=0.8 in_high=2.0)
 .model d2a dac_bridge(out_low=0.0 out_high=3.3 t_rise=30n t_fall=30n)
 
@@ -1602,14 +2331,27 @@ a_in [v_btn] [d_btn] a2d
 
 .model mcu d_cosim(simulation="{shim}" lib_args=["stm32f103" "{fw}" "PA0" "PA1"] delay=1n)
 a_mcu [d_btn] [d_rly] null mcu
-a_out [d_rly] [v_rly] d2a
-Rr v_rly 0 100k
+a_out [d_rly] [v_rly_in] d2a
+Rr_in v_rly_in 0 100k
 
-* Relay contacts switch 5V to load resistor
+* Fail-safe dual-2N2222 non-inverting relay driver (RELAY=0.05V during boot)
+Vdd v_dd 0 DC 3.3
+{_MOD_2N2222}
+{_MOD_SCHOTTKY}
+{_MOD_VSWITCH}
+Rb1 v_rly_in v_b1 4.7k
+Q1 v_mid v_b1 0 Q2N2222
+Rpu1 v_dd v_mid 1k
+Rb2 v_mid v_b2 4.7k
+Q2 v_rly v_b2 0 Q2N2222
+Rpu2 v_dd v_rly 1k
+Crly v_rly 0 100p
+
+* Relay contacts switch 5V to load resistor with Schottky flyback clamp
 Vsup v_sup 0 DC 5.0
-.model sw1 SW(Ron=0.1 Roff=1Meg Vt=1.5 Vh=0.2)
-S_rly v_sup v_load v_rly 0 sw1
+S_rly v_sup v_load v_rly 0 VSW
 Rload v_load 0 1k
+Dfly v_load v_sup D_SCHOTTKY
 
 .tran 2u 850u 0 2u
 .control
@@ -1630,29 +2372,56 @@ quit
         ok = (l0 < 0.2) and (l1 > 4.5) and (l2 < 0.2) and (l3 > 4.5)
         return ok, f"Vload=[{l0:.1f},{l1:.1f},{l2:.1f},{l3:.1f}]V"
 
-    return build_and_run(249, SUITE, "bistable_relay", "Bistable Toggle Relay Latch", c_code, netlist, 3, verify)
+    return build_and_run(249, SUITE, "bistable_relay", "Relay EXTI0+2N2222+Schottky+VSW", c_code, netlist, 3, verify)
 
 
 # ---------------------------------------------------------------------------
-# 250: Power-line carrier burst detector & ACK responder
+# 250: PLC burst detector (72 MHz TIM2+DMA1 + 40kHz LC BP + Schottky + VSWITCH)
 # ---------------------------------------------------------------------------
 def ex250() -> ExampleResult:
-    c_code = """
-#include "stm32f103_common.h"
+    c_code = _STM32_RF_HDR + _vec_table(exti0=False, tim2=True) + r"""
+#define PLC_BUF_LEN 2U
+static volatile uint16_t g_plc_buf[PLC_BUF_LEN];
 
-void app_main(void) {
-    RCC_APB2ENR |= (1UL << 2);
-    GPIOA_CRL = 0x00000002UL; /* PA0=ACK_OUT */
-    adc1_init();
+void TIM2_IRQHandler(void) {
+    TIM2_SR = 0U;
+    /* Trigger ADC1 CH0 -> DMA1_CH1 circular PLC envelope buffer */
+    ADC1_CR2 = (1UL << 22) | (1UL << 8) | 1UL;
+}
+
+void Reset_Handler(void) {
+    copy_data_bss();
+    SystemClock_Config_72MHz();
+    RCC_AHBENR  |= (1UL << 0);              /* DMA1 */
+    RCC_APB2ENR |= (1UL << 2) | (1UL << 9); /* GPIOA + ADC1 */
+    GPIOA_CRL = 0x00000003UL;               /* PA0=ACK_OUT */
+    GPIOA_ODR = 0U;
+
+    DMA1_CCR1   = 0U;
+    DMA1_CPAR1  = ADC1_DR_ADDR;
+    DMA1_CMAR1  = (uint32_t)&g_plc_buf[0];
+    DMA1_CNDTR1 = PLC_BUF_LEN;
+    DMA1_CCR1   = (1UL << 10) | (1UL << 8) | (1UL << 7) | (1UL << 5) | (1UL << 0);
+
+    ADC1_SQR3 = 0U;
+    ADC1_CR2  = (1UL << 8) | 1UL;
+
+    /* TIM2 @ 100 kSa/s (10 us) -> 20 us DMA block update */
+    tim2_init_irq(71U, 9U);
+
     for (;;) {
-        uint32_t env = adc1_read(0U);
-        GPIOA_ODR = (env > 620U) ? 1U : 0U; /* Trip > 0.5V */
+        while ((DMA1_ISR & (1UL << 1)) == 0UL) {
+            __asm__ volatile("wfi");
+        }
+        DMA1_IFCR = (1UL << 1);
+        uint32_t env = ((uint32_t)(g_plc_buf[0] & 0x0FFFU) + (uint32_t)(g_plc_buf[1] & 0x0FFFU)) >> 1;
+        GPIOA_BSRR = (env > 620U) ? (1UL << 0) : (1UL << 16); /* Trip > 0.5V */
     }
 }
 """
 
     def netlist(shim: Path, fw: Path, wave: Path) -> str:
-        return f"""* Ex250: Power-Line Carrier Burst Detector & ACK Responder
+        return f"""* Ex250: 72MHz TIM2+DMA1 PLC Carrier Detector + 40kHz LC Bandpass + Schottky + VSWITCH
 .model mcu d_cosim(simulation="{shim}" lib_args=["stm32f103" "{fw}" "-" "PA0"] delay=1n)
 a_mcu null [d_ack] null mcu
 
@@ -1666,15 +2435,23 @@ Vcar v_car 0 SIN(0 1.8 40k)
 Vgate v_gate 0 PWL(0 0  195u 0  200u 1  480u 1  485u 0  850u 0)
 B_plc v_plc 0 V=(V(v_ac) + V(v_car) * V(v_gate))
 
-* High-pass filter strips 2kHz AC, passes 40kHz carrier
-Chp v_plc v_hp 4.7n
-Rhp v_hp 0 10k
+* 40kHz parallel LC resonant bandpass strips 2kHz AC, passes 40kHz carrier
+Rs_bp v_plc v_hp 100
+Lbp v_hp 0 1m
+Cbp v_hp 0 15.8n
+Rbp v_hp 0 10k
 
-* Envelope detector into vioarm_adc0
-.model d_env D(Is=1e-6 N=1.05 Rs=1)
-Denv v_hp v_env d_env
+* Real Schottky diode envelope detector + RC baseband filter into vioarm_adc0
+{_MOD_SCHOTTKY}
+{_MOD_VSWITCH}
+Denv v_hp v_env D_SCHOTTKY
 Cenv v_env 0 2.2n
 Renv v_env 0 22k
+
+* VSWITCH TX/RX line-coupler for ACK transmit pulse
+Vack_drv v_ack_drv 0 DC 3.3
+S_ack v_ack_drv v_tx_line v_ack 0 VSW
+R_tx_line v_tx_line 0 1k
 
 .model jit_adc0 viospice_jit(jit_id="vioarm_adc0")
 a_adc0 [v_env] v_m0 jit_adc0
@@ -1699,7 +2476,7 @@ quit
         ok = (a_pre < 0.2) and (e_mid > 0.7) and (a_mid > 3.0) and (a_post < 0.2)
         return ok, f"Pre={a_pre:.1f}V, Burst_env={e_mid:.2f}V/ACK={a_mid:.1f}V, Post={a_post:.1f}V"
 
-    return build_and_run(250, SUITE, "plc_burst_ack", "PLC Carrier Burst Detector & ACK", c_code, netlist, 2, verify)
+    return build_and_run(250, SUITE, "plc_burst_ack", "PLC DMA1+LC BP+Schottky+VSW", c_code, netlist, 2, verify)
 
 
 RUNNERS = [
