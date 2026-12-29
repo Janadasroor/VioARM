@@ -2829,6 +2829,7 @@ const DOC_TOPICS: &[&str] = &[
     "gdb",
     "debug",
     "embedding",
+    "cosim",
 ];
 
 /// One-line topic text (`None` for unknown topics).
@@ -2856,6 +2857,7 @@ fn docs_text(topic: &str) -> Option<String> {
         "scoreboard" => Some(format!("{}", "Scoreboard — third-party firmware proof: Dhrystone 1.135 DMIPS/MHz, mbedTLS selftests PASSED, ThreadX demo PASSED, Embench-IoT 19/19, TFLM hello_world bit-exact vs x86, CoreMark 2.067/MHz, FreeRTOS 250ms exact (docs/src/scoreboard.md)".bright_green())),
         "gdb" => Some(format!("{}", "GDB — RSP g/G regs, m/M mem, c/s continue/step, Z0 sw breakpoints (bkpt swap + step-over re-arm), H faked, D/k quit, W exit on semihosting; no watchpoints; --jit TB stops + quanta continue (vioarm-gdb/src/lib.rs:296)".bright_green())),
         "embedding" => Some(format!("{}", "Embedding — C ABI: vioarm_cosim_api_version, snapshot_save/restore (CPU+0x20000000:0x1000), get_pc/get_sp/get_cycles/get_instructions, read_data/write_data (VIOARM_ERR_BUS on unmapped), device_* / board_* catalog incl. board_pin (see docs/src/embedding.md)".bright_green())),
+        "cosim" | "spice" => Some(format!("{}", "Co-sim — VioMATRIXC XSPICE d_cosim + viospice_jit (vioarm_adc0..15, vioarm_dac0..1, vioarm_vdd BOR), CubeIDE 0x0800_0000 .hex/.elf, incremental clock/BOR sync; 300-example catalog (examples_100/run_all_300.py) + 13 flagship projects (projects/proj1..13) (see docs/src/cosim.md)".bright_green())),
         "debug" => Some(format!("{}", "Debug — REPL: step(s)/next(n) continue(c) regs(r) set <reg> <val> mem <addr> [val] disas [addr] [N] break <pc|name> [if <reg> ==|!= <val>] breaks delete clear watch|rwatch|awatch <addr> unwatch snapshot restore budget history quit; ELF symbols label disas + resolve break names; halts print the 32-deep backtrace. GDB: vioarm gdb image --port 3333, then target remote :3333 (breakpoints, single-step, quanta continue, semihosting W exit)".bright_green())),
         _ => None,
     }
@@ -2883,6 +2885,7 @@ fn docs_topic(topic: Option<String>) {
                 "arch".bright_green()
             );
             println!("  {} — C ABI version/snapshots/introspection/memory/catalog (see docs/src/embedding.md)", "embedding".bright_green());
+            println!("  {} — VioMATRIXC XSPICE shim (ADC0..15, DAC0..1, VDD BOR), 300 examples + Projects 1-13 (see docs/src/cosim.md)", "cosim".bright_green());
             println!(
                 "  {} — run `vioarm boards` for 45 tables, `vioarm run <hex> --board stm32h743`",
                 "quick".bright_yellow()
