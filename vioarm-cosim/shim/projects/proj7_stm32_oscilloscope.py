@@ -213,9 +213,7 @@ def main() -> None:
     print(f"  Probe Cal Output (PA4)    : {cal_edges} rising edges (~2.5 kHz)")
 
     # Plot 5-panel engineering chart
-    out_png = Path(
-        "/working_dir/c_de6320405a6d12f8/artifacts/file_generation/ttl=63d/output/proj7_stm32_oscilloscope.png"
-    )
+    out_png = Path(os.environ.get("VIOARM_OUT_DIR", "/tmp/vioarm_proj7_oscilloscope")) / "proj7_stm32_oscilloscope.png"
     out_png.parent.mkdir(parents=True, exist_ok=True)
     plt.style.use("dark_background")
     fig, axes = plt.subplots(5, 1, figsize=(13, 11), dpi=130, sharex=True)

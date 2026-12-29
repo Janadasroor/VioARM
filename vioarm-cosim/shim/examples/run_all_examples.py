@@ -639,9 +639,7 @@ def main() -> None:
     print("-" * 112)
     print(f"Total: {passed}/{len(results)} examples PASSED in {time.perf_counter() - t_all:.2f} s wall time")
 
-    chart_path = Path(
-        "/working_dir/c_de6320405a6d12f8/artifacts/file_generation/ttl=63d/output/vioarm_8_user_examples.png"
-    )
+    chart_path = Path(os.environ.get("VIOARM_OUT_DIR", "/tmp/vioarm_examples")) / "vioarm_8_user_examples.png"
     render_summary_chart(results, chart_path)
     print(f"Chart saved to {chart_path}")
 

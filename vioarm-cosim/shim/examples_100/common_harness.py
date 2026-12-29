@@ -99,8 +99,9 @@ def build_and_run(
         "end\n"
     )
     shim_link = work / "libvioarm_xspice_shim.so"
-    if not shim_link.exists():
-        shim_link.symlink_to(SHIM_SO)
+    if shim_link.is_symlink() or shim_link.exists():
+        shim_link.unlink()
+    shim_link.symlink_to(SHIM_SO)
 
     cir_path.write_text(netlist_fn(shim_link, hex_path, wave_path))
 

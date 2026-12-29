@@ -36,7 +36,7 @@ const BKPT: u16 = 0xBE00;
 const TARGET_XML: &str = r#"<?xml version="1.0"?>
 <!DOCTYPE target SYSTEM "gdb-target.dtd">
 <target>
-  <architecture>armv7-m</architecture>
+  <architecture>armv7e-m</architecture>
   <feature name="org.gnu.gdb.arm.m-profile">
     <reg name="r0" bitsize="32"/>
     <reg name="r1" bitsize="32"/>
@@ -432,7 +432,13 @@ impl<'a, M: PeripheralBus> Session<'a, M> {
             return Outcome::Reply("E01".to_owned());
         };
         let data = &req[colon + 1..];
-        if !data.is_ascii() {
+        let Some(byte_len) = usize::try_from(len).ok() else {
+            return Outcome::Reply("E01".to_owned());
+        };
+        let Some(expected_hex_len) = byte_len.checked_mul(2) else {
+            return Outcome::Reply("E01".to_owned());
+        };
+        if !data.is_ascii() || data.len() < expected_hex_len {
             return Outcome::Reply("E01".to_owned());
         }
         for i in 0..len {
@@ -529,27 +535,48 @@ impl<'a, M: PeripheralBus> Session<'a, M> {
     }
 
     /// Serve a `qXfer:features:read:<annex>:<offset>,<length>` request from
-    /// the target-description blob, returning the whole unread chunk in one
-    /// `l` (last) packet.
+    /// the target-description blob using RSP binary escaping (`}`, `#`, `$`,
+    /// `*` escaped as `}` followed by `byte ^ 0x20`). Replies start with `m`
+    /// when more bytes remain or `l` on the final chunk, and stay safely
+    /// within the advertised `PacketSize=400` (1024 bytes).
     fn xfer_features(spec: &str) -> Outcome {
+        const MAX_ENCODED_LEN: usize = 900;
         let (annex, range) = spec.split_once(':').map_or((spec, ""), |(a, r)| (a, r));
         if annex != "target.xml" {
             return Outcome::Reply("E00".to_owned());
         }
-        let (offset, _len) = range.split_once(',').map_or((0, 0), |(o, l)| {
+        let (offset, len) = range.split_once(',').map_or((0, 0), |(o, l)| {
             (hex_u32(o).unwrap_or(0), hex_u32(l).unwrap_or(0))
         });
         let bytes = TARGET_XML.as_bytes();
-        let mut start = usize::try_from(offset).unwrap_or(0);
-        if start > bytes.len() {
-            start = bytes.len();
+        let start = usize::try_from(offset).unwrap_or(bytes.len());
+        if start >= bytes.len() {
+            return Outcome::Reply("l".to_owned());
         }
-        let chunk = &bytes[start..];
-        let mut out = String::with_capacity(chunk.len() * 2);
-        for b in chunk {
-            let _ = write!(out, "{b:02x}");
+        let req_len = usize::try_from(len).unwrap_or(bytes.len());
+        let mut out = String::with_capacity(req_len.min(MAX_ENCODED_LEN) + 1);
+        out.push('m');
+        let mut pos = start;
+        let limit = bytes.len().min(start.saturating_add(req_len));
+        while pos < limit {
+            let b = bytes[pos];
+            let escaped = matches!(b, b'}' | b'#' | b'$' | b'*');
+            let cost = if escaped { 2 } else { 1 };
+            if out.len() - 1 + cost > MAX_ENCODED_LEN {
+                break;
+            }
+            if escaped {
+                out.push('}');
+                out.push((b ^ 0x20) as char);
+            } else {
+                out.push(b as char);
+            }
+            pos += 1;
         }
-        Outcome::Reply(format!("l{out}"))
+        if pos >= bytes.len() {
+            out.replace_range(0..1, "l");
+        }
+        Outcome::Reply(out)
     }
 
     /// Resume execution: apply an optional new PC, step over a software
@@ -980,9 +1007,21 @@ mod tests {
         let thread = std::thread::spawn(move || {
             let mut c = std::net::TcpStream::connect(addr).unwrap();
             assert!(exch(&mut c, "qSupported").starts_with("PacketSize="));
-            let desc = exch(&mut c, "qXfer:features:read:target.xml:0,ffff");
-            assert!(desc.starts_with('l'));
-            assert!(desc.to_ascii_lowercase().contains("78707372")); // "xpsr"
+            let mut desc = String::new();
+            let mut offset = 0usize;
+            loop {
+                let reply = exch(&mut c, &format!("qXfer:features:read:target.xml:{offset:x},ffff"));
+                assert!(reply.len() <= 901, "chunk exceeded PacketSize margin");
+                let (prefix, body) = reply.split_at(1);
+                desc.push_str(body);
+                offset += body.len();
+                match prefix {
+                    "m" => continue,
+                    "l" => break,
+                    other => panic!("unexpected qXfer prefix: {other:?}"),
+                }
+            }
+            assert!(desc.contains("<reg name=\"xpsr\""));
             assert_eq!(exch(&mut c, "?"), "S05");
             // The `g` reply holds 23 little-endian 32-bit registers.
             let g = exch(&mut c, "g");
@@ -1107,5 +1146,81 @@ mod tests {
         });
         serve(&mut machine, &listener).unwrap();
         thread.join().unwrap();
+    }
+
+    #[test]
+    fn xfer_features_multichunk_reassembles_target_xml() {
+        use super::{Outcome, Session, TARGET_XML};
+        let mut machine = test_machine();
+        let mut session = Session::new(&mut machine);
+
+        // First chunk requested at offset 0 with length 0x200 (512 bytes) must
+        // return an `m` prefix since TARGET_XML is larger than 512 bytes.
+        let first = match session.handle("qXfer:features:read:target.xml:0,200") {
+            Outcome::Reply(s) => s,
+            _ => panic!("expected Reply"),
+        };
+        assert!(first.starts_with('m'), "expected 'm' prefix, got {first:?}");
+
+        let mut reassembled = Vec::new();
+        let mut offset = 0usize;
+        let mut chunks = 0usize;
+        loop {
+            let reply = match session.handle(&format!("qXfer:features:read:target.xml:{offset:x},200")) {
+                Outcome::Reply(s) => s,
+                _ => panic!("expected Reply"),
+            };
+            assert!(reply.len() <= 901, "encoded reply exceeds PacketSize cap");
+            let mut bytes = reply.as_bytes().iter().copied();
+            let prefix = bytes.next().expect("non-empty qXfer reply");
+            while let Some(b) = bytes.next() {
+                if b == b'}' {
+                    let esc = bytes.next().expect("escaped byte after '}'");
+                    reassembled.push(esc ^ 0x20);
+                } else {
+                    reassembled.push(b);
+                }
+                offset += 1;
+            }
+            chunks += 1;
+            match prefix {
+                b'm' => continue,
+                b'l' => break,
+                other => panic!("unexpected qXfer prefix: {:?}", other as char),
+            }
+        }
+        assert!(chunks > 1, "expected multi-chunk transfer");
+        assert_eq!(reassembled, TARGET_XML.as_bytes());
+
+        // Past-end offset returns bare "l".
+        let eof = match session.handle(&format!(
+            "qXfer:features:read:target.xml:{:x},200",
+            TARGET_XML.len()
+        )) {
+            Outcome::Reply(s) => s,
+            _ => panic!("expected Reply"),
+        };
+        assert_eq!(eof, "l");
+    }
+
+    #[test]
+    fn truncated_m_write_returns_e01() {
+        use super::{Outcome, Session};
+        let mut machine = test_machine();
+        let mut session = Session::new(&mut machine);
+
+        for req in [
+            "M100,4:",
+            "M100,4:de",
+            "M100,4:deadbee",
+            "M100,2:zz00",
+            "M100,ffffffff:00",
+        ] {
+            let reply = match session.handle(req) {
+                Outcome::Reply(s) => s,
+                _ => panic!("expected Reply for {req}"),
+            };
+            assert_eq!(reply, "E01", "expected E01 for {req}");
+        }
     }
 }

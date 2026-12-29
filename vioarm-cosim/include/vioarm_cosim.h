@@ -396,11 +396,13 @@ int32_t vioarm_cosim_pin_set(struct VioArmHandle *handle,
                              uint8_t level);
 
 /**
- * Inject an analog voltage (volts) into ADC `channel`, as the ADC bridge
- * resolves it each SPICE step. Only channel 0 exists (the single N3 `apin`
- * window); anything else is [`VIOARM_ERR_BAD_ARG`]. The window's `EN` bit
- * must be set by firmware first — like enabling an ADC. Negative/NaN
- * inputs saturate to 0 mV, huge ones to `u32::MAX` mV.
+ * Inject an analog voltage (volts) into ADC `channel` (`0..32`), as the ADC
+ * bridge resolves it each SPICE step. Channel 0 tries the N3 `apin` window
+ * first (whose `EN` bit must be set by firmware) and falls back to the
+ * board ADC; channels `1..32` route directly to the board ADC, and anything
+ * outside `0..32` or unattached is [`VIOARM_ERR_BAD_ARG`]. Negative/NaN
+ * inputs saturate to 0 mV, huge ones to `u32::MAX` mV, infinities are
+ * rejected.
  */
 int32_t vioarm_cosim_set_external_voltage(struct VioArmHandle *handle,
                                           int32_t channel,
@@ -416,11 +418,13 @@ int32_t vioarm_cosim_set_external_voltage(struct VioArmHandle *handle,
 int32_t vioarm_cosim_set_operating_voltage(struct VioArmHandle *handle, double volts);
 
 /**
- * Read the DAC `channel` output (volts): the most recently transmitted
- * `apin` word, if firmware staged one (`TXMV` + `TXGO`). Only channel 0
- * exists. `volts_out` must be non-null. With nothing staged, the output
- * is left untouched and the return is still 0 — the shim keeps its last
- * value, like a held DAC register.
+ * Read the DAC `channel` output (volts) for channels `0..=1`. Channel 0
+ * checks the most recently transmitted `apin` word (`TXMV` + `TXGO`) first
+ * and falls back to the board DAC; channel 1 reads the board DAC directly
+ * (returning [`VIOARM_ERR_BAD_ARG`] if unattached). `volts_out` must be
+ * non-null. On channel 0 with nothing staged, the output is left untouched
+ * and the return is still 0 — the shim keeps its last value, like a held
+ * DAC register.
  *
  * `clippy::not_unsafe_ptr_arg_deref` is allowed here deliberately, same as
  * [`vioarm_cosim_destroy`]: unsafety is unenforceable across a C ABI and

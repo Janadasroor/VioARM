@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import json
+import os
 import subprocess
 import sys
 import time
@@ -123,9 +124,7 @@ def main() -> None:
     print("-" * 54)
     print(f"{'TOTAL':<36} {passed:>3}/{len(all_results):<3} {wall:>6.2f}s")
 
-    out_png = Path(
-        "/working_dir/c_de6320405a6d12f8/artifacts/file_generation/ttl=63d/output/vioarm_100_examples_showcase.png"
-    )
+    out_png = Path(os.environ.get("VIOARM_OUT_DIR", "/tmp/vioarm_examples_100")) / "vioarm_100_examples_showcase.png"
     render_dashboard(all_results, suite_times, out_png)
     print(f"Dashboard saved to {out_png}")
     if passed != 100 or len(all_results) != 100:

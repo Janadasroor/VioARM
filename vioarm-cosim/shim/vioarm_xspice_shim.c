@@ -57,6 +57,8 @@ typedef struct {
     int chip_slot;
     double last_time;
     uint64_t last_quantum;
+    uint8_t halted_logged;
+    double cached_dac[NUM_DAC_CH];
     unsigned int in_count;
     unsigned int out_count;
     unsigned int inout_count;
@@ -107,8 +109,8 @@ VIOARM_COSIM_EXPORT void *vioarm_cosim_get_chip_handle(int chip_index) {
     return g_chip_handles[chip_index];
 }
 
-/* Cached last DAC voltages (held across steps when firmware hasn't updated). */
-static double g_cached_dac[NUM_DAC_CH] = { 0.0, 0.0 };
+/* Most recently set-up live context (for viospice_jit callbacks). */
+static ShimCtx *g_active_ctx = NULL;
 
 /* ---------------------------------------------------------------------------
  * VioMATRIXC `viospice_jit` V2 bridge callbacks (resolved via RTLD_DEFAULT)
@@ -125,14 +127,16 @@ static inline void vioarm_jit_dac_ch(
     uint32_t ch,
     double *output,
     double *jacobian) {
+    if (!output) return;
+    ShimCtx *ctx = g_active_ctx;
+    double v = (ctx && ch < NUM_DAC_CH) ? ctx->cached_dac[ch] : 0.0;
     struct VioArmHandle *h = vioarm_cosim_get_active_handle();
     if (h) {
-        double v = g_cached_dac[ch];
-        if (vioarm_cosim_get_dac_voltage(h, ch, &v) == 0) {
-            g_cached_dac[ch] = v;
+        if (vioarm_cosim_get_dac_voltage(h, ch, &v) == 0 && ctx && ch < NUM_DAC_CH) {
+            ctx->cached_dac[ch] = v;
         }
     }
-    *output = g_cached_dac[ch];
+    *output = v;
     if (jacobian) jacobian[0] = 0.0;
 }
 
@@ -141,6 +145,7 @@ static inline void vioarm_jit_adc_ch(
     const double *inputs,
     double *output,
     double *jacobian) {
+    if (!output) return;
     double vin = inputs ? inputs[0] : 0.0;
     struct VioArmHandle *h = vioarm_cosim_get_active_handle();
     if (h) {
@@ -205,6 +210,7 @@ static void vioarm_jit_vdd(
     double *jacobian) {
     (void)block_id;
     (void)t;
+    if (!output) return;
     double vdd = inputs ? inputs[0] : 3.3;
     struct VioArmHandle *h = vioarm_cosim_get_active_handle();
     if (h) {
@@ -281,12 +287,13 @@ static int parse_one_pin(const char *tok, PinSpec *out) {
     return -1;
 }
 
-static unsigned int parse_pin_list(const char *spec, PinSpec *dst, unsigned int max_pins) {
+static int parse_pin_list(const char *spec, PinSpec *dst, unsigned int max_pins, unsigned int *out_count) {
+    *out_count = 0;
     if (!spec || !*spec || strcmp(spec, "-") == 0 || strcasecmp(spec, "none") == 0) {
         return 0;
     }
     char *copy = strdup(spec);
-    if (!copy) return 0;
+    if (!copy) return -1;
     unsigned int count = 0;
     char *save = NULL;
     for (char *tok = strtok_r(copy, ",; ", &save); tok && count < max_pins;
@@ -295,10 +302,13 @@ static unsigned int parse_pin_list(const char *spec, PinSpec *dst, unsigned int 
             count++;
         } else {
             fprintf(stderr, "vioarm_xspice_shim: invalid pin spec '%s'\n", tok);
+            free(copy);
+            return -1;
         }
     }
     free(copy);
-    return count;
+    *out_count = count;
+    return 0;
 }
 
 static uint32_t detect_fw_format(const char *path) {
@@ -341,8 +351,9 @@ static uint8_t *read_file_all(const char *path, size_t *out_len) {
  * --------------------------------------------------------------------------- */
 
 static void vioarm_in(struct co_info *pinfo, unsigned int bit, Digital_t *val) {
+    if (!pinfo || !val) return;
     ShimCtx *ctx = (ShimCtx *)pinfo->handle;
-    if (!ctx || !ctx->vio || !val) return;
+    if (!ctx || !ctx->vio) return;
     PinSpec p;
     if (bit < ctx->in_count) {
         p = ctx->in_pins[bit];
@@ -356,6 +367,7 @@ static void vioarm_in(struct co_info *pinfo, unsigned int bit, Digital_t *val) {
 }
 
 static void vioarm_step(struct co_info *pinfo) {
+    if (!pinfo) return;
     ShimCtx *ctx = (ShimCtx *)pinfo->handle;
     if (!ctx || !ctx->vio) return;
 
@@ -378,6 +390,15 @@ static void vioarm_step(struct co_info *pinfo) {
         if (rc < 0) {
             fprintf(stderr, "vioarm_xspice_shim: step_duration(%.9g) failed (%d): %s\n",
                     dt, rc, vioarm_cosim_last_error());
+        } else if (rc > 0) {
+            if (!ctx->halted_logged) {
+                const char *kind = (rc == VIOARM_STEP_BREAKPOINT) ? "breakpoint" : "halted";
+                fprintf(stderr, "vioarm_xspice_shim: step_duration(%.9g) %s (%d): %s\n",
+                        dt, kind, rc, vioarm_cosim_last_error());
+                ctx->halted_logged = 1;
+            }
+        } else {
+            ctx->halted_logged = 0;
         }
         uint32_t hz_after = vioarm_cosim_cpu_hz(ctx->vio);
         uint64_t cyc_after = vioarm_cosim_get_cycles(ctx->vio);
@@ -394,6 +415,7 @@ static void vioarm_step(struct co_info *pinfo) {
         }
     }
 
+    if (!pinfo->out_fn) return;
     unsigned int total_out = ctx->out_count + ctx->inout_count;
     for (unsigned int i = 0; i < total_out; i++) {
         PinSpec p = (i < ctx->out_count) ? ctx->out_pins[i] : ctx->inout_pins[i - ctx->out_count];
@@ -415,14 +437,17 @@ static void vioarm_step(struct co_info *pinfo) {
 }
 
 static void vioarm_cleanup(struct co_info *pinfo) {
+    if (!pinfo) return;
     ShimCtx *ctx = (ShimCtx *)pinfo->handle;
     if (!ctx) return;
+    if (g_active_ctx == ctx) {
+        g_active_ctx = NULL;
+    }
     if (ctx->vio) {
         unregister_chip_handle(ctx->chip_slot, ctx->vio);
         vioarm_cosim_destroy(ctx->vio);
         ctx->vio = NULL;
     }
-    for (int i = 0; i < NUM_DAC_CH; i++) g_cached_dac[i] = 0.0;
     free(ctx);
     pinfo->handle = NULL;
 }
@@ -460,7 +485,15 @@ void Cosim_setup(struct co_info *pinfo) {
     }
     ctx->chip_slot = -1;
 
-    for (int i = 0; i < NUM_DAC_CH; i++) g_cached_dac[i] = 0.0;
+    if (parse_pin_list(in_spec, ctx->in_pins, MAX_PINS, &ctx->in_count) != 0 ||
+        parse_pin_list(out_spec, ctx->out_pins, MAX_PINS, &ctx->out_count) != 0 ||
+        parse_pin_list(inout_spec, ctx->inout_pins, MAX_PINS, &ctx->inout_count) != 0) {
+        fprintf(stderr, "vioarm_xspice_shim: aborting Cosim_setup due to invalid pin list\n");
+        free(fw_buf);
+        free(ctx);
+        return;
+    }
+
     uint32_t fmt = detect_fw_format(fw_path);
     ctx->vio = vioarm_cosim_create(board, fw_buf, fw_len, fmt, 0);
     free(fw_buf);
@@ -472,9 +505,7 @@ void Cosim_setup(struct co_info *pinfo) {
     }
     ctx->chip_slot = register_chip_handle(ctx->vio);
 
-    ctx->in_count = parse_pin_list(in_spec, ctx->in_pins, MAX_PINS);
-    ctx->out_count = parse_pin_list(out_spec, ctx->out_pins, MAX_PINS);
-    ctx->inout_count = parse_pin_list(inout_spec, ctx->inout_pins, MAX_PINS);
+    g_active_ctx = ctx;
 
     pinfo->in_count = ctx->in_count;
     pinfo->out_count = ctx->out_count;

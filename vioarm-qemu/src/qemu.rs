@@ -131,7 +131,7 @@ pub const ORACLE_VERSION: &str = "qemu-system-arm 10.2.1";
 /// canonical pin above (local dev) plus CI realities (Ubuntu apt ships
 /// 8.2.2, and the suite is green against it). Anything else (e.g. a brew
 /// build with divergent `BKPT` handling) must skip the oracle tests.
-pub const ORACLE_VERSIONS: &[&str] = &["10.2.1", "8.2.2"];
+pub const ORACLE_VERSIONS: &[&str] = &["10.2.1", "8.2.2", "7.2.22"];
 
 /// Locate a usable `qemu-system-arm`.
 #[must_use]
@@ -442,9 +442,13 @@ pub fn run_until_pc(
         .arg("-cpu")
         .arg(&mt.cpu)
         .arg("-nographic")
-        .arg("-nodefaults")
-        .arg("-accel")
-        .arg("tcg,one-insn-per-tb=on")
+        .arg("-nodefaults");
+    if qemu_version(&mt.exe).is_some_and(|v| v.contains("version 7.")) {
+        command.arg("-singlestep");
+    } else {
+        command.arg("-accel").arg("tcg,one-insn-per-tb=on");
+    }
+    command
         .arg("-d")
         .arg(mt.dump_flags())
         .arg("-D")
