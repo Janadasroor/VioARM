@@ -15,6 +15,7 @@ fn read(name: &str) -> String {
     let path = packaging_dir().join(name);
     std::fs::read_to_string(&path)
         .unwrap_or_else(|cause| panic!("packaging/{name} missing: {cause}"))
+        .replace("\r\n", "\n")
 }
 
 #[test]
