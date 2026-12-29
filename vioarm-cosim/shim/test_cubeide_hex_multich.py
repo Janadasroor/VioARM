@@ -21,9 +21,11 @@ from pathlib import Path
 SHIM_DIR = Path(__file__).resolve().parent
 FW_DIR = SHIM_DIR / "fw"
 SHIM_SO = SHIM_DIR / "libvioarm_xspice_shim.so"
-NGSPICE = Path("/home/spark/VioMATRIXC/release/src/ngspice")
-ANALOG_CM = Path("/home/spark/VioMATRIXC/release/src/xspice/icm/analog/analog.cm")
-DIGITAL_CM = Path("/home/spark/VioMATRIXC/release/src/xspice/icm/digital/digital.cm")
+_VIOARM_ROOT = Path(__file__).resolve().parents[2]
+_VIOMATRIXC_ROOT = Path(os.environ.get("VIOMATRIXC_ROOT", str(_VIOARM_ROOT.parent / "VioMATRIXC")))
+NGSPICE = _VIOMATRIXC_ROOT / "release/src/ngspice"
+ANALOG_CM = _VIOMATRIXC_ROOT / "release/src/xspice/icm/analog/analog.cm"
+DIGITAL_CM = _VIOMATRIXC_ROOT / "release/src/xspice/icm/digital/digital.cm"
 
 
 def build_cubeide_hex(work_dir: Path) -> tuple[Path, Path]:
@@ -125,7 +127,7 @@ Rmon5 v_adc5_mon 0 1Meg
     cir.write_text(netlist)
     env = os.environ.copy()
     env["SPICE_SCRIPTS"] = str(work_dir)
-    env["LD_LIBRARY_PATH"] = "/home/spark/VioARM/target/release:" + env.get("LD_LIBRARY_PATH", "")
+    env["LD_LIBRARY_PATH"] = f"{_VIOARM_ROOT / 'target' / 'release'}:" + env.get("LD_LIBRARY_PATH", "")
     res = subprocess.run(
         [str(NGSPICE), "-b", str(cir)],
         capture_output=True,

@@ -30,10 +30,12 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-SHIM_SO = Path("/home/spark/VioARM/vioarm-cosim/shim/libvioarm_xspice_shim.so")
-NGSPICE = Path("/home/spark/VioMATRIXC/release/src/ngspice")
-DIGITAL_CM = Path("/home/spark/VioMATRIXC/release/src/xspice/icm/digital/digital.cm")
-ANALOG_CM = Path("/home/spark/VioMATRIXC/release/src/xspice/icm/analog/analog.cm")
+_VIOARM_ROOT = Path(__file__).resolve().parents[3]
+_VIOMATRIXC_ROOT = Path(os.environ.get("VIOMATRIXC_ROOT", str(_VIOARM_ROOT.parent / "VioMATRIXC")))
+SHIM_SO = _VIOARM_ROOT / "vioarm-cosim/shim/libvioarm_xspice_shim.so"
+NGSPICE = _VIOMATRIXC_ROOT / "release/src/ngspice"
+DIGITAL_CM = _VIOMATRIXC_ROOT / "release/src/xspice/icm/digital/digital.cm"
+ANALOG_CM = _VIOMATRIXC_ROOT / "release/src/xspice/icm/analog/analog.cm"
 WORK_DIR = Path("/tmp/vioarm_cosim_proj6")
 PLOT_PATH = WORK_DIR / "proj6_stm32l4_charger.png"
 

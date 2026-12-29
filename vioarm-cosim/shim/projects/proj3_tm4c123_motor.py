@@ -39,9 +39,11 @@ import numpy as np
 
 SHIM_DIR = Path(__file__).resolve().parent.parent
 SHIM_SO = SHIM_DIR / "libvioarm_xspice_shim.so"
-NGSPICE = Path("/home/spark/VioMATRIXC/release/src/ngspice")
-DIGITAL_CM = Path("/home/spark/VioMATRIXC/release/src/xspice/icm/digital/digital.cm")
-ANALOG_CM = Path("/home/spark/VioMATRIXC/release/src/xspice/icm/analog/analog.cm")
+_VIOARM_ROOT = Path(__file__).resolve().parents[3]
+_VIOMATRIXC_ROOT = Path(os.environ.get("VIOMATRIXC_ROOT", str(_VIOARM_ROOT.parent / "VioMATRIXC")))
+NGSPICE = _VIOMATRIXC_ROOT / "release/src/ngspice"
+DIGITAL_CM = _VIOMATRIXC_ROOT / "release/src/xspice/icm/digital/digital.cm"
+ANALOG_CM = _VIOMATRIXC_ROOT / "release/src/xspice/icm/analog/analog.cm"
 OUT_DIR = Path("/tmp/vioarm_cosim_proj3")
 
 

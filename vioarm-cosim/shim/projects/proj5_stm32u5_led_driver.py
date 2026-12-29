@@ -20,10 +20,12 @@ import subprocess
 import time
 from pathlib import Path
 
-SHIM_SO = Path("/home/spark/VioARM/vioarm-cosim/shim/libvioarm_xspice_shim.so")
-NGSPICE = Path("/home/spark/VioMATRIXC/release/src/ngspice")
-ANALOG_CM = Path("/home/spark/VioMATRIXC/release/src/xspice/icm/analog/analog.cm")
-DIGITAL_CM = Path("/home/spark/VioMATRIXC/release/src/xspice/icm/digital/digital.cm")
+_VIOARM_ROOT = Path(__file__).resolve().parents[3]
+_VIOMATRIXC_ROOT = Path(os.environ.get("VIOMATRIXC_ROOT", str(_VIOARM_ROOT.parent / "VioMATRIXC")))
+SHIM_SO = _VIOARM_ROOT / "vioarm-cosim/shim/libvioarm_xspice_shim.so"
+NGSPICE = _VIOMATRIXC_ROOT / "release/src/ngspice"
+ANALOG_CM = _VIOMATRIXC_ROOT / "release/src/xspice/icm/analog/analog.cm"
+DIGITAL_CM = _VIOMATRIXC_ROOT / "release/src/xspice/icm/digital/digital.cm"
 WORK_DIR = Path("/tmp/vioarm_cosim_proj5")
 
 

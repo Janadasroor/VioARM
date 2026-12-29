@@ -31,10 +31,12 @@ from pathlib import Path
 
 import numpy as np
 
-SHIM_SO = Path("/home/spark/VioARM/vioarm-cosim/shim/libvioarm_xspice_shim.so")
-NGSPICE = Path("/home/spark/VioMATRIXC/release/src/ngspice")
-DIGITAL_CM = Path("/home/spark/VioMATRIXC/release/src/xspice/icm/digital/digital.cm")
-ANALOG_CM = Path("/home/spark/VioMATRIXC/release/src/xspice/icm/analog/analog.cm")
+_VIOARM_ROOT = Path(__file__).resolve().parents[3]
+_VIOMATRIXC_ROOT = Path(os.environ.get("VIOMATRIXC_ROOT", str(_VIOARM_ROOT.parent / "VioMATRIXC")))
+SHIM_SO = _VIOARM_ROOT / "vioarm-cosim/shim/libvioarm_xspice_shim.so"
+NGSPICE = _VIOMATRIXC_ROOT / "release/src/ngspice"
+DIGITAL_CM = _VIOMATRIXC_ROOT / "release/src/xspice/icm/digital/digital.cm"
+ANALOG_CM = _VIOMATRIXC_ROOT / "release/src/xspice/icm/analog/analog.cm"
 OUT_DIR = Path("/tmp/vioarm_cosim_proj2")
 
 # Switching parameters (STM32G474xx default HSI16 = 16 MHz)

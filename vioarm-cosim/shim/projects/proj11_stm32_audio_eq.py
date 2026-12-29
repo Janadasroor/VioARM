@@ -29,9 +29,11 @@ PROJ_DIR = Path(__file__).resolve().parent
 SHIM_DIR = PROJ_DIR.parent
 FW_DIR = SHIM_DIR / "fw"
 SHIM_SO = SHIM_DIR / "libvioarm_xspice_shim.so"
-NGSPICE = Path("/home/spark/VioMATRIXC/release/src/ngspice")
-ANALOG_CM = Path("/home/spark/VioMATRIXC/release/src/xspice/icm/analog/analog.cm")
-DIGITAL_CM = Path("/home/spark/VioMATRIXC/release/src/xspice/icm/digital/digital.cm")
+_VIOARM_ROOT = Path(__file__).resolve().parents[3]
+_VIOMATRIXC_ROOT = Path(os.environ.get("VIOMATRIXC_ROOT", str(_VIOARM_ROOT.parent / "VioMATRIXC")))
+NGSPICE = _VIOMATRIXC_ROOT / "release/src/ngspice"
+ANALOG_CM = _VIOMATRIXC_ROOT / "release/src/xspice/icm/analog/analog.cm"
+DIGITAL_CM = _VIOMATRIXC_ROOT / "release/src/xspice/icm/digital/digital.cm"
 WORK = Path("/tmp/vioarm_proj11_audio_eq")
 
 
@@ -153,7 +155,7 @@ quit
 
     env = os.environ.copy()
     env["SPICE_SCRIPTS"] = str(WORK)
-    env["LD_LIBRARY_PATH"] = "/home/spark/VioARM/target/release:" + env.get("LD_LIBRARY_PATH", "")
+    env["LD_LIBRARY_PATH"] = f"{_VIOARM_ROOT / 'target' / 'release'}:" + env.get("LD_LIBRARY_PATH", "")
     t0 = time.perf_counter()
     res = subprocess.run([str(NGSPICE), "-b", str(cir)], capture_output=True, text=True, env=env, timeout=60)
     dt = time.perf_counter() - t0
