@@ -4,6 +4,11 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      include_macos:
+        type: boolean
+        default: false
+        description: Build macOS arm64 package (opt-in)
 
 env:
   CARGO_TERM_COLOR: always
@@ -117,7 +122,8 @@ jobs:
 
   macos:
     name: Package (macOS arm64)
-    runs-on: macos-15
+    if: github.event_name == 'workflow_dispatch' && inputs.include_macos
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
