@@ -1,0 +1,237 @@
+name: Co-Sim Standalone Bundle (VioARM + VioMATRIXC)
+
+on:
+  push:
+    tags: ['cosim-v*']
+  workflow_dispatch:
+    inputs:
+      vioarm_tag:
+        type: string
+        required: false
+        default: ''
+        description: VioARM release tag (blank = latest)
+      viomatrixc_tag:
+        type: string
+        required: false
+        default: ''
+        description: VioMATRIXC release tag (blank = latest)
+      include_macos:
+        type: boolean
+        default: false
+        description: Include macOS arm64 bundle (opt-in)
+
+jobs:
+  resolve:
+    name: Resolve Release Tags
+    runs-on: ubuntu-latest
+    outputs:
+      vioarm_tag: ${{ steps.tags.outputs.vioarm_tag }}
+      viomatrixc_tag: ${{ steps.tags.outputs.viomatrixc_tag }}
+      bundle_version: ${{ steps.tags.outputs.bundle_version }}
+    steps:
+      - id: tags
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VIOARM_TAG="${{ inputs.vioarm_tag }}"
+          if [ -z "$VIOARM_TAG" ]; then
+            VIOARM_TAG=$(gh release view -R Janadasroor/VioARM --json tagName --jq .tagName)
+          fi
+          VIOMATRIXC_TAG="${{ inputs.viomatrixc_tag }}"
+          if [ -z "$VIOMATRIXC_TAG" ]; then
+            VIOMATRIXC_TAG=$(gh release view -R Janadasroor/VioMATRIXC --json tagName --jq .tagName)
+          fi
+          if [[ "${GITHUB_REF}" == refs/tags/cosim-* ]]; then
+            BUNDLE_VER="${GITHUB_REF_NAME}"
+          else
+            BUNDLE_VER="cosim-${VIOARM_TAG}"
+          fi
+          echo "vioarm_tag=${VIOARM_TAG}" >> "$GITHUB_OUTPUT"
+          echo "viomatrixc_tag=${VIOMATRIXC_TAG}" >> "$GITHUB_OUTPUT"
+          echo "bundle_version=${BUNDLE_VER}" >> "$GITHUB_OUTPUT"
+          echo "Resolved: VioARM=${VIOARM_TAG}, VioMATRIXC=${VIOMATRIXC_TAG}, Bundle=${BUNDLE_VER}"
+
+  bundle-linux:
+    name: Bundle (${{ matrix.label }})
+    needs: [resolve]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux x86_64
+            runner: ubuntu-24.04
+            arch: linux-x86_64
+          - label: Linux arm64
+            runner: ubuntu-24.04-arm
+            arch: linux-arm64
+    steps:
+      - name: Assemble & Smoke-Test Bundle
+        env:
+          VIOARM_TAG: ${{ needs.resolve.outputs.vioarm_tag }}
+          VIOMATRIXC_TAG: ${{ needs.resolve.outputs.viomatrixc_tag }}
+          BUNDLE_VER: ${{ needs.resolve.outputs.bundle_version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          PKG="vioarm-cosim-${BUNDLE_VER}-${ARCH}"
+          mkdir -p "${PKG}" work_arm work_mx
+
+          curl -fSL -o arm.tar.gz "https://github.com/Janadasroor/VioARM/releases/download/${VIOARM_TAG}/vioarm-${VIOARM_TAG}-${ARCH}.tar.gz"
+          curl -fSL -o mx.tar.gz  "https://github.com/Janadasroor/VioMATRIXC/releases/download/${VIOMATRIXC_TAG}/viomatrixc-${ARCH}.tar.gz"
+
+          tar -xzf arm.tar.gz -C work_arm
+          tar -xzf mx.tar.gz  -C work_mx
+
+          ARM_DIR=$(find work_arm -mindepth 1 -maxdepth 1 -type d | head -n 1)
+          mkdir -p "${PKG}/bin" "${PKG}/lib" "${PKG}/cm" "${PKG}/include"
+          cp -a "${ARM_DIR}/." "${PKG}/"
+          for sub in bin lib cm include; do
+            if [ -d "work_mx/${sub}" ]; then
+              cp -a "work_mx/${sub}/." "${PKG}/${sub}/"
+            fi
+          done
+
+          cat > "${PKG}/bin/vioarm-spice" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+          export LD_LIBRARY_PATH="${ROOT}/lib:${LD_LIBRARY_PATH:-}"
+          export VIOARM_SHIM="${ROOT}/lib/libvioarm_xspice_shim.so"
+          TMPINIT=$(mktemp -d)
+          trap 'rm -rf "$TMPINIT"' EXIT
+          for cm in analog digital spice2poly tlines xtradev xtraevt; do
+            [ -f "${ROOT}/cm/${cm}.cm" ] && echo "codemodel ${ROOT}/cm/${cm}.cm" >> "${TMPINIT}/.spiceinit"
+          done
+          export SPICE_SCRIPTS="${TMPINIT}"
+          exec "${ROOT}/bin/ngspice" "$@"
+          EOF
+          chmod +x "${PKG}/bin/vioarm-spice"
+
+          cat > "${PKG}/README_COSIM_BUNDLE.txt" <<EOF
+          VioARM + VioMATRIXC Standalone Co-Simulation Bundle
+          ===================================================
+          VioARM:     ${VIOARM_TAG}
+          VioMATRIXC: ${VIOMATRIXC_TAG}
+
+          Usage:
+            ./bin/vioarm-cli --help
+            ./bin/vioarm-spice -b your_circuit.cir
+
+          In your SPICE netlist, point d_cosim to:
+            simulation="./lib/libvioarm_xspice_shim.so"
+          EOF
+
+          # Smoke tests
+          "${PKG}/bin/vioarm-cli" --help >/dev/null
+          if [ -x "${PKG}/bin/ngspice" ]; then
+            "${PKG}/bin/vioarm-spice" --version
+          fi
+          ldd "${PKG}/lib/libvioarm_xspice_shim.so" | grep -q "libvioarm_cosim.so"
+          if ldd "${PKG}/lib/libvioarm_xspice_shim.so" | grep -q "not found"; then
+            ldd "${PKG}/lib/libvioarm_xspice_shim.so"
+            exit 1
+          fi
+
+          tar -czf "${PKG}.tar.gz" "${PKG}/"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vioarm-cosim-${{ matrix.arch }}
+          path: vioarm-cosim-*-${{ matrix.arch }}.tar.gz
+
+  bundle-windows:
+    name: Bundle (Windows x64)
+    needs: [resolve]
+    runs-on: windows-latest
+    steps:
+      - name: Assemble & Smoke-Test Bundle
+        shell: pwsh
+        env:
+          VIOARM_TAG: ${{ needs.resolve.outputs.vioarm_tag }}
+          VIOMATRIXC_TAG: ${{ needs.resolve.outputs.viomatrixc_tag }}
+          BUNDLE_VER: ${{ needs.resolve.outputs.bundle_version }}
+        run: |
+          $pkg = "vioarm-cosim-$env:BUNDLE_VER-windows-x64"
+          New-Item -ItemType Directory -Force -Path $pkg, work_arm, work_mx | Out-Null
+
+          Invoke-WebRequest -Uri "https://github.com/Janadasroor/VioARM/releases/download/$env:VIOARM_TAG/vioarm-$env:VIOARM_TAG-windows-x64.zip" -OutFile arm.zip
+          Invoke-WebRequest -Uri "https://github.com/Janadasroor/VioMATRIXC/releases/download/$env:VIOMATRIXC_TAG/viomatrixc-windows-x86_64.zip" -OutFile mx.zip
+
+          Expand-Archive -Path arm.zip -DestinationPath work_arm
+          Expand-Archive -Path mx.zip  -DestinationPath work_mx
+
+          $armDir = (Get-ChildItem -Path work_arm -Directory | Select-Object -First 1).FullName
+          Copy-Item -Path "$armDir\*" -Destination $pkg -Recurse -Force
+          foreach ($sub in @("bin", "lib", "cm", "include")) {
+            if (Test-Path "work_mx\$sub") {
+              New-Item -ItemType Directory -Force -Path "$pkg\$sub" | Out-Null
+              Copy-Item -Path "work_mx\$sub\*" -Destination "$pkg\$sub" -Recurse -Force
+            }
+          }
+
+          @"
+          @echo off
+          setlocal
+          set ROOT=%~dp0..
+          set PATH=%ROOT%\lib;%ROOT%\bin;%PATH%
+          "%ROOT%\bin\ngspice.exe" %*
+          "@ | Set-Content -Path "$pkg\bin\vioarm-spice.cmd" -Encoding ASCII
+
+          @"
+          VioARM + VioMATRIXC Standalone Co-Simulation Bundle (Windows x64)
+          VioARM:     $env:VIOARM_TAG
+          VioMATRIXC: $env:VIOMATRIXC_TAG
+
+          Usage:
+            bin\vioarm-cli.exe --help
+            bin\vioarm-spice.cmd -b your_circuit.cir
+          "@ | Set-Content -Path "$pkg\README_COSIM_BUNDLE.txt" -Encoding ASCII
+
+          # Smoke tests on clean PATH
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          & "$pkg\bin\vioarm-cli.exe" --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "vioarm-cli.exe failed" }
+          if (-not (Test-Path "$pkg\lib\vioarm_xspice_shim.dll")) { throw "vioarm_xspice_shim.dll missing" }
+          if (-not (Test-Path "$pkg\cm\analog.cm")) { throw "analog.cm missing" }
+
+          Compress-Archive -Path $pkg -DestinationPath "$pkg.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vioarm-cosim-windows-x64
+          path: vioarm-cosim-*-windows-x64.zip
+
+  publish:
+    name: Publish Standalone Co-Sim Release
+    needs: [resolve, bundle-linux, bundle-windows]
+    runs-on: ubuntu-latest
+    if: always() && startsWith(github.ref, 'refs/tags/cosim-v') && needs.bundle-linux.result == 'success' && needs.bundle-windows.result == 'success'
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+
+      - name: Generate Checksums
+        run: |
+          sha256sum vioarm-cosim-* > cosim-checksums.txt
+          {
+            echo "### Standalone Co-Sim Bundle Checksums (SHA-256)"
+            echo ""
+            echo "- VioARM: \`${{ needs.resolve.outputs.vioarm_tag }}\`"
+            echo "- VioMATRIXC: \`${{ needs.resolve.outputs.viomatrixc_tag }}\`"
+            echo '```'
+            cat cosim-checksums.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            vioarm-cosim-*
+            cosim-checksums.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
