@@ -5,7 +5,9 @@
 //! `vioarm_core::machine::Machine::for_name`, so the CLI and the
 //! co-simulation path cannot diverge.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::fs::{File, OpenOptions};
+use std::io::Write;
 use std::os::raw::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -23,6 +25,146 @@ pub enum HaltOutcome {
     Breakpoint(u32),
     /// The core halted (fault, reset request, ... — detail in last error).
     Fault,
+}
+
+
+/// Optional env-var-driven timed UART RX/TX console bridge for SPICE co-sim.
+/// Activated only when `VIOARM_UART_RX_SCRIPT` or `VIOARM_UART_TX_LOG` is set;
+/// zero overhead (`None`) on all other runs.
+pub struct UartConsoleBridge {
+    channel: String,
+    sim_time_s: f64,
+    last_cycles: u64,
+    byte_period_s: f64,
+    next_rx_byte_s: f64,
+    script: VecDeque<(f64, Vec<u8>)>,
+    pending_rx: VecDeque<u8>,
+    tx_log: Option<File>,
+}
+
+impl UartConsoleBridge {
+    /// Construct from `VIOARM_UART_*` environment variables, or `None` if unset.
+    #[must_use]
+    pub fn from_env() -> Option<Self> {
+        let rx_path = std::env::var("VIOARM_UART_RX_SCRIPT").ok().filter(|s| !s.is_empty());
+        let tx_path = std::env::var("VIOARM_UART_TX_LOG").ok().filter(|s| !s.is_empty());
+        if rx_path.is_none() && tx_path.is_none() {
+            return None;
+        }
+        let channel = std::env::var("VIOARM_UART_CHANNEL")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "usart1".to_owned());
+        let byte_period_s = std::env::var("VIOARM_UART_BYTE_US")
+            .ok()
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map_or(100e-6, |us| us * 1e-6);
+
+        let entries = rx_path
+            .and_then(|path| std::fs::read_to_string(&path).ok())
+            .map_or_else(Vec::new, |text| Self::parse_script(&text));
+
+        let tx_log = tx_path.and_then(|path| {
+            OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(path)
+                .ok()
+        });
+
+        Some(Self {
+            channel,
+            sim_time_s: 0.0,
+            last_cycles: 0,
+            byte_period_s,
+            next_rx_byte_s: 0.0,
+            script: VecDeque::from(entries),
+            pending_rx: VecDeque::new(),
+            tx_log,
+        })
+    }
+
+    /// Parse `<time_ms>: <command>` script lines (ignoring comments/blanks) sorted by time.
+    #[must_use]
+    pub fn parse_script(text: &str) -> Vec<(f64, Vec<u8>)> {
+        let mut entries: Vec<(f64, Vec<u8>)> = Vec::new();
+        for raw_line in text.lines() {
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if let Some((t_str, rest)) = raw_line.split_once(':') {
+                if let Ok(t_ms) = t_str.trim().parse::<f64>() {
+                    if t_ms.is_finite() && t_ms >= 0.0 {
+                        let cmd = rest.strip_prefix(' ').unwrap_or(rest);
+                        let mut bytes = cmd.as_bytes().to_vec();
+                        bytes.push(b'\n');
+                        entries.push((t_ms * 1e-3, bytes));
+                    }
+                }
+            }
+        }
+        entries.sort_by(|a, b| a.0.total_cmp(&b.0));
+        entries
+    }
+
+    /// Enqueue any script lines whose trigger time has been reached.
+    fn enqueue_due(&mut self) {
+        while let Some((t_s, _)) = self.script.front() {
+            if self.sim_time_s >= *t_s {
+                if let Some((_, bytes)) = self.script.pop_front() {
+                    self.pending_rx.extend(bytes);
+                }
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// Whether there are queued RX bytes that need byte-paced sub-stepping.
+    #[must_use]
+    pub fn has_pending_rx(&mut self) -> bool {
+        self.enqueue_due();
+        !self.pending_rx.is_empty()
+    }
+
+    /// Cycles per UART byte at the current CPU clock.
+    #[must_use]
+    pub fn byte_period_cycles(&self, hz: u32) -> u64 {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let c = (self.byte_period_s * f64::from(hz.max(1))) as u64;
+        c.max(1)
+    }
+
+    /// Feed at most one due RX byte into the UART before a simulation step.
+    pub fn pre_step(&mut self, machine: &mut Machine<BoardMemory>) {
+        self.enqueue_due();
+        if !self.pending_rx.is_empty() && self.sim_time_s >= self.next_rx_byte_s {
+            if let Some(b) = self.pending_rx.pop_front() {
+                let _ = machine.drive_device(&self.channel, &[b]);
+                self.next_rx_byte_s = self.sim_time_s + self.byte_period_s;
+            }
+        }
+    }
+
+    /// Advance simulated time from actual retired MCU cycles and drain UART TX to log.
+    pub fn post_step(&mut self, machine: &mut Machine<BoardMemory>, _dt_s: f64) {
+        let now_cycles = machine.core.cyccnt;
+        let hz = f64::from(machine.cpu_hz().max(1));
+        if now_cycles >= self.last_cycles {
+            self.sim_time_s += (now_cycles - self.last_cycles) as f64 / hz;
+        }
+        self.last_cycles = now_cycles;
+        if let Some(ref mut file) = self.tx_log {
+            let bytes = machine.drain_device(&self.channel);
+            if !bytes.is_empty() {
+                let _ = file.write_all(&bytes);
+                let _ = file.flush();
+            }
+        }
+    }
 }
 
 /// A live simulated machine behind an opaque C handle.
@@ -59,6 +201,8 @@ pub struct VioArmHandle {
     /// never loses stream data. Empty most of the time; hosts that
     /// drain till empty keep it empty.
     drain_stash: HashMap<String, Vec<u8>>,
+    /// Optional env-var-driven UART console bridge for SPICE co-sim.
+    uart_bridge: Option<UartConsoleBridge>,
 }
 
 impl VioArmHandle {
@@ -75,6 +219,7 @@ impl VioArmHandle {
             in_callback: AtomicBool::new(false),
             busy: AtomicBool::new(false),
             drain_stash: HashMap::new(),
+            uart_bridge: UartConsoleBridge::from_env(),
         }
     }
 
@@ -185,6 +330,33 @@ impl VioArmHandle {
     pub fn release_claim(&self) {
         self.busy.store(false, std::sync::atomic::Ordering::SeqCst);
     }
+
+    /// Run pre-step timed UART RX injection if the console bridge is active.
+    pub fn uart_bridge_pre_step(&mut self) {
+        if let Some(mut bridge) = self.uart_bridge.take() {
+            bridge.pre_step(&mut self.machine);
+            self.uart_bridge = Some(bridge);
+        }
+    }
+
+    /// Run post-step UART TX log drain if the console bridge is active.
+    pub fn uart_bridge_post_step(&mut self, dt_s: f64) {
+        if let Some(mut bridge) = self.uart_bridge.take() {
+            bridge.post_step(&mut self.machine, dt_s);
+            self.uart_bridge = Some(bridge);
+        }
+    }
+
+    /// If the UART bridge has pending RX bytes, return the byte-pacing chunk size in cycles.
+    pub fn uart_bridge_chunk_cycles(&mut self) -> Option<u64> {
+        let hz = self.machine.cpu_hz();
+        let bridge = self.uart_bridge.as_mut()?;
+        if bridge.has_pending_rx() {
+            Some(bridge.byte_period_cycles(hz))
+        } else {
+            None
+        }
+    }
 }
 
 #[cfg(test)]
@@ -206,5 +378,16 @@ mod busy_tests {
         harness.release_claim();
         assert!(harness.try_claim(), "release frees it again");
         harness.release_claim();
+    }
+
+    #[test]
+    fn uart_bridge_script_parser_sorts_and_preserves_indent() {
+        let script = "# comment\n\n20.5: sp = 1950.0\n5.0:     s = s + 1\n";
+        let entries = super::UartConsoleBridge::parse_script(script);
+        assert_eq!(entries.len(), 2);
+        assert!((entries[0].0 - 0.005).abs() < 1e-9);
+        assert_eq!(entries[0].1, b"    s = s + 1\n");
+        assert!((entries[1].0 - 0.0205).abs() < 1e-9);
+        assert_eq!(entries[1].1, b"sp = 1950.0\n");
     }
 }

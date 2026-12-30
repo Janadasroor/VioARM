@@ -436,23 +436,37 @@ pub extern "C" fn vioarm_cosim_step_duration(handle: *mut VioArmHandle, seconds:
         }
         with_handle(handle, |harness| {
             if !harness.breakpoints().is_empty() || harness.callback().0.is_some() {
-                return step_duration_evented(harness, seconds);
+                harness.uart_bridge_pre_step();
+                let rc = step_duration_evented(harness, seconds);
+                harness.uart_bridge_post_step(seconds);
+                return rc;
             }
             let (code, outcome) = {
-                let machine = harness.machine_mut();
-                let hz = machine.cpu_hz();
+                let hz = harness.machine_mut().cpu_hz();
                 #[allow(clippy::cast_possible_truncation)]
-                let cycles = (seconds * f64::from(hz)) as u64;
-                match machine.run_cycles(cycles) {
-                    Err(HaltCause::CycleBudgetExhausted) => {
-                        (VIOARM_STEP_OK, HaltOutcome::Completed)
+                let mut remaining = (seconds * f64::from(hz)) as u64;
+                let mut res = (VIOARM_STEP_OK, HaltOutcome::Completed);
+                if remaining == 0 {
+                    harness.uart_bridge_post_step(0.0);
+                } else {
+                    while remaining > 0 {
+                        harness.uart_bridge_pre_step();
+                        let chunk = harness
+                            .uart_bridge_chunk_cycles()
+                            .map_or(remaining, |c| remaining.min(c));
+                        remaining -= chunk;
+                        match harness.machine_mut().run_cycles(chunk) {
+                            Err(HaltCause::CycleBudgetExhausted) | Ok(()) => {}
+                            Err(cause) => {
+                                set_error(format!("halted: {cause}"));
+                                res = (VIOARM_STEP_HALTED, HaltOutcome::Fault);
+                                break;
+                            }
+                        }
+                        harness.uart_bridge_post_step(0.0);
                     }
-                    Err(cause) => {
-                        set_error(format!("halted: {cause}"));
-                        (VIOARM_STEP_HALTED, HaltOutcome::Fault)
-                    }
-                    Ok(()) => (VIOARM_STEP_OK, HaltOutcome::Completed),
                 }
+                res
             };
             harness.set_last_halt(outcome);
             code
