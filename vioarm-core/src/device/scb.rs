@@ -477,6 +477,12 @@ impl Scb {
         self.fpu_ctx = fpu_ctx;
     }
 
+    /// Return a clone of the shared `FPCCR`/`FPCAR` state handle.
+    #[must_use]
+    pub fn fpu_ctx(&self) -> Arc<Mutex<FpuCtx>> {
+        self.fpu_ctx.clone()
+    }
+
     /// Switch the MPU window and lookups to the PMSAv8 (v8-M) model, banked
     /// per security state. The default is the v7-M PMSAv7 model.
     pub fn set_pmsav8(&mut self) {

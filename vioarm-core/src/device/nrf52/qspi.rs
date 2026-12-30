@@ -25,6 +25,8 @@ const REG_SIZE: u32 = 0x1000;
 pub const QSPI_XIP_BASE: u32 = 0x1200_0000;
 /// Simulated external QSPI NOR flash size (2 MiB, matching Feather nRF52840 GD25Q16C).
 pub const QSPI_FLASH_LEN: u32 = 0x0020_0000;
+/// Internal EasyDMA flash aperture (keeps CPU XIP reads/writes isolated from DMA state).
+const QSPI_DMA_BASE: u32 = 0x1900_0000;
 
 const TASKS_ACTIVATE: u32 = 0x000;
 const TASKS_READSTART: u32 = 0x004;
@@ -67,7 +69,7 @@ const JEDEC_ID_GD25Q16C: u32 = 0x0015_40C8;
 /// Nordic nRF52840 `QSPI` controller + 2 MiB external NOR flash (`0x1200_0000`).
 #[derive(Debug)]
 pub struct Nrf52Qspi {
-    ranges: [Region; 2],
+    ranges: [Region; 3],
     mailbox: Arc<Mutex<Vec<DmaUnit>>>,
     flash: Vec<u8>,
     enable: u32,
@@ -108,6 +110,7 @@ impl Nrf52Qspi {
             ranges: [
                 Region::new(REG_BASE, REG_SIZE),
                 Region::new(QSPI_XIP_BASE, QSPI_FLASH_LEN),
+                Region::new(QSPI_DMA_BASE, QSPI_FLASH_LEN),
             ],
             mailbox,
             flash: vec![0xFFu8; QSPI_FLASH_LEN as usize],
@@ -163,8 +166,7 @@ impl Nrf52Qspi {
         if cnt > 0 {
             let flash_off = self.read_src & (QSPI_FLASH_LEN - 1);
             let avail = (QSPI_FLASH_LEN - flash_off).min(cnt);
-            self.dma_read_rem = self.dma_read_rem.saturating_add(avail);
-            self.queue_dma(QSPI_XIP_BASE + flash_off, self.read_dst, avail);
+            self.queue_dma(QSPI_DMA_BASE + flash_off, self.read_dst, avail);
         }
         self.ev_ready = 1;
     }
@@ -177,8 +179,7 @@ impl Nrf52Qspi {
         if cnt > 0 {
             let flash_off = self.write_dst & (QSPI_FLASH_LEN - 1);
             let avail = (QSPI_FLASH_LEN - flash_off).min(cnt);
-            self.dma_write_rem = self.dma_write_rem.saturating_add(avail);
-            self.queue_dma(self.write_src, QSPI_XIP_BASE + flash_off, avail);
+            self.queue_dma(self.write_src, QSPI_DMA_BASE + flash_off, avail);
         }
         self.ev_ready = 1;
     }
@@ -256,14 +257,12 @@ impl Peripheral for Nrf52Qspi {
     }
 
     fn read(&mut self, addr: u32) -> Result<u8, BusError> {
+        if (QSPI_DMA_BASE..QSPI_DMA_BASE + QSPI_FLASH_LEN).contains(&addr) {
+            return Ok(self.flash[(addr - QSPI_DMA_BASE) as usize]);
+        }
         if (QSPI_XIP_BASE..QSPI_XIP_BASE + QSPI_FLASH_LEN).contains(&addr) {
             let off = addr - QSPI_XIP_BASE;
-            let idx = if self.dma_read_rem > 0 {
-                self.dma_read_rem -= 1;
-                off
-            } else {
-                off.wrapping_add(self.xipoffset) & (QSPI_FLASH_LEN - 1)
-            };
+            let idx = off.wrapping_add(self.xipoffset) & (QSPI_FLASH_LEN - 1);
             return Ok(self.flash[idx as usize]);
         }
 
@@ -304,14 +303,14 @@ impl Peripheral for Nrf52Qspi {
     }
 
     fn write(&mut self, addr: u32, val: u8) -> Result<(), BusError> {
-        if (QSPI_XIP_BASE..QSPI_XIP_BASE + QSPI_FLASH_LEN).contains(&addr) {
-            if self.dma_write_rem > 0 {
-                self.dma_write_rem -= 1;
-                let idx = (addr - QSPI_XIP_BASE) as usize;
-                // NOR flash programming can only clear 1-bits to 0.
-                self.flash[idx] &= val;
-            }
+        if (QSPI_DMA_BASE..QSPI_DMA_BASE + QSPI_FLASH_LEN).contains(&addr) {
+            let idx = (addr - QSPI_DMA_BASE) as usize;
+            // NOR flash programming can only clear 1-bits to 0.
+            self.flash[idx] &= val;
             return Ok(());
+        }
+        if (QSPI_XIP_BASE..QSPI_XIP_BASE + QSPI_FLASH_LEN).contains(&addr) {
+            return Ok(()); // CPU XIP writes are read-only
         }
 
         let off = addr.wrapping_sub(REG_BASE);
@@ -389,7 +388,9 @@ impl Peripheral for Nrf52Qspi {
 
     fn reset(&mut self) {
         let mb = self.mailbox.clone();
+        let flash = std::mem::take(&mut self.flash);
         *self = Self::new(mb);
+        self.flash = flash;
     }
 
     fn name(&self) -> &'static str {

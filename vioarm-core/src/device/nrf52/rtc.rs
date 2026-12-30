@@ -149,7 +149,7 @@ impl Peripheral for Nrf52Rtc {
         for i in 0..4 {
             let target = self.cc[i] & COUNTER_MASK;
             let dist = target.wrapping_sub(prev) & COUNTER_MASK;
-            if dist > 0 && u64::from(dist) <= steps {
+            if (dist > 0 && u64::from(dist) <= steps) || steps > u64::from(COUNTER_MASK) {
                 self.ev_compare[i] = 1;
             }
         }

@@ -102,6 +102,10 @@ pub fn load_elf(bytes: &[u8]) -> Result<LoadedImage, ImageError> {
         data[..p_filesz].copy_from_slice(&bytes[p_offset..data_end]);
         // Physical placement: the `.data` image lives in flash at its LMA.
         let place = if p_paddr != 0 { p_paddr } else { p_vaddr };
+        let memsz_u32 = u32::try_from(p_memsz).map_err(|_| ImageError::UnsupportedBss)?;
+        place
+            .checked_add(memsz_u32)
+            .ok_or(ImageError::HexAddressOverflow)?;
         segments.push((place, data));
     }
     if segments.is_empty() {

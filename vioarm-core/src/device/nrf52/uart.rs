@@ -76,6 +76,7 @@ pub struct Nrf52Uart {
     txd_amount: u32,
     tx_buf: Vec<u8>,
     rx_fifo: VecDeque<u8>,
+    rx_armed: bool,
 }
 
 impl Nrf52Uart {
@@ -120,6 +121,7 @@ impl Nrf52Uart {
             txd_amount: 0,
             tx_buf: Vec::new(),
             rx_fifo: VecDeque::new(),
+            rx_armed: false,
         }
     }
 }
@@ -195,18 +197,28 @@ impl Peripheral for Nrf52Uart {
                 self.ev_txstopped = 1;
             }
             TASKS_STARTRX if shift == 0 && (val & 1) != 0 => {
-                if self.enable == 8 && self.rxd_maxcnt > 0 && !self.rx_fifo.is_empty() {
-                    let count = self.rxd_maxcnt.min(self.rx_fifo.len() as u32);
-                    let mut mb = self.mailbox.lock().unwrap();
-                    for i in 0..count {
-                        mb.push((self.base + RXD, self.rxd_ptr.wrapping_add(i), 1));
-                    }
-                    self.rxd_amount = count;
+                if self.enable == 8 && self.rxd_maxcnt > 0 {
+                    self.rxd_amount = 0;
                     self.ev_rxstarted = 1;
-                    self.ev_endrx = 1;
+                    if !self.rx_fifo.is_empty() {
+                        let count = self.rxd_maxcnt.min(self.rx_fifo.len() as u32);
+                        let mut mb = self.mailbox.lock().unwrap_or_else(|e| e.into_inner());
+                        for i in 0..count {
+                            mb.push((self.base + RXD, self.rxd_ptr.wrapping_add(i), 1));
+                        }
+                        self.rxd_amount = count;
+                        self.rx_armed = count < self.rxd_maxcnt;
+                        if !self.rx_armed {
+                            self.ev_endrx = 1;
+                        }
+                    } else {
+                        self.rx_armed = true;
+                    }
                 }
             }
-            TASKS_STOPRX => {}
+            TASKS_STOPRX if shift == 0 && (val & 1) != 0 => {
+                self.rx_armed = false;
+            }
             TXD if shift == 0 => {
                 self.tx_buf.push(val);
                 self.ev_txdrdy = 1;
@@ -262,6 +274,7 @@ impl Peripheral for Nrf52Uart {
         self.txd_amount = 0;
         self.tx_buf.clear();
         self.rx_fifo.clear();
+        self.rx_armed = false;
     }
 
     fn name(&self) -> &'static str {
@@ -275,6 +288,16 @@ impl Peripheral for Nrf52Uart {
     fn drive_inputs(&mut self, value: u32) {
         self.rx_fifo.push_back((value & 0xFF) as u8);
         self.ev_rxdrdy = 1;
+        if self.rx_armed && self.enable == 8 && self.rxd_amount < self.rxd_maxcnt {
+            let dst = self.rxd_ptr.wrapping_add(self.rxd_amount);
+            let mut mb = self.mailbox.lock().unwrap_or_else(|e| e.into_inner());
+            mb.push((self.base + RXD, dst, 1));
+            self.rxd_amount += 1;
+            if self.rxd_amount >= self.rxd_maxcnt {
+                self.rx_armed = false;
+                self.ev_endrx = 1;
+            }
+        }
     }
 }
 

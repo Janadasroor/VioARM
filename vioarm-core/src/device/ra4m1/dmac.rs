@@ -119,7 +119,7 @@ impl Ra4m1Dmac {
             if dmcrah > 0 {
                 c.dmcra |= dmcrah;
             }
-            c.dmcrb = 0;
+            c.dmcrb = c.dmcrb.saturating_sub(repeats as u16);
         }
         if (c.dmreq & (1 << 4)) == 0 {
             c.dmreq &= !1; // CLRS == 0: auto-clear SWREQ

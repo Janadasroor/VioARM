@@ -58,7 +58,11 @@ int main(void) {
     uint32_t last_tick = 0;
 
     while (1) {
-        __asm__ volatile ("wfi");
+        __asm__ volatile ("cpsid i");
+        if (g_ticks == last_tick) {
+            __asm__ volatile ("dsb; wfi; isb");
+        }
+        __asm__ volatile ("cpsie i; isb");
         uint32_t t = g_ticks;
         if (t == last_tick) continue;
         last_tick = t;
@@ -82,4 +86,12 @@ int main(void) {
     }
 }
 
-void Reset_Handler(void) { main(); }
+extern uint32_t _sidata, _sdata, _edata, _sbss, _ebss;
+
+void Reset_Handler(void) {
+    uint32_t *src = &_sidata, *dst = &_sdata;
+    while (dst < &_edata) *dst++ = *src++;
+    dst = &_sbss;
+    while (dst < &_ebss) *dst++ = 0u;
+    main();
+}

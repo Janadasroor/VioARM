@@ -521,7 +521,8 @@ impl Behavior for SioBehavior {
                 0x038 => SIO_GPIO_OE_SET,
                 0x040 => SIO_GPIO_OE_CLR,
                 0x048 => SIO_GPIO_OE_XOR,
-                0x014 | 0x01C | 0x024 | 0x02C => 0xFFFF_FFFF, // GPIO_HI_* ignored for GP0..29
+                0x014 | 0x01C | 0x024 | 0x02C | 0x034 | 0x03C | 0x044 | 0x04C => 0xFFFF_FFFF, // GPIO_HI_* ignored for GP0..29
+                0x060..=0x078 => 0xFFFF_FFFF, // DIV_* removed on RP2350
                 _ => offset,
             }
         } else {
@@ -685,12 +686,12 @@ impl Behavior for SioBehavior {
             }
             SIO_FIFO_ST => 0x0000_0002, // RDY=1 (TX FIFO ready), VLD=0
             SIO_SPINLOCK_ST => self.spinlocks,
-            SIO_DIV_QUOTIENT => {
+            SIO_DIV_QUOTIENT if !self.is_rp2350 => {
                 self.div_dirty = false;
                 self.div_quotient
             }
-            SIO_DIV_REMAINDER => self.div_remainder,
-            SIO_DIV_CSR => 1u32 | (u32::from(self.div_dirty) << 1), // READY=1
+            SIO_DIV_REMAINDER if !self.is_rp2350 => self.div_remainder,
+            SIO_DIV_CSR if !self.is_rp2350 => 1u32 | (u32::from(self.div_dirty) << 1), // READY=1
             off if (SIO_INTERP0_BASE..SIO_INTERP1_END).contains(&off) && (off & 3) == 0 => {
                 let idx = ((off - SIO_INTERP0_BASE) / 0x40) as usize;
                 let reg = (off - SIO_INTERP0_BASE) % 0x40;

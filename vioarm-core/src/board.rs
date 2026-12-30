@@ -15390,7 +15390,7 @@ pub fn rp2350() -> BoardMemory {
     let mut mem = SystemMemory::new(backing);
     let clock = ClockState::shared();
     mem.set_clock(clock.clone());
-    let clock_tree = Rp2040ClockTree::shared(clock.clone());
+    let clock_tree = Rp2040ClockTree::shared_rp2350(clock.clone());
     let gpio_state = Rp2040GpioState::shared();
 
     mem.attach(Box::new(Resets::for_device::<Rp2350>()));
@@ -15434,7 +15434,6 @@ pub fn rp2350() -> BoardMemory {
         "PLL_USB",
         "CLOCKS",
         "SIO",
-        "SIO_NS",
         "IO_BANK0",
         "PADS_BANK0",
         "UART0",

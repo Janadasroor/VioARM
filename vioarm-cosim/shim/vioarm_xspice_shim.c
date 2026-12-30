@@ -355,7 +355,7 @@ static uint8_t *read_file_all(const char *path, size_t *out_len) {
         return NULL;
     }
     long sz = ftell(f);
-    if (sz <= 0) {
+    if (sz <= 0 || sz > (64L * 1024L * 1024L)) {
         fclose(f);
         return NULL;
     }
@@ -488,6 +488,13 @@ VIOARM_COSIM_EXPORT
 #endif
 void Cosim_setup(struct co_info *pinfo) {
     if (!pinfo) return;
+    pinfo->in_count = 0;
+    pinfo->out_count = 0;
+    pinfo->inout_count = 0;
+    pinfo->step = NULL;
+    pinfo->in_fn = NULL;
+    pinfo->cleanup = NULL;
+    pinfo->handle = NULL;
     if (pinfo->lib_argc < 4) {
         fprintf(stderr,
                 "vioarm_xspice_shim: expected lib_args=[board fw_path in_pins out_pins [inout_pins]]\n");

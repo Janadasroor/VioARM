@@ -86,18 +86,31 @@ impl Nrf52Timer {
         let next = ((u64::from(prev).wrapping_add(steps)) % period) as u32;
         self.counter = next;
 
-        for i in 0..6 {
+        let mut order: [(u32, usize); 6] = core::array::from_fn(|i| {
             let target = self.cc[i] & mask;
             let dist = target.wrapping_sub(prev) & mask;
-            if (dist > 0 && u64::from(dist) <= steps) || (steps >= period) {
+            let sort_key = if dist == 0 && steps >= period { mask } else { dist };
+            (sort_key, i)
+        });
+        order.sort_by_key(|&(d, i)| (d, i));
+        let mut effective_steps = steps;
+        for (dist, i) in order {
+            let target = self.cc[i] & mask;
+            let raw_dist = target.wrapping_sub(prev) & mask;
+            if (raw_dist > 0 && u64::from(raw_dist) <= effective_steps)
+                || (effective_steps >= period)
+            {
                 self.ev_compare[i] = 1;
-                if (self.shorts & (1u32 << i)) != 0 {
-                    // COMPARE[i]_CLEAR
+                let clears = (self.shorts & (1u32 << i)) != 0;
+                let stops = (self.shorts & (1u32 << (i + 8))) != 0;
+                if clears {
                     self.counter = 0;
                 }
-                if (self.shorts & (1u32 << (i + 8))) != 0 {
-                    // COMPARE[i]_STOP
+                if stops {
                     self.running = false;
+                }
+                if clears || stops {
+                    effective_steps = u64::from(dist);
                 }
             }
         }

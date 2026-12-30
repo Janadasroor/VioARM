@@ -207,8 +207,10 @@ impl Peripheral for Ra4m1Adc14 {
 
     fn reset(&mut self) {
         let icu = self.icu.clone();
+        let ain = self.ain_code14;
         *self = Self::new();
         self.icu = icu;
+        self.ain_code14 = ain;
     }
 
     fn name(&self) -> &'static str {

@@ -89,10 +89,8 @@ struct DmaBehavior {
     n_channels_off: u32,
     ch: [ChannelState; MAX_CHANNELS],
     intr: u32,
-    inte0: u32,
-    intf0: u32,
-    inte1: u32,
-    intf1: u32,
+    inte: [u32; 4],
+    intf: [u32; 4],
 }
 
 impl DmaBehavior {
@@ -106,11 +104,14 @@ impl DmaBehavior {
             n_channels_off: if is_rp2350 { 0x468 } else { DMA_N_CHANNELS },
             ch: [ChannelState::default(); MAX_CHANNELS],
             intr: 0,
-            inte0: 0,
-            intf0: 0,
-            inte1: 0,
-            intf1: 0,
+            inte: [0; 4],
+            intf: [0; 4],
         }
+    }
+
+    #[inline]
+    fn num_irqs(&self) -> usize {
+        if self.num_channels == 16 { 4 } else { 2 }
     }
 
     #[inline]
@@ -132,12 +133,8 @@ impl DmaBehavior {
         }
     }
 
-    fn ints0(&self) -> u32 {
-        ((self.intr & self.inte0) | self.intf0) & self.ch_mask()
-    }
-
-    fn ints1(&self) -> u32 {
-        ((self.intr & self.inte1) | self.intf1) & self.ch_mask()
+    fn ints(&self, irq: usize) -> u32 {
+        ((self.intr & self.inte[irq]) | self.intf[irq]) & self.ch_mask()
     }
 }
 
@@ -208,25 +205,23 @@ impl Behavior for DmaBehavior {
         let next = view.merged(offset, val, shift);
         let mask = self.ch_mask();
         match offset {
-            DMA_INTR | DMA_INTR1 | DMA_INTS0 | DMA_INTS1 => {
-                self.intr &= !(lane & mask);
-                self.intr
-            }
-            DMA_INTE0 => {
-                self.inte0 = next & mask;
-                self.inte0
-            }
-            DMA_INTF0 => {
-                self.intf0 = next & mask;
-                self.intf0
-            }
-            DMA_INTE1 => {
-                self.inte1 = next & mask;
-                self.inte1
-            }
-            DMA_INTF1 => {
-                self.intf1 = next & mask;
-                self.intf1
+            off if (DMA_INTR..DMA_INTR + (self.num_irqs() as u32) * 0x10).contains(&off) => {
+                let bank = ((off - DMA_INTR) / 0x10) as usize;
+                match (off - DMA_INTR) % 0x10 {
+                    0x00 | 0x0C => {
+                        self.intr &= !(lane & mask);
+                        self.intr
+                    }
+                    0x04 => {
+                        self.inte[bank] = next & mask;
+                        self.inte[bank]
+                    }
+                    0x08 => {
+                        self.intf[bank] = next & mask;
+                        self.intf[bank]
+                    }
+                    _ => next,
+                }
             }
             off if off == self.multi_trig_off => {
                 for ch in 0..self.num_channels {
@@ -271,13 +266,16 @@ impl Behavior for DmaBehavior {
             }
         }
         match offset {
-            DMA_INTR | DMA_INTR1 => self.intr & self.ch_mask(),
-            DMA_INTE0 => self.inte0,
-            DMA_INTF0 => self.intf0,
-            DMA_INTS0 => self.ints0(),
-            DMA_INTE1 => self.inte1,
-            DMA_INTF1 => self.intf1,
-            DMA_INTS1 => self.ints1(),
+            off if (DMA_INTR..DMA_INTR + (self.num_irqs() as u32) * 0x10).contains(&off) => {
+                let bank = ((off - DMA_INTR) / 0x10) as usize;
+                match (off - DMA_INTR) % 0x10 {
+                    0x00 => self.intr & self.ch_mask(),
+                    0x04 => self.inte[bank],
+                    0x08 => self.intf[bank],
+                    0x0C => self.ints(bank),
+                    _ => value,
+                }
+            }
             off if off == self.chan_abort_off => 0,
             off if off == self.n_channels_off => self.num_channels as u32,
             _ => value,
@@ -347,20 +345,24 @@ impl Behavior for DmaBehavior {
     }
 
     fn pending(&self, _view: &Registers<&[u32]>) -> u32 {
-        u32::from(self.ints0() != 0) | (u32::from(self.ints1() != 0) << 1)
+        let mut p = 0u32;
+        for i in 0..self.num_irqs() {
+            if self.ints(i) != 0 {
+                p |= 1u32 << i;
+            }
+        }
+        p
     }
 
     fn lines(&self) -> u32 {
-        0b11
+        (1u32 << self.num_irqs()) - 1
     }
 
     fn reset(&mut self) {
         self.ch = [ChannelState::default(); MAX_CHANNELS];
         self.intr = 0;
-        self.inte0 = 0;
-        self.intf0 = 0;
-        self.inte1 = 0;
-        self.intf1 = 0;
+        self.inte = [0; 4];
+        self.intf = [0; 4];
     }
 }
 
@@ -375,9 +377,14 @@ impl Rp2040Dma {
             12
         };
         let exc = def.irqs.first().map_or(Some(16 + 11), |irq| Some(16 + irq.number));
+        let w1c = if num_channels == 16 {
+            &[DMA_INTR, DMA_INTR1, DMA_INTS0, DMA_INTS1, 0x420, 0x42C, 0x430, 0x43C][..]
+        } else {
+            &[DMA_INTR, DMA_INTR1, DMA_INTS0, DMA_INTS1][..]
+        };
         Self {
             inner: AtomicRegisterFile::new(def, DmaBehavior::new(mailbox, num_channels))
-                .with_w1c_offsets(&[DMA_INTR, DMA_INTR1, DMA_INTS0, DMA_INTS1])
+                .with_w1c_offsets(w1c)
                 .with_exception(exc),
         }
     }

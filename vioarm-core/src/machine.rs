@@ -369,6 +369,9 @@ impl<M: PeripheralBus> Machine<M> {
                     .is_some()
                 {
                     self.core.sleeping = false;
+                    // Force an immediate exception-check boundary on wakeup so tight
+                    // `cpsid i; wfi; cpsie i; beq` loops cannot starve under fast_quantum.
+                    self.fast_countdown = 0;
                 }
             }
             if self.core.sleeping {
@@ -768,12 +771,13 @@ impl Machine<BoardMemory> {
             || name == "uno_r4_wifi"
         {
             Self::armv7em(mem)
+        } else if name == "rp2350" || name == "pico2" {
+            let fpu_ctx = mem.fpu_ctx();
+            Self::armv8m_mainline_with_fpu(mem, fpu_ctx)
         } else if name.starts_with("stm32u5")
             || name.starts_with("stm32h5")
             || name.starts_with("stm32wba")
             || name.starts_with("stm32l5")
-            || name == "rp2350"
-            || name == "pico2"
         {
             Self::armv8m_mainline(mem)
         } else {

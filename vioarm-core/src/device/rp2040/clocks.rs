@@ -29,6 +29,8 @@ pub const RP2040_BOOT_HZ: u32 = 12_000_000;
 pub struct Rp2040ClockTree {
     /// Shared VioARM CPU clock handle.
     pub clock: Arc<Mutex<ClockState>>,
+    /// True on RP2350 (`CLK_REF_DIV`/`CLK_SYS_DIV` INT at bit 16, unity `0x1_0000`).
+    pub is_rp2350: bool,
     /// External crystal oscillator rate (Hz).
     pub xosc_hz: u32,
     /// `PLL_SYS` locked output rate (Hz), `0` if powered down.
@@ -49,21 +51,33 @@ impl Rp2040ClockTree {
     /// Create a shared RP2040 clock tree linked to `clock`.
     #[must_use]
     pub fn shared(clock: Arc<Mutex<ClockState>>) -> Arc<Mutex<Self>> {
+        Self::shared_with_variant(clock, false)
+    }
+
+    /// Create a shared RP2350 clock tree (`CLK_REF_DIV` / `CLK_SYS_DIV` INT at bit 16, unity `0x1_0000`).
+    #[must_use]
+    pub fn shared_rp2350(clock: Arc<Mutex<ClockState>>) -> Arc<Mutex<Self>> {
+        Self::shared_with_variant(clock, true)
+    }
+
+    fn shared_with_variant(clock: Arc<Mutex<ClockState>>, is_rp2350: bool) -> Arc<Mutex<Self>> {
         {
             let mut c = clock.lock().unwrap();
             c.sysclk_hz = RP2040_BOOT_HZ;
             c.hse_hz = RP2040_XOSC_HZ;
             c.hsi_hz = RP2040_BOOT_HZ;
         }
+        let div_reset = if is_rp2350 { 0x0001_0000 } else { 0x0000_0100 };
         Arc::new(Mutex::new(Self {
             clock,
+            is_rp2350,
             xosc_hz: RP2040_XOSC_HZ,
             pll_sys_hz: 0,
             pll_usb_hz: 0,
             clk_ref_ctrl: 0,
-            clk_ref_div: 0x100,
+            clk_ref_div: div_reset,
             clk_sys_ctrl: 0,
-            clk_sys_div: 0x100,
+            clk_sys_div: div_reset,
         }))
     }
 
@@ -75,7 +89,11 @@ impl Rp2040ClockTree {
             1 if self.pll_usb_hz > 0 => self.pll_usb_hz,
             _ => RP2040_BOOT_HZ,
         };
-        let ref_div = ((self.clk_ref_div >> 8) & 3).max(1);
+        let ref_div = if self.is_rp2350 {
+            ((self.clk_ref_div >> 16) & 0xFF).max(1)
+        } else {
+            ((self.clk_ref_div >> 8) & 3).max(1)
+        };
         let clk_ref_hz = (ref_base / ref_div).max(1);
 
         let src = self.clk_sys_ctrl & 1;
@@ -91,7 +109,11 @@ impl Rp2040ClockTree {
                 _ => RP2040_BOOT_HZ,
             }
         };
-        let div_int = (self.clk_sys_div >> 8).max(1);
+        let div_int = if self.is_rp2350 {
+            (self.clk_sys_div >> 16).max(1)
+        } else {
+            (self.clk_sys_div >> 8).max(1)
+        };
         let hz = (base_hz / div_int).max(1);
         self.clock.lock().unwrap().sysclk_hz = hz;
     }
@@ -101,9 +123,10 @@ impl Rp2040ClockTree {
         self.pll_sys_hz = 0;
         self.pll_usb_hz = 0;
         self.clk_ref_ctrl = 0;
-        self.clk_ref_div = 0x100;
+        let div_reset = if self.is_rp2350 { 0x0001_0000 } else { 0x0000_0100 };
+        self.clk_ref_div = div_reset;
         self.clk_sys_ctrl = 0;
-        self.clk_sys_div = 0x100;
+        self.clk_sys_div = div_reset;
         self.recompute();
     }
 }
@@ -122,8 +145,10 @@ pub struct Resets {
     inner: AtomicRegisterFile<ResetsBehavior>,
 }
 
-#[derive(Debug, Default)]
-struct ResetsBehavior;
+#[derive(Debug)]
+struct ResetsBehavior {
+    reset_mask: u32,
+}
 
 impl Behavior for ResetsBehavior {
     fn needs_tick() -> bool {
@@ -132,7 +157,7 @@ impl Behavior for ResetsBehavior {
 
     fn on_read(&mut self, view: &mut Registers<&mut [u32]>, offset: u32, value: u32) -> u32 {
         if offset == RESETS_RESET_DONE {
-            return (!view.get(RESETS_RESET)) & RESETS_MASK;
+            return (!view.get(RESETS_RESET)) & self.reset_mask;
         }
         value
     }
@@ -143,8 +168,13 @@ impl Resets {
     #[must_use]
     pub fn for_device<D: Device>() -> Self {
         let def = D::peripheral("RESETS").expect("RP2040 RESETS missing in SVD");
+        let is_rp2350 = def
+            .registers
+            .iter()
+            .any(|r| r.name == "RESET" && r.reset == 0x1FFF_FFFF);
+        let reset_mask = if is_rp2350 { 0x1FFF_FFFF } else { RESETS_MASK };
         Self {
-            inner: AtomicRegisterFile::new(def, ResetsBehavior),
+            inner: AtomicRegisterFile::new(def, ResetsBehavior { reset_mask }),
         }
     }
 }
@@ -269,8 +299,10 @@ pub struct Rosc {
     inner: AtomicRegisterFile<RoscBehavior>,
 }
 
-#[derive(Debug, Default)]
-struct RoscBehavior;
+#[derive(Debug)]
+struct RoscBehavior {
+    status_off: u32,
+}
 
 impl Behavior for RoscBehavior {
     fn needs_tick() -> bool {
@@ -278,7 +310,7 @@ impl Behavior for RoscBehavior {
     }
 
     fn on_read(&mut self, _view: &mut Registers<&mut [u32]>, offset: u32, value: u32) -> u32 {
-        if offset == ROSC_STATUS {
+        if offset == self.status_off {
             return OSC_STATUS_STABLE | OSC_STATUS_ENABLED;
         }
         value
@@ -290,8 +322,13 @@ impl Rosc {
     #[must_use]
     pub fn for_device<D: Device>() -> Self {
         let def = D::peripheral("ROSC").expect("RP2040 ROSC missing in SVD");
+        let status_off = def
+            .registers
+            .iter()
+            .find(|r| r.name == "STATUS")
+            .map_or(ROSC_STATUS, |r| r.offset);
         Self {
-            inner: AtomicRegisterFile::new(def, RoscBehavior),
+            inner: AtomicRegisterFile::new(def, RoscBehavior { status_off }),
         }
     }
 }
@@ -466,6 +503,13 @@ pub struct Clocks {
 #[derive(Debug)]
 struct ClocksBehavior {
     tree: Arc<Mutex<Rp2040ClockTree>>,
+    clk_usb_selected: u32,
+    clk_adc_selected: u32,
+    clk_rtc_selected: Option<u32>,
+    wake_en0: u32,
+    wake_en1: u32,
+    enabled0: u32,
+    enabled1: u32,
 }
 
 impl Behavior for ClocksBehavior {
@@ -511,9 +555,15 @@ impl Behavior for ClocksBehavior {
         match offset {
             CLK_REF_SELECTED => 1u32 << (view.get(CLK_REF_CTRL) & 3),
             CLK_SYS_SELECTED => 1u32 << (view.get(CLK_SYS_CTRL) & 1),
-            CLK_PERI_SELECTED | CLK_USB_SELECTED | CLK_ADC_SELECTED | CLK_RTC_SELECTED => 1,
-            ENABLED0 => view.get(WAKE_EN0),
-            ENABLED1 => view.get(WAKE_EN1),
+            off if off == CLK_PERI_SELECTED
+                || off == self.clk_usb_selected
+                || off == self.clk_adc_selected
+                || self.clk_rtc_selected == Some(off) =>
+            {
+                1
+            }
+            off if off == self.enabled0 => view.get(self.wake_en0),
+            off if off == self.enabled1 => view.get(self.wake_en1),
             _ => value,
         }
     }
@@ -528,8 +578,19 @@ impl Clocks {
     #[must_use]
     pub fn for_device<D: Device>(tree: Arc<Mutex<Rp2040ClockTree>>) -> Self {
         let def = D::peripheral("CLOCKS").expect("RP2040 CLOCKS missing in SVD");
+        let is_rp2350 = def.registers.iter().any(|r| r.name == "CLK_HSTX_CTRL");
+        let beh = ClocksBehavior {
+            tree,
+            clk_usb_selected: if is_rp2350 { 0x68 } else { CLK_USB_SELECTED },
+            clk_adc_selected: if is_rp2350 { 0x74 } else { CLK_ADC_SELECTED },
+            clk_rtc_selected: if is_rp2350 { None } else { Some(CLK_RTC_SELECTED) },
+            wake_en0: if is_rp2350 { 0xAC } else { WAKE_EN0 },
+            wake_en1: if is_rp2350 { 0xB0 } else { WAKE_EN1 },
+            enabled0: if is_rp2350 { 0xBC } else { ENABLED0 },
+            enabled1: if is_rp2350 { 0xC0 } else { ENABLED1 },
+        };
         Self {
-            inner: AtomicRegisterFile::new(def, ClocksBehavior { tree }),
+            inner: AtomicRegisterFile::new(def, beh),
         }
     }
 }

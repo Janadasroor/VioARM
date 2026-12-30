@@ -57,7 +57,7 @@ fn compile_and_run(
     let mut m = Machine::for_mem(board_name, mem);
     m.load_image(&image);
     m.reset().expect("machine.reset");
-    let _ = m.run(500_000);
+    assert!(matches!(m.run(500_000), Err(vioarm_core::error::HaltCause::CycleBudgetExhausted)), "firmware should reach idle loop without faulting");
     let tx = m.drain_device(uart_dev);
     String::from_utf8_lossy(&tx).into_owned()
 }
@@ -194,7 +194,7 @@ int main(void) {
     uart_puts("[RP2040] fails=0x");
     uart_hex(fails);
     uart_puts(fails == 0 ? " PASS\n" : " FAIL\n");
-    __asm__ volatile ("bkpt #0");
+    while (1) { __asm__ volatile ("wfi"); }
     while (1) {}
 }
 
@@ -352,7 +352,7 @@ int main(void) {
     out[22] = h[fails & 0xF];
     if (fails != 0u) { out[24]='F'; out[25]='A'; out[26]='I'; out[27]='L'; }
     uarte_send(out);
-    __asm__ volatile ("bkpt #0");
+    while (1) { __asm__ volatile ("wfi"); }
     while (1) {}
 }
 
@@ -510,7 +510,7 @@ int main(void) {
     sci2_puts("[RA4M1] fails=0x");
     sci2_hex(fails);
     sci2_puts(fails == 0 ? " PASS\n" : " FAIL\n");
-    __asm__ volatile ("bkpt #0");
+    while (1) { __asm__ volatile ("wfi"); }
     while (1) {}
 }
 

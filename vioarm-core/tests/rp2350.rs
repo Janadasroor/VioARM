@@ -151,13 +151,14 @@ extern uint32_t _estack;
 void Reset_Handler(void);
 void TIMER1_IRQ_0_Handler(void);
 void Default_Handler(void) { while (1) {} }
+void HardFault_Handler(void) { while (1) {} }
 
 __attribute__((section(".isr_vector"), used))
 const uint32_t vectors[48] = {
     [0]      = (uint32_t)&_estack,
     [1]      = (uint32_t)Reset_Handler,
     [2]      = (uint32_t)Default_Handler,
-    [3]      = (uint32_t)Default_Handler,
+    [3]      = (uint32_t)HardFault_Handler,
     [16 + 4] = (uint32_t)TIMER1_IRQ_0_Handler, // IRQ 4 = TIMER1_IRQ_0
 };
 
@@ -230,17 +231,26 @@ int main(void) {
     REG32(TIMER1_BASE + 0x40) = 1u;
     REG32(NVIC_ISER0) = (1u << 4);
     REG32(TIMER1_BASE + 0x10) = REG32(TIMER1_BASE + 0x28) + 20u;
-    while (g_irqs < 3u) { __asm__ volatile ("wfi"); }
+    while (1) {
+        __asm__ volatile ("cpsid i");
+        if (g_irqs >= 3u) { __asm__ volatile ("cpsie i"); break; }
+        __asm__ volatile ("dsb; wfi; isb");
+        __asm__ volatile ("cpsie i");
+    }
 
     if (fpu_val == 325 && dst_buf[3] == 0x44u && g_irqs == 3u) {
         uart_puts("RP2350_M33_OK\n");
     } else {
         uart_puts("RP2350_FAIL\n");
     }
-    __asm__ volatile ("bkpt #0");
-    while (1) {}
+    while (1) { __asm__ volatile ("wfi"); }
 }
+extern uint32_t _sidata, _sdata, _edata, _sbss, _ebss;
 void Reset_Handler(void) {
+    uint32_t *src = &_sidata, *dst = &_sdata;
+    while (dst < &_edata) *dst++ = *src++;
+    dst = &_sbss;
+    while (dst < &_ebss) *dst++ = 0u;
     REG32(SCB_CPACR) |= (0xFu << 20);
     __asm__ volatile ("dsb; isb");
     main();
@@ -256,12 +266,13 @@ _estack = ORIGIN(RAM) + LENGTH(RAM);
 SECTIONS {
     .isr_vector : { KEEP(*(.isr_vector)) } > FLASH
     .text       : { *(.text*) *(.rodata*) } > FLASH
-    .data       : { *(.data*) } > RAM AT > FLASH
-    .bss        : { *(.bss*) *(COMMON) } > RAM
+    _sidata = LOADADDR(.data);
+    .data       : { _sdata = .; *(.data*) _edata = .; } > RAM AT > FLASH
+    .bss        : { _sbss = .; *(.bss*) *(COMMON) _ebss = .; } > RAM
 }
 "#;
 
-    let tmp = std::env::temp_dir().join("vioarm_rp2350_m33_test");
+    let tmp = std::env::temp_dir().join(format!("vioarm_rp2350_m33_{}", std::process::id()));
     let _ = std::fs::create_dir_all(&tmp);
     let c_path = tmp.join("fw.c");
     let ld_path = tmp.join("rp2350.ld");
@@ -276,6 +287,8 @@ SECTIONS {
             "-mfpu=fpv5-sp-d16",
             "-mfloat-abi=hard",
             "-O2",
+            "-Wall",
+            "-Wextra",
             "-ffreestanding",
             "-nostdlib",
             &format!("-T{}", ld_path.display()),
@@ -290,11 +303,55 @@ SECTIONS {
     let elf = std::fs::read(&elf_path).unwrap();
     let img = loader::load_elf(&elf).expect("load RP2350 ELF");
     let mut m = Machine::for_name("pico2", &img).expect("boot pico2");
-    let _ = m.run(50_000);
+    let _ = std::fs::remove_dir_all(&tmp);
+    assert!(matches!(m.run(50_000), Err(vioarm_core::error::HaltCause::CycleBudgetExhausted)), "RP2350 firmware should park in idle WFI without faulting");
 
     let tx = m.core.mem().devices_mut().iter_mut().find(|d| d.name() == "uart0").expect("uart0").drain_output();
     let out = String::from_utf8_lossy(&tx);
     assert_eq!(out, "RP2350_M33_OK\n", "unexpected UART0 output: {out:?}");
     assert_eq!(m.core.mem().cpu_hz(), 150_000_000);
     assert_eq!(m.gpio_pin(1, 9), Some((GpioPinMode::OutputPushPull, true)), "PIO2 GP25 LED should be high");
+}
+
+#[test]
+fn rp2350_patch85_audit_regressions() {
+    let mut mem = board::rp2350();
+
+    // 1. RESETS_DONE reports full 29-bit RP2350 mask (bits 25..28 = TRNG/UART0/UART1/USBCTRL)
+    w32(&mut mem, 0x4002_3000, 0x1FFF_FFFF);
+    assert_eq!(r32(&mut mem, 0x4002_0008), 0x1FFF_FFFF, "RP2350 RESETS_DONE 29-bit mask");
+
+    // 2. ROSC.STATUS sits at 0x1C on RP2350 (shifted +4 by ROSC.RANDOM)
+    assert_ne!(r32(&mut mem, 0x400E_801C) & (1 << 31), 0, "RP2350 ROSC.STATUS STABLE at 0x1C");
+
+    // 3. CLK_SYS_DIV uses INT[31:16] on RP2350 (unity = 0x0001_0000, NOT 0x100)
+    w32(&mut mem, 0x4004_8000, 0x00FA_BAA0); // XOSC
+    w32(&mut mem, 0x4005_0000, 1);
+    w32(&mut mem, 0x4005_0008, 125);
+    w32(&mut mem, 0x4005_0004, 0);
+    w32(&mut mem, 0x4005_000C, (5 << 16) | (2 << 12)); // 150 MHz PLL_SYS
+    w32(&mut mem, 0x4001_003C, 1); // CLK_SYS_CTRL -> PLL_SYS
+    w32(&mut mem, 0x4001_0040, 0x0001_0000); // unity divider
+    assert_eq!(mem.cpu_hz(), 150_000_000, "RP2350 CLK_SYS_DIV=0x1_0000 must stay 150 MHz");
+    w32(&mut mem, 0x4001_0040, 0x0002_0000); // divide by 2
+    assert_eq!(mem.cpu_hz(), 75_000_000, "RP2350 CLK_SYS_DIV=0x2_0000 must divide to 75 MHz");
+
+    // 4. CLOCKS WAKE_EN0/ENABLED0 at 0xAC/0xBC (no collision with FC0_SRC at 0xA0)
+    w32(&mut mem, 0x4001_00AC, 0x1234_5678);
+    assert_eq!(r32(&mut mem, 0x4001_00BC), 0x1234_5678, "RP2350 CLOCKS ENABLED0 mirrors WAKE_EN0");
+
+    // 5. DMA_IRQ_2 (IRQ 12) and DMA_IRQ_3 (IRQ 13) via INTF2/INTF3
+    w32(&mut mem, 0x5000_0428, 1 << 15); // INTF2
+    assert_eq!(r32(&mut mem, 0x5000_042C) & (1 << 15), 1 << 15, "DMA INTS2");
+    w32(&mut mem, 0x5000_0438, 1 << 14); // INTF3
+    assert_eq!(r32(&mut mem, 0x5000_043C) & (1 << 14), 1 << 14, "DMA INTS3");
+
+    // 6. PWM slice 11 must not clobber GP22/GP23 (slice 3)
+    w32(&mut mem, 0x400A_80DC + 0x0C, 0xFFFF_FFFF); // CH11_CC high
+    w32(&mut mem, 0x400A_80F0, 1 << 11);
+    w32(&mut mem, 0x400A_8108, 1 << 11); // IRQ1_INTF
+    assert_eq!(r32(&mut mem, 0x400A_810C) & (1 << 11), 1 << 11, "PWM IRQ1_INTS");
+
+    // 7. SIO_NS (0xD002_0000) is mounted as a latch instead of unmapped fault
+    assert!(mem.read_word(0xD002_0000).is_ok(), "SIO_NS should be mapped");
 }

@@ -237,6 +237,12 @@ impl<M: Bus> SystemMemory<M> {
         mem
     }
 
+    /// Return a clone of the `SCB`'s shared `FPCCR`/`FPCAR` state handle.
+    #[must_use]
+    pub fn fpu_ctx(&self) -> Arc<Mutex<FpuCtx>> {
+        self.scb.fpu_ctx()
+    }
+
     /// Switch the SCB's MPU to the `PMSAv8` (v8-M) model, banked per security
     /// state. The machine builder calls this for an `ARMv8-M` core.
     pub fn enable_pmsav8(&mut self) {
@@ -524,6 +530,36 @@ impl<M: Bus> SystemMemory<M> {
         if let Some(latch) = &self.watchdog {
             *latch.lock().unwrap_or_else(|e| e.into_inner()) = false;
         }
+        if let Some(mb) = &self.dma_mailbox {
+            mb.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        }
+        if let Some(mb) = &self.eth_mailbox {
+            let mut g = mb.lock().unwrap_or_else(|e| e.into_inner());
+            g.ops.clear();
+            g.results.clear();
+        }
+        if let Some(mb) = &self.fdcan_mailbox {
+            let mut g = mb.lock().unwrap_or_else(|e| e.into_inner());
+            g.reads.clear();
+            g.writes.clear();
+            g.results.clear();
+        }
+        if let Some(mb) = &self.dma2d_mailbox {
+            let mut g = mb.lock().unwrap_or_else(|e| e.into_inner());
+            g.reads.clear();
+            g.writes.clear();
+            g.results.clear();
+        }
+        if let Some(mb) = &self.udma_mailbox {
+            let mut g = mb.lock().unwrap_or_else(|e| e.into_inner());
+            g.ops.clear();
+            g.results.clear();
+        }
+        if let Some(mb) = &self.gpdma_lli_mailbox {
+            let mut g = mb.lock().unwrap_or_else(|e| e.into_inner());
+            g.reads.clear();
+            g.results.clear();
+        }
     }
 
     /// Whether a reset has been latched since the last one — by
@@ -673,19 +709,21 @@ impl<M: Bus> SystemMemory<M> {
                 if len == 4 && (src & 3) == 0 && (dst & 3) == 0 {
                     if let Ok(word) = self.read_word(src) {
                         let _ = self.write_word(dst, word);
-                        continue;
                     }
+                    continue;
                 } else if len == 2 && (src & 1) == 0 && (dst & 1) == 0 {
                     if let Ok(half) = self.read_half(src) {
                         let _ = self.write_half(dst, half);
-                        continue;
                     }
+                    continue;
                 }
                 for i in 0..len {
-                    let Some(byte) = self.read(src.wrapping_add(u32::from(i))).ok() else {
-                        continue;
+                    let Ok(byte) = self.read(src.wrapping_add(u32::from(i))) else {
+                        break;
                     };
-                    let _ = self.write(dst.wrapping_add(u32::from(i)), byte);
+                    if self.write(dst.wrapping_add(u32::from(i)), byte).is_err() {
+                        break;
+                    }
                 }
             }
         }

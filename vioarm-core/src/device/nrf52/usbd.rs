@@ -126,7 +126,7 @@ impl Nrf52Usbd {
     }
 
     fn start_epin(&mut self, ep: usize) {
-        if (self.enable & 1) == 0 || (self.epinen & (1 << ep)) == 0 {
+        if (self.enable & 1) == 0 || (self.epinen & (1 << ep)) == 0 || self.halted_epin[ep] != 0 {
             return;
         }
         let cnt = self.epin_maxcnt[ep].min(64);
@@ -151,11 +151,11 @@ impl Nrf52Usbd {
     }
 
     fn start_epout(&mut self, ep: usize) {
-        if (self.enable & 1) == 0 || (self.epouten & (1 << ep)) == 0 {
+        if (self.enable & 1) == 0 || (self.epouten & (1 << ep)) == 0 || self.halted_epout[ep] != 0 {
             return;
         }
         let cnt = self.epout_maxcnt[ep].min(self.size_epout[ep].min(64));
-        if cnt > 0 {
+        if cnt > 0 && self.epout_ptr[ep] != 0 {
             for i in 0..cnt as usize {
                 self.epout_stage[i] = self.host_rx.pop_front().unwrap_or(0);
             }
@@ -177,7 +177,7 @@ impl Nrf52Usbd {
                 // ENDEPOUT0_EP0RCVOUT
                 self.ev_ep0datadone = 1;
             }
-            if (self.shorts & (1 << 0)) != 0 && self.epin_maxcnt[0] > 0 {
+            if (self.shorts & (1 << 0)) != 0 && self.ev_ep0datadone != 0 && self.epin_maxcnt[0] > 0 {
                 // EP0DATADONE_STARTEPIN0
                 self.start_epin(0);
             }
@@ -299,6 +299,13 @@ impl Peripheral for Nrf52Usbd {
                 // TASKS_STARTISOOUT
                 if (self.enable & 1) != 0 && (self.epouten & (1 << 8)) != 0 {
                     let cnt = self.isoout_maxcnt.min(64);
+                    if cnt > 0 && self.isoout_ptr != 0 {
+                        for i in 0..cnt as usize {
+                            self.epout_stage[i] = self.host_rx.pop_front().unwrap_or(0);
+                        }
+                        let mut mb = self.mailbox.lock().unwrap_or_else(|e| e.into_inner());
+                        mb.push((BASE + 0x900, self.isoout_ptr, cnt as u8));
+                    }
                     self.isoout_amount = cnt;
                     self.ev_started = 1;
                     self.ev_endisoout = 1;
@@ -371,7 +378,7 @@ impl Peripheral for Nrf52Usbd {
             0x518 => {
                 let next = merge_byte(self.epstall, val, shift);
                 self.epstall = next & 0x187;
-                if shift == 8 || shift == 24 {
+                if shift == 24 {
                     self.apply_epstall(self.epstall);
                 }
             }

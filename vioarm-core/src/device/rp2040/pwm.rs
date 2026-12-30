@@ -53,6 +53,9 @@ struct PwmBehavior {
     inte_off: u32,
     intf_off: u32,
     ints_off: u32,
+    is_rp2350: bool,
+    irq1_inte: u32,
+    irq1_intf: u32,
     /// Fractional cycle accumulators (in 1/16th cycles, matching 8.4 `DIV`).
     frac16: [u64; MAX_SLICES],
     /// Direction flag for `PH_CORRECT` mode (`false` = counting up, `true` = counting down).
@@ -70,6 +73,9 @@ impl PwmBehavior {
             inte_off: en_off + 8,
             intf_off: en_off + 12,
             ints_off: en_off + 16,
+            is_rp2350: num_slices == 12,
+            irq1_inte: 0,
+            irq1_intf: 0,
             frac16: [0; MAX_SLICES],
             counting_down: [false; MAX_SLICES],
             intr: 0,
@@ -93,6 +99,10 @@ impl PwmBehavior {
         let out_a = (ctr < cc_a) ^ a_inv;
         let out_b = (ctr < cc_b) ^ b_inv;
 
+        // On 30-GPIO parts (RP2040 / RP2350A Pico 2), slices 8..11 only exist on QFN-80 GP32..47.
+        if s >= 8 {
+            return;
+        }
         let mut g = self.gpio.lock().unwrap();
         let pin_a0 = 2 * s;
         let pin_b0 = 2 * s + 1;
@@ -137,6 +147,14 @@ impl Behavior for PwmBehavior {
                 self.intr &= !clear;
                 self.intr & mask
             }
+            off if self.is_rp2350 && off == 0x104 => {
+                self.irq1_inte = next & mask;
+                self.irq1_inte
+            }
+            off if self.is_rp2350 && off == 0x108 => {
+                self.irq1_intf = next & mask;
+                self.irq1_intf
+            }
             off if off < (self.num_slices as u32) * SLICE_STRIDE => {
                 let s = (off / SLICE_STRIDE) as usize;
                 let reg = off % SLICE_STRIDE;
@@ -174,6 +192,11 @@ impl Behavior for PwmBehavior {
             off if off == self.intr_off => self.intr & mask,
             off if off == self.ints_off => {
                 ((self.intr & view.get(self.inte_off)) | view.get(self.intf_off)) & mask
+            }
+            off if self.is_rp2350 && off == 0x104 => self.irq1_inte,
+            off if self.is_rp2350 && off == 0x108 => self.irq1_intf,
+            off if self.is_rp2350 && off == 0x10C => {
+                ((self.intr & self.irq1_inte) | self.irq1_intf) & mask
             }
             _ => value,
         }
@@ -238,16 +261,28 @@ impl Behavior for PwmBehavior {
     }
 
     fn pending(&self, view: &Registers<&[u32]>) -> u32 {
-        u32::from(
-            (((self.intr & view.get(self.inte_off)) | view.get(self.intf_off)) & self.slice_mask())
-                != 0,
-        )
+        let mask = self.slice_mask();
+        let l0 = u32::from(
+            (((self.intr & view.get(self.inte_off)) | view.get(self.intf_off)) & mask) != 0,
+        );
+        if self.is_rp2350 {
+            let l1 = u32::from((((self.intr & self.irq1_inte) | self.irq1_intf) & mask) != 0);
+            l0 | (l1 << 1)
+        } else {
+            l0
+        }
+    }
+
+    fn lines(&self) -> u32 {
+        if self.is_rp2350 { 0b11 } else { 1 }
     }
 
     fn reset(&mut self) {
         self.frac16 = [0; MAX_SLICES];
         self.counting_down = [false; MAX_SLICES];
         self.intr = 0;
+        self.irq1_inte = 0;
+        self.irq1_intf = 0;
         if let Ok(mut g) = self.gpio.lock() {
             g.pwm_out = 0;
         }
@@ -300,5 +335,8 @@ impl InterruptSource for Rp2040Pwm {
     }
     fn acknowledge(&mut self, lines: u32) {
         self.inner.acknowledge(lines);
+    }
+    fn lines(&self) -> u32 {
+        self.inner.lines()
     }
 }
