@@ -427,7 +427,11 @@ static void vioarm_cleanup(struct co_info *pinfo) {
     pinfo->handle = NULL;
 }
 
+#if defined(_MSC_VER)
+#  pragma comment(linker, "/EXPORT:Cosim_setup")
+#else
 VIOARM_COSIM_EXPORT
+#endif
 void Cosim_setup(struct co_info *pinfo) {
     if (!pinfo) return;
     if (pinfo->lib_argc < 4) {
