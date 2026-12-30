@@ -431,7 +431,7 @@ jobs:
             -Ltarget/release -lvioarm_cosim \
             -Wl,-rpath,'$ORIGIN/../../target/release' \
             -o vioarm-cosim/shim/libvioarm_xspice_shim.so
-          for sym in Cosim_setup viospice_jit_lookup_v2; do
+          for sym in Cosim_setup viospice_jit_lookup_v2 vioarm_cosim_abi_tag vioarm_cosim_bridge_abi_version vioarm_cosim_get_chip_count vioarm_cosim_get_chip_handle; do
             nm -D --defined-only vioarm-cosim/shim/libvioarm_xspice_shim.so | grep -q " ${sym}$" || { echo "Missing shim symbol: ${sym}"; exit 1; }
           done
           for sym in vioarm_cosim_create vioarm_cosim_destroy vioarm_cosim_step_duration vioarm_cosim_get_active_handle vioarm_cosim_set_fast_quantum; do

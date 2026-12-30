@@ -28,15 +28,24 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
+#if defined(_MSC_VER)
+#  define strcasecmp  _stricmp
+#  define strncasecmp _strnicmp
+#  define strtok_r    strtok_s
+#  define strdup      _strdup
+#else
+#  include <strings.h>
+#endif
 
 #include "ngspice/cmtypes.h"
 #include "ngspice/cosim.h"
 #include "vioarm_cosim.h"
+#include "vioarm_cosim_abi.h"
 
 #define MAX_PINS 128
 #define NUM_DAC_CH 2
 #define NUM_ADC_CH 16
+#define MAX_REGISTERED_CHIPS 8
 
 typedef struct {
     uint32_t port;
@@ -45,6 +54,7 @@ typedef struct {
 
 typedef struct {
     struct VioArmHandle *vio;
+    int chip_slot;
     double last_time;
     uint64_t last_quantum;
     unsigned int in_count;
@@ -56,6 +66,46 @@ typedef struct {
     Digital_t last_out[MAX_PINS * 2];
     uint8_t out_init[MAX_PINS * 2];
 } ShimCtx;
+
+/* Multi-chip handle registry mirroring VioAVR's avr_cosim_shim.cpp. */
+static struct VioArmHandle *g_chip_handles[MAX_REGISTERED_CHIPS] = { NULL };
+
+static int register_chip_handle(struct VioArmHandle *handle) {
+    for (int i = 0; i < MAX_REGISTERED_CHIPS; i++) {
+        if (!g_chip_handles[i]) {
+            g_chip_handles[i] = handle;
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void unregister_chip_handle(int slot, struct VioArmHandle *handle) {
+    if (slot >= 0 && slot < MAX_REGISTERED_CHIPS && g_chip_handles[slot] == handle) {
+        g_chip_handles[slot] = NULL;
+    }
+}
+
+VIOARM_COSIM_EXPORT const char *vioarm_cosim_abi_tag(void) {
+    return VIOARM_COSIM_ABI_TAG;
+}
+
+VIOARM_COSIM_EXPORT int vioarm_cosim_bridge_abi_version(void) {
+    return VIOARM_COSIM_BRIDGE_ABI_VERSION;
+}
+
+VIOARM_COSIM_EXPORT int vioarm_cosim_get_chip_count(void) {
+    int count = 0;
+    for (int i = 0; i < MAX_REGISTERED_CHIPS; i++) {
+        if (g_chip_handles[i]) count = i + 1;
+    }
+    return count;
+}
+
+VIOARM_COSIM_EXPORT void *vioarm_cosim_get_chip_handle(int chip_index) {
+    if (chip_index < 0 || chip_index >= MAX_REGISTERED_CHIPS) return NULL;
+    return g_chip_handles[chip_index];
+}
 
 /* Cached last DAC voltages (held across steps when firmware hasn't updated). */
 static double g_cached_dac[NUM_DAC_CH] = { 0.0, 0.0 };
@@ -189,7 +239,7 @@ static int parse_indexed_id(const char *raw, const char *prefix, int max_exclusi
     return val;
 }
 
-__attribute__((visibility("default")))
+VIOARM_COSIM_EXPORT
 void *viospice_jit_lookup_v2(const char *block_id) {
     int idx = parse_indexed_id(block_id, "vioarm_dac", NUM_DAC_CH);
     if (idx >= 0) return (void *)g_dac_cbs[idx];
@@ -266,7 +316,7 @@ static uint8_t *read_file_all(const char *path, size_t *out_len) {
         return NULL;
     }
     long sz = ftell(f);
-    if (sz < 0) {
+    if (sz <= 0) {
         fclose(f);
         return NULL;
     }
@@ -368,6 +418,7 @@ static void vioarm_cleanup(struct co_info *pinfo) {
     ShimCtx *ctx = (ShimCtx *)pinfo->handle;
     if (!ctx) return;
     if (ctx->vio) {
+        unregister_chip_handle(ctx->chip_slot, ctx->vio);
         vioarm_cosim_destroy(ctx->vio);
         ctx->vio = NULL;
     }
@@ -376,7 +427,7 @@ static void vioarm_cleanup(struct co_info *pinfo) {
     pinfo->handle = NULL;
 }
 
-__attribute__((visibility("default")))
+VIOARM_COSIM_EXPORT
 void Cosim_setup(struct co_info *pinfo) {
     if (!pinfo) return;
     if (pinfo->lib_argc < 4) {
@@ -403,6 +454,7 @@ void Cosim_setup(struct co_info *pinfo) {
         free(fw_buf);
         return;
     }
+    ctx->chip_slot = -1;
 
     for (int i = 0; i < NUM_DAC_CH; i++) g_cached_dac[i] = 0.0;
     uint32_t fmt = detect_fw_format(fw_path);
@@ -414,6 +466,7 @@ void Cosim_setup(struct co_info *pinfo) {
         free(ctx);
         return;
     }
+    ctx->chip_slot = register_chip_handle(ctx->vio);
 
     ctx->in_count = parse_pin_list(in_spec, ctx->in_pins, MAX_PINS);
     ctx->out_count = parse_pin_list(out_spec, ctx->out_pins, MAX_PINS);

@@ -40,6 +40,22 @@ jobs:
       - name: Test C ABI crate
         run: cargo test --release -p vioarm-cosim
 
+      - name: Build XSPICE co-sim shim
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/Janadasroor/VioMATRIXC.git .viomatrixc
+          git -C .viomatrixc sparse-checkout set src/include/ngspice
+          cc -O2 -fPIC -shared -Wall -Wextra \
+            -I.viomatrixc/src/include \
+            -Ivioarm-cosim/include \
+            vioarm-cosim/shim/vioarm_xspice_shim.c \
+            -Ltarget/release -lvioarm_cosim \
+            -Wl,-rpath,'$ORIGIN' \
+            -o target/release/libvioarm_xspice_shim.so
+          for sym in Cosim_setup viospice_jit_lookup_v2 vioarm_cosim_abi_tag vioarm_cosim_bridge_abi_version vioarm_cosim_get_chip_count vioarm_cosim_get_chip_handle; do
+            nm -D --defined-only target/release/libvioarm_xspice_shim.so | grep -q " ${sym}$" || { echo "Missing shim symbol: ${sym}"; exit 1; }
+          done
+          rm -rf .viomatrixc
+
       - name: Stage & Archive
         run: |
           VERSION="${GITHUB_REF_NAME//\//-}"
@@ -52,7 +68,9 @@ jobs:
           cp target/release/vioarm-cli "${PKG_DIR}/bin/"
           cp target/release/libvioarm_cosim.so "${PKG_DIR}/lib/"
           cp target/release/libvioarm_cosim.a "${PKG_DIR}/lib/"
+          cp target/release/libvioarm_xspice_shim.so "${PKG_DIR}/lib/"
           cp vioarm-cosim/include/vioarm_cosim.h "${PKG_DIR}/include/"
+          cp vioarm-cosim/include/vioarm_cosim_abi.h "${PKG_DIR}/include/"
           cp packaging/vioarm-cosim.pc "${PKG_DIR}/lib/pkgconfig/"
           cp packaging/FindVioARM.cmake "${PKG_DIR}/share/cmake/VioARM/"
           if [ -f bindings/python/vioarm.py ]; then
@@ -93,6 +111,22 @@ jobs:
       - name: Test C ABI crate
         run: cargo test --release -p vioarm-cosim
 
+      - name: Build XSPICE co-sim shim
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/Janadasroor/VioMATRIXC.git .viomatrixc
+          git -C .viomatrixc sparse-checkout set src/include/ngspice
+          cc -O2 -fPIC -shared -Wall -Wextra \
+            -I.viomatrixc/src/include \
+            -Ivioarm-cosim/include \
+            vioarm-cosim/shim/vioarm_xspice_shim.c \
+            -Ltarget/release -lvioarm_cosim \
+            -Wl,-rpath,'$ORIGIN' \
+            -o target/release/libvioarm_xspice_shim.so
+          for sym in Cosim_setup viospice_jit_lookup_v2 vioarm_cosim_abi_tag vioarm_cosim_bridge_abi_version vioarm_cosim_get_chip_count vioarm_cosim_get_chip_handle; do
+            nm -D --defined-only target/release/libvioarm_xspice_shim.so | grep -q " ${sym}$" || { echo "Missing shim symbol: ${sym}"; exit 1; }
+          done
+          rm -rf .viomatrixc
+
       - name: Stage & Archive
         run: |
           VERSION="${GITHUB_REF_NAME//\//-}"
@@ -105,7 +139,9 @@ jobs:
           cp target/release/vioarm-cli "${PKG_DIR}/bin/"
           cp target/release/libvioarm_cosim.so "${PKG_DIR}/lib/"
           cp target/release/libvioarm_cosim.a "${PKG_DIR}/lib/"
+          cp target/release/libvioarm_xspice_shim.so "${PKG_DIR}/lib/"
           cp vioarm-cosim/include/vioarm_cosim.h "${PKG_DIR}/include/"
+          cp vioarm-cosim/include/vioarm_cosim_abi.h "${PKG_DIR}/include/"
           cp packaging/vioarm-cosim.pc "${PKG_DIR}/lib/pkgconfig/"
           cp packaging/FindVioARM.cmake "${PKG_DIR}/share/cmake/VioARM/"
           if [ -f bindings/python/vioarm.py ]; then
@@ -147,6 +183,19 @@ jobs:
       - name: Test C ABI crate
         run: cargo test --release -p vioarm-cosim
 
+      - name: Build XSPICE co-sim shim
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/Janadasroor/VioMATRIXC.git .viomatrixc
+          git -C .viomatrixc sparse-checkout set src/include/ngspice
+          cc -O2 -fPIC -shared -Wall -Wextra \
+            -I.viomatrixc/src/include \
+            -Ivioarm-cosim/include \
+            vioarm-cosim/shim/vioarm_xspice_shim.c \
+            -Ltarget/release -lvioarm_cosim \
+            -Wl,-rpath,@loader_path \
+            -o target/release/libvioarm_xspice_shim.dylib
+          rm -rf .viomatrixc
+
       - name: Stage & Archive
         run: |
           VERSION="${GITHUB_REF_NAME//\//-}"
@@ -159,7 +208,9 @@ jobs:
           cp target/release/vioarm-cli "${PKG_DIR}/bin/"
           cp target/release/libvioarm_cosim.dylib "${PKG_DIR}/lib/"
           cp target/release/libvioarm_cosim.a "${PKG_DIR}/lib/"
+          cp target/release/libvioarm_xspice_shim.dylib "${PKG_DIR}/lib/"
           cp vioarm-cosim/include/vioarm_cosim.h "${PKG_DIR}/include/"
+          cp vioarm-cosim/include/vioarm_cosim_abi.h "${PKG_DIR}/include/"
           cp packaging/vioarm-cosim.pc "${PKG_DIR}/lib/pkgconfig/"
           cp packaging/FindVioARM.cmake "${PKG_DIR}/share/cmake/VioARM/"
           if [ -f bindings/python/vioarm.py ]; then
@@ -179,6 +230,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Setup MSVC developer command prompt
+        uses: ilammy/msvc-dev-cmd@v1
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
@@ -200,6 +254,20 @@ jobs:
       - name: Test C ABI crate
         run: cargo test --release -p vioarm-cosim
 
+      - name: Build XSPICE co-sim shim
+        shell: pwsh
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/Janadasroor/VioMATRIXC.git .viomatrixc
+          git -C .viomatrixc sparse-checkout set src/include/ngspice
+          cl /nologo /O2 /LD /D_CRT_SECURE_NO_WARNINGS `
+            /I.viomatrixc\src\include `
+            /Ivioarm-cosim\include `
+            vioarm-cosim\shim\vioarm_xspice_shim.c `
+            /Fe:target\release\vioarm_xspice_shim.dll `
+            /link target\release\vioarm_cosim.dll.lib
+          if ($LASTEXITCODE -ne 0) { throw "cl.exe failed building vioarm_xspice_shim.dll" }
+          Remove-Item -Recurse -Force .viomatrixc
+
       - name: Stage & Archive
         shell: pwsh
         run: |
@@ -208,6 +276,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$pkgDir\bin", "$pkgDir\lib\pkgconfig", "$pkgDir\include", "$pkgDir\share\cmake\VioARM", "$pkgDir\bindings\python" | Out-Null
           Copy-Item "target\release\vioarm-cli.exe" "$pkgDir\bin\"
           Copy-Item "target\release\vioarm_cosim.dll" "$pkgDir\lib\"
+          Copy-Item "target\release\vioarm_xspice_shim.dll" "$pkgDir\lib\"
           if (Test-Path "target\release\vioarm_cosim.dll.lib") {
             Copy-Item "target\release\vioarm_cosim.dll.lib" "$pkgDir\lib\"
           }
@@ -215,6 +284,7 @@ jobs:
             Copy-Item "target\release\vioarm_cosim.lib" "$pkgDir\lib\"
           }
           Copy-Item "vioarm-cosim\include\vioarm_cosim.h" "$pkgDir\include\"
+          Copy-Item "vioarm-cosim\include\vioarm_cosim_abi.h" "$pkgDir\include\"
           Copy-Item "packaging\vioarm-cosim.pc" "$pkgDir\lib\pkgconfig\"
           Copy-Item "packaging\FindVioARM.cmake" "$pkgDir\share\cmake\VioARM\"
           if (Test-Path "bindings\python\vioarm.py") {
@@ -233,10 +303,12 @@ jobs:
           Expand-Archive -Path $zip -DestinationPath $dest
           $exe = Get-ChildItem -Path $dest -Recurse -Filter "vioarm-cli.exe" | Select-Object -First 1 -ExpandProperty FullName
           if (-not $exe) { throw "vioarm-cli.exe not found in $zip" }
+          $shim = Get-ChildItem -Path $dest -Recurse -Filter "vioarm_xspice_shim.dll" | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $shim) { throw "vioarm_xspice_shim.dll not found in $zip" }
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           $out = & $exe --help
           if ($LASTEXITCODE -ne 0) { throw "vioarm-cli.exe --help failed with exit code $LASTEXITCODE" }
-          Write-Host "Smoke test passed: $exe ($($out.Count) lines)"
+          Write-Host "Smoke test passed: $exe + $shim ($($out.Count) lines)"
 
       - uses: actions/upload-artifact@v4
         with:
