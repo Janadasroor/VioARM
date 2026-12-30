@@ -9,10 +9,10 @@
 
 use crate::device::ra4m1::icu::{elc, Ra4m1IcuState};
 use crate::device::{InterruptSource, Peripheral};
-use std::sync::{Arc, Mutex};
 use crate::error::BusError;
 use crate::mem::bus::Region;
 use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 
 const SCI_SIZE: u32 = 0x20;
 

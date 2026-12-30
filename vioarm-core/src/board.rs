@@ -14946,10 +14946,8 @@ pub fn nrf52840() -> BoardMemory {
     use crate::device::svd::{NoBehavior, RegisterFile};
     use std::collections::HashSet;
 
-    let backing = FlatMemory::with_layout(
-        &[0x0000_0000, RAM],
-        &[NRF52840_FLASH_LEN, NRF52840_RAM_LEN],
-    );
+    let backing =
+        FlatMemory::with_layout(&[0x0000_0000, RAM], &[NRF52840_FLASH_LEN, NRF52840_RAM_LEN]);
     let mut mem = SystemMemory::new(backing);
     let clock = ClockState::shared();
     mem.set_clock(clock.clone());
@@ -15132,7 +15130,8 @@ pub fn ra4m1() -> BoardMemory {
     mem.set_clock(clock.clone());
     let gpio_state = Ra4m1GpioState::shared();
     let icu_state = Ra4m1IcuState::shared();
-    let dma_mailbox: Arc<Mutex<Vec<crate::device::stm32::dma::DmaUnit>>> = Arc::new(Mutex::new(Vec::new()));
+    let dma_mailbox: Arc<Mutex<Vec<crate::device::stm32::dma::DmaUnit>>> =
+        Arc::new(Mutex::new(Vec::new()));
     mem.set_dma_mailbox(dma_mailbox.clone());
     mem.attach(Box::new(Ra4m1Icu::new(icu_state.clone())));
     mem.attach(Box::new(Ra4m1Dmac::new(dma_mailbox, icu_state.clone())));
@@ -15144,16 +15143,28 @@ pub fn ra4m1() -> BoardMemory {
     }
     mem.attach(Box::new(Ra4m1Pfs::new(gpio_state.clone())));
     mem.attach(Box::new(Ra4m1Pmisc::new(gpio_state.clone())));
-    mem.attach(Box::new(Ra4m1Sci::new(0x4007_0000, "usart1").with_icu(icu_state.clone()))); // SCI0
-    mem.attach(Box::new(Ra4m1Sci::new(0x4007_0020, "usart2").with_icu(icu_state.clone()))); // SCI1
-    mem.attach(Box::new(Ra4m1Sci::new(0x4007_0040, "usart3").with_icu(icu_state.clone()))); // SCI2 (UNO R4 D0/D1)
-    mem.attach(Box::new(Ra4m1Sci::new(0x4007_0120, "uart4").with_icu(icu_state.clone())));  // SCI9
+    mem.attach(Box::new(
+        Ra4m1Sci::new(0x4007_0000, "usart1").with_icu(icu_state.clone()),
+    )); // SCI0
+    mem.attach(Box::new(
+        Ra4m1Sci::new(0x4007_0020, "usart2").with_icu(icu_state.clone()),
+    )); // SCI1
+    mem.attach(Box::new(
+        Ra4m1Sci::new(0x4007_0040, "usart3").with_icu(icu_state.clone()),
+    )); // SCI2 (UNO R4 D0/D1)
+    mem.attach(Box::new(
+        Ra4m1Sci::new(0x4007_0120, "uart4").with_icu(icu_state.clone()),
+    )); // SCI9
     mem.attach(Box::new(Ra4m1Spi::new(0, icu_state.clone())));
     mem.attach(Box::new(Ra4m1Spi::new(1, icu_state.clone())));
     mem.attach(Box::new(Ra4m1Iic::new(0, icu_state.clone())));
     mem.attach(Box::new(Ra4m1Iic::new(1, icu_state.clone())));
-    mem.attach(Box::new(Ra4m1Agt::new(0x4008_4000, "agt0").with_icu(icu_state.clone())));
-    mem.attach(Box::new(Ra4m1Agt::new(0x4008_4100, "agt1").with_icu(icu_state.clone())));
+    mem.attach(Box::new(
+        Ra4m1Agt::new(0x4008_4000, "agt0").with_icu(icu_state.clone()),
+    ));
+    mem.attach(Box::new(
+        Ra4m1Agt::new(0x4008_4100, "agt1").with_icu(icu_state.clone()),
+    ));
     for (ch, base, is32, name) in [
         (0u8, 0x4007_8000u32, true, "gpt320"),
         (1, 0x4007_8100, true, "gpt321"),
@@ -15164,7 +15175,9 @@ pub fn ra4m1() -> BoardMemory {
         (6, 0x4007_8600, false, "gpt166"),
         (7, 0x4007_8700, false, "gpt167"),
     ] {
-        mem.attach(Box::new(Ra4m1Gpt::new(base, ch, is32, name, gpio_state.clone()).with_icu(icu_state.clone())));
+        mem.attach(Box::new(
+            Ra4m1Gpt::new(base, ch, is32, name, gpio_state.clone()).with_icu(icu_state.clone()),
+        ));
     }
     mem.attach(Box::new(Ra4m1Adc14::new().with_icu(icu_state.clone())));
     mem.attach(Box::new(Ra4m1Dac12::new()));
@@ -15174,13 +15187,27 @@ pub fn ra4m1() -> BoardMemory {
     mem.attach(Box::new(Ra4m1Rtc::new()));
 
     let mut mounted_bases: HashSet<u32> = [
-        0x4000_5000, 0x4000_5040, 0x4000_5080, 0x4000_50C0, 0x4000_5200, // DMAC0..3, DMA
+        0x4000_5000,
+        0x4000_5040,
+        0x4000_5080,
+        0x4000_50C0,
+        0x4000_5200, // DMAC0..3, DMA
         0x4000_6000, // ICU
         0x4001_E000, // SYSTEM
-        0x4005_3000, 0x4005_3100, // IIC0..1
-        0x4007_2000, 0x4007_2100, // SPI0..1
-        0x4004_0000, 0x4004_0020, 0x4004_0040, 0x4004_0060, 0x4004_0080,
-        0x4004_00A0, 0x4004_00C0, 0x4004_00E0, 0x4004_0100, 0x4004_0120,
+        0x4005_3000,
+        0x4005_3100, // IIC0..1
+        0x4007_2000,
+        0x4007_2100, // SPI0..1
+        0x4004_0000,
+        0x4004_0020,
+        0x4004_0040,
+        0x4004_0060,
+        0x4004_0080,
+        0x4004_00A0,
+        0x4004_00C0,
+        0x4004_00E0,
+        0x4004_0100,
+        0x4004_0120,
         0x4004_0800, // PFS
         0x4004_0D00, // PMISC
         0x4004_4000, // RTC
@@ -15188,10 +15215,20 @@ pub fn ra4m1() -> BoardMemory {
         0x4004_7000, // MSTP
         0x4005_C000, // ADC140
         0x4005_E000, // DAC12
-        0x4007_0000, 0x4007_0020, 0x4007_0040, 0x4007_0120, // SCI0/1/2/9
-        0x4007_8000, 0x4007_8100, 0x4007_8200, 0x4007_8300,
-        0x4007_8400, 0x4007_8500, 0x4007_8600, 0x4007_8700, // GPT0..7
-        0x4008_4000, 0x4008_4100, // AGT0..1
+        0x4007_0000,
+        0x4007_0020,
+        0x4007_0040,
+        0x4007_0120, // SCI0/1/2/9
+        0x4007_8000,
+        0x4007_8100,
+        0x4007_8200,
+        0x4007_8300,
+        0x4007_8400,
+        0x4007_8500,
+        0x4007_8600,
+        0x4007_8700, // GPT0..7
+        0x4008_4000,
+        0x4008_4100, // AGT0..1
     ]
     .into_iter()
     .collect();
@@ -15224,7 +15261,6 @@ pub fn uno_r4_minima() -> BoardMemory {
 pub fn uno_r4_wifi() -> BoardMemory {
     ra4m1()
 }
-
 
 /// RP2040 BootROM length (16 KiB at `0x0000_0000`).
 pub const RP2040_BOOTROM_LEN: u32 = 0x0000_4000;
@@ -15274,12 +15310,20 @@ pub fn rp2040() -> BoardMemory {
     mem.attach(Box::new(Resets::for_device::<Rp2040>()));
     mem.attach(Box::new(Xosc::for_device::<Rp2040>()));
     mem.attach(Box::new(Rosc::for_device::<Rp2040>()));
-    mem.attach(Box::new(Pll::for_device::<Rp2040>("PLL_SYS", clock_tree.clone())));
-    mem.attach(Box::new(Pll::for_device::<Rp2040>("PLL_USB", clock_tree.clone())));
+    mem.attach(Box::new(Pll::for_device::<Rp2040>(
+        "PLL_SYS",
+        clock_tree.clone(),
+    )));
+    mem.attach(Box::new(Pll::for_device::<Rp2040>(
+        "PLL_USB",
+        clock_tree.clone(),
+    )));
     mem.attach(Box::new(Clocks::for_device::<Rp2040>(clock_tree)));
     mem.attach(Box::new(Sio::for_device::<Rp2040>(gpio_state.clone())));
     mem.attach(Box::new(IoBank0::for_device::<Rp2040>(gpio_state.clone())));
-    mem.attach(Box::new(PadsBank0::for_device::<Rp2040>(gpio_state.clone())));
+    mem.attach(Box::new(PadsBank0::for_device::<Rp2040>(
+        gpio_state.clone(),
+    )));
     mem.attach(Box::new(Pl011Uart::for_device::<Rp2040>("UART0")));
     mem.attach(Box::new(Pl011Uart::for_device::<Rp2040>("UART1")));
     mem.attach(Box::new(Pl022Spi::for_device::<Rp2040>("SPI0")));
@@ -15332,7 +15376,9 @@ pub fn rp2040() -> BoardMemory {
         if p.base >= 0xE000_0000 || p.base == 0 || MODELED.contains(&p.name) {
             continue;
         }
-        mem.attach(Box::new(AtomicRegisterFile::<NoBehavior>::new(p, NoBehavior)));
+        mem.attach(Box::new(AtomicRegisterFile::<NoBehavior>::new(
+            p, NoBehavior,
+        )));
     }
     mem.attach(Box::new(Dwt::new()));
     mem.attach(Box::new(SysTick::new().with_clock(clock)));
@@ -15344,7 +15390,6 @@ pub fn rp2040() -> BoardMemory {
 pub fn pico() -> BoardMemory {
     rp2040()
 }
-
 
 /// Build a core-only board from any generated table: flash + RAM + every
 /// peripheral window mounted as a `NoBehavior` register file (pure latch),

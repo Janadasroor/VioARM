@@ -65,10 +65,10 @@ struct PioSm {
 impl Default for PioSm {
     fn default() -> Self {
         Self {
-            clkdiv: 0x0001_0000, // 1.0
-            execctrl: 0x0001_F000, // WRAP_TOP = 31, WRAP_BOTTOM = 0
+            clkdiv: 0x0001_0000,    // 1.0
+            execctrl: 0x0001_F000,  // WRAP_TOP = 31, WRAP_BOTTOM = 0
             shiftctrl: 0x000C_0000, // IN_SHIFTDIR=1, OUT_SHIFTDIR=1
-            pinctrl: 0x1400_0000, // SET_COUNT = 5
+            pinctrl: 0x1400_0000,   // SET_COUNT = 5
             pc: 0,
             x: 0,
             y: 0,
@@ -172,17 +172,17 @@ impl Rp2040Pio {
 
     fn fstat(&self) -> u32 {
         let mut v = 0u32;
-        for i in 0..4 {
-            if self.sm[i].rx_fifo.len() >= 4 {
+        for (i, sm) in self.sm.iter().enumerate() {
+            if sm.rx_fifo.len() >= 4 {
                 v |= 1 << i; // RXFULL
             }
-            if self.sm[i].rx_fifo.is_empty() {
+            if sm.rx_fifo.is_empty() {
                 v |= 1 << (8 + i); // RXEMPTY
             }
-            if self.sm[i].tx_fifo.len() >= 4 {
+            if sm.tx_fifo.len() >= 4 {
                 v |= 1 << (16 + i); // TXFULL
             }
-            if self.sm[i].tx_fifo.is_empty() {
+            if sm.tx_fifo.is_empty() {
                 v |= 1 << (24 + i); // TXEMPTY
             }
         }
@@ -191,9 +191,9 @@ impl Rp2040Pio {
 
     fn flevel(&self) -> u32 {
         let mut v = 0u32;
-        for i in 0..4 {
-            let tx = (self.sm[i].tx_fifo.len().min(4) as u32) & 0xF;
-            let rx = (self.sm[i].rx_fifo.len().min(4) as u32) & 0xF;
+        for (i, sm) in self.sm.iter().enumerate() {
+            let tx = (sm.tx_fifo.len().min(4) as u32) & 0xF;
+            let rx = (sm.rx_fifo.len().min(4) as u32) & 0xF;
             v |= tx << (i * 8);
             v |= rx << (i * 8 + 4);
         }
@@ -202,11 +202,11 @@ impl Rp2040Pio {
 
     fn intr(&self) -> u32 {
         let mut v = 0u32;
-        for i in 0..4 {
-            if !self.sm[i].rx_fifo.is_empty() {
+        for (i, sm) in self.sm.iter().enumerate() {
+            if !sm.rx_fifo.is_empty() {
                 v |= 1 << i; // SMn_RXNEMPTY
             }
-            if self.sm[i].tx_fifo.len() < 4 {
+            if sm.tx_fifo.len() < 4 {
                 v |= 1 << (4 + i); // SMn_TXNFULL
             }
         }
@@ -224,7 +224,7 @@ impl Rp2040Pio {
         sm.stalled = false;
 
         // Decode side-set and delay bits [12:8]
-        let sideset_count = ((sm.pinctrl >> 29) & 7) as u32;
+        let sideset_count = (sm.pinctrl >> 29) & 7;
         let side_en = ((sm.execctrl >> 30) & 1) != 0;
         let side_pindirs = ((sm.execctrl >> 29) & 1) != 0;
         let delay_side = ((instr >> 8) & 0x1F) as u32;
@@ -234,7 +234,11 @@ impl Rp2040Pio {
         let side_bits = delay_side >> delay_bits;
         if sideset_count > 0 {
             let do_side = !side_en || ((side_bits >> (sideset_count - 1)) & 1) != 0;
-            let actual_bits = if side_en { sideset_count - 1 } else { sideset_count };
+            let actual_bits = if side_en {
+                sideset_count - 1
+            } else {
+                sideset_count
+            };
             if do_side && actual_bits > 0 {
                 let side_base = (sm.pinctrl >> 10) & 0x1F;
                 let side_val = side_bits & ((1 << actual_bits) - 1);
@@ -332,7 +336,11 @@ impl Rp2040Pio {
                     7 => sm.osr,
                     _ => 0,
                 };
-                let mask = if bits == 32 { u32::MAX } else { (1u32 << bits) - 1 };
+                let mask = if bits == 32 {
+                    u32::MAX
+                } else {
+                    (1u32 << bits) - 1
+                };
                 let shift_right = ((sm.shiftctrl >> 18) & 1) != 0;
                 if shift_right {
                     sm.isr = (sm.isr.checked_shr(bits).unwrap_or(0))
@@ -367,7 +375,11 @@ impl Rp2040Pio {
                         return;
                     }
                 }
-                let mask = if bits == 32 { u32::MAX } else { (1u32 << bits) - 1 };
+                let mask = if bits == 32 {
+                    u32::MAX
+                } else {
+                    (1u32 << bits) - 1
+                };
                 let shift_right = ((sm.shiftctrl >> 19) & 1) != 0;
                 let val = if shift_right {
                     let v = sm.osr & mask;
@@ -576,15 +588,15 @@ impl Rp2040Pio {
             0x000 => {
                 let next = apply(self.ctrl & 0xF);
                 self.ctrl = next & 0xF;
-                for i in 0..4 {
+                for (i, sm) in self.sm.iter_mut().enumerate() {
                     if (val & (1 << (4 + i))) != 0 && op != AtomicOp::Clear {
-                        self.sm[i].isr = 0;
-                        self.sm[i].isr_count = 0;
-                        self.sm[i].osr_count = 32;
-                        self.sm[i].delay = 0;
+                        sm.isr = 0;
+                        sm.isr_count = 0;
+                        sm.osr_count = 32;
+                        sm.delay = 0;
                     }
                     if (val & (1 << (8 + i))) != 0 && op != AtomicOp::Clear {
-                        self.sm[i].clk_acc = 0;
+                        sm.clk_acc = 0;
                     }
                 }
             }

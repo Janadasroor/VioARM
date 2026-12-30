@@ -106,10 +106,8 @@ impl Ra4m1Spi {
         } else if (self.sppcr & (1 << 1)) != 0 {
             // SPLP2: normal loopback
             self.spdr_tx
-        } else if let Some(b) = self.rx_queue.pop_front() {
-            b
         } else {
-            0xFF
+            self.rx_queue.pop_front().unwrap_or(0xFF)
         };
         self.spdr_rx = rx_val;
         self.spsr |= (1 << 7) | (1 << 5); // SPRF=1, SPTEF=1

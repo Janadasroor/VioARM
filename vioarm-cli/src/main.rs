@@ -3614,7 +3614,9 @@ fn main() {
                 banner();
                 println!(
                     "{}",
-                    "Boards — 29 full board tables (48 SVD donors → 577 Dnames, 521 boards)".bright_cyan().bold()
+                    "Boards — 29 full board tables (48 SVD donors → 577 Dnames, 521 boards)"
+                        .bright_cyan()
+                        .bold()
                 );
                 for (name, peris) in board::all_chip_tables() {
                     println!(

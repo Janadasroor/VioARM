@@ -1010,7 +1010,10 @@ mod tests {
             let mut desc = String::new();
             let mut offset = 0usize;
             loop {
-                let reply = exch(&mut c, &format!("qXfer:features:read:target.xml:{offset:x},ffff"));
+                let reply = exch(
+                    &mut c,
+                    &format!("qXfer:features:read:target.xml:{offset:x},ffff"),
+                );
                 assert!(reply.len() <= 901, "chunk exceeded PacketSize margin");
                 let (prefix, body) = reply.split_at(1);
                 desc.push_str(body);
@@ -1166,10 +1169,11 @@ mod tests {
         let mut offset = 0usize;
         let mut chunks = 0usize;
         loop {
-            let reply = match session.handle(&format!("qXfer:features:read:target.xml:{offset:x},200")) {
-                Outcome::Reply(s) => s,
-                _ => panic!("expected Reply"),
-            };
+            let reply =
+                match session.handle(&format!("qXfer:features:read:target.xml:{offset:x},200")) {
+                    Outcome::Reply(s) => s,
+                    _ => panic!("expected Reply"),
+                };
             assert!(reply.len() <= 901, "encoded reply exceeds PacketSize cap");
             let mut bytes = reply.as_bytes().iter().copied();
             let prefix = bytes.next().expect("non-empty qXfer reply");

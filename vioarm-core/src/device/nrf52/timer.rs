@@ -206,8 +206,8 @@ impl InterruptSource for Nrf52Timer {
 
     fn pending(&self) -> u32 {
         let mut raw = 0u32;
-        for i in 0..6 {
-            if self.ev_compare[i] != 0 {
+        for (i, &ev) in self.ev_compare.iter().enumerate() {
+            if ev != 0 {
                 raw |= 1u32 << (16 + i);
             }
         }

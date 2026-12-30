@@ -193,15 +193,15 @@ impl<M: PeripheralBus> Machine<M> {
             .segments
             .iter()
             .any(|(addr, bytes)| !bytes.is_empty() && *addr == STM32_FLASH_BASE);
-        let has_rp2040_boot = img
-            .segments
-            .iter()
-            .any(|(addr, bytes)| !bytes.is_empty() && (*addr == RP2040_FLASH_BASE || *addr == RP2040_FLASH_BASE + 0x100));
+        let has_rp2040_boot = img.segments.iter().any(|(addr, bytes)| {
+            !bytes.is_empty() && (*addr == RP2040_FLASH_BASE || *addr == RP2040_FLASH_BASE + 0x100)
+        });
 
         let mem = self.core.mem();
         let boot_zero_empty = (0..8u32).all(|a| mem.read(a).unwrap_or(0) == 0);
         let mirror_stm32_boot = !has_boot_zero && has_stm32_boot && boot_zero_empty;
-        let mirror_rp2040_boot = !has_boot_zero && !has_stm32_boot && has_rp2040_boot && boot_zero_empty;
+        let mirror_rp2040_boot =
+            !has_boot_zero && !has_stm32_boot && has_rp2040_boot && boot_zero_empty;
 
         mem.set_loader_unlock(true);
         for (addr, bytes) in &img.segments {
@@ -995,7 +995,11 @@ impl Machine<BoardMemory> {
             let lo = u16::from(device.read(base).ok()?);
             let hi = u16::from(device.read(base + 1).ok()?);
             let raw = lo | (hi << 8);
-            let code = if (dadpr & 0x80) != 0 { raw >> 4 } else { raw & 0x0FFF };
+            let code = if (dadpr & 0x80) != 0 {
+                raw >> 4
+            } else {
+                raw & 0x0FFF
+            };
             return Some((u32::from(code) * VDDA_MV) / ADC_MAX);
         }
         let read_u32 =

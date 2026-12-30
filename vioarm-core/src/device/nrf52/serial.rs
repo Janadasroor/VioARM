@@ -273,9 +273,7 @@ impl Peripheral for Nrf52Serial {
             EVENTS_STARTED_OR_RXSTARTED => {
                 self.ev_started_rx = merge_byte(self.ev_started_rx, val, shift) & 1
             }
-            EVENTS_TXSTARTED => {
-                self.ev_txstarted = merge_byte(self.ev_txstarted, val, shift) & 1
-            }
+            EVENTS_TXSTARTED => self.ev_txstarted = merge_byte(self.ev_txstarted, val, shift) & 1,
             EVENTS_LASTRX => self.ev_lastrx = merge_byte(self.ev_lastrx, val, shift) & 1,
             EVENTS_LASTTX => self.ev_lasttx = merge_byte(self.ev_lasttx, val, shift) & 1,
             SHORTS => self.shorts = merge_byte(self.shorts, val, shift),

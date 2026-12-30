@@ -251,7 +251,9 @@ impl Peripheral for Nrf52Saadc {
             EVENTS_STARTED => self.ev_started = merge_byte(self.ev_started, val, shift) & 1,
             EVENTS_END => self.ev_end = merge_byte(self.ev_end, val, shift) & 1,
             EVENTS_DONE => self.ev_done = merge_byte(self.ev_done, val, shift) & 1,
-            EVENTS_RESULTDONE => self.ev_resultdone = merge_byte(self.ev_resultdone, val, shift) & 1,
+            EVENTS_RESULTDONE => {
+                self.ev_resultdone = merge_byte(self.ev_resultdone, val, shift) & 1
+            }
             EVENTS_CALIBRATEDONE => {
                 self.ev_calibratedone = merge_byte(self.ev_calibratedone, val, shift) & 1
             }

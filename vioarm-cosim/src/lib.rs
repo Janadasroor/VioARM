@@ -2049,7 +2049,7 @@ mod header_sync_tests {
             VIOARM_STEP_OK,
         };
         // Minimal Cortex-M0+ image at 0x1000_0000 that loops forever (B . = 0xE7FE).
-        let mut fw = vec![0u8; 0x20];
+        let mut fw = [0u8; 0x20];
         fw[0..4].copy_from_slice(&0x2004_2000u32.to_le_bytes());
         fw[4..8].copy_from_slice(&0x1000_0011u32.to_le_bytes());
         fw[0x10..0x12].copy_from_slice(&0xE7FEu16.to_le_bytes());
@@ -2064,7 +2064,10 @@ mod header_sync_tests {
         assert!(!h.is_null(), "pico create failed");
         assert_eq!(vioarm_cosim_cpu_hz(h), 12_000_000);
         assert_eq!(vioarm_cosim_step_duration(h, 10e-6), VIOARM_STEP_OK);
-        assert_eq!(vioarm_cosim_set_external_voltage(h, 0, 2.475), VIOARM_STEP_OK);
+        assert_eq!(
+            vioarm_cosim_set_external_voltage(h, 0, 2.475),
+            VIOARM_STEP_OK
+        );
         let mut level = 99u8;
         let mut driving = 99u8;
         let mut mode = 99u32;
@@ -2083,7 +2086,7 @@ mod header_sync_tests {
             vioarm_cosim_set_external_voltage, vioarm_cosim_step_duration, VIOARM_FW_BIN,
             VIOARM_STEP_OK,
         };
-        let mut fw = vec![0u8; 0x20];
+        let mut fw = [0u8; 0x20];
         fw[0..4].copy_from_slice(&0x2004_0000u32.to_le_bytes());
         fw[4..8].copy_from_slice(&0x0000_0011u32.to_le_bytes());
         fw[0x10..0x12].copy_from_slice(&0xE7FEu16.to_le_bytes());
@@ -2092,7 +2095,10 @@ mod header_sync_tests {
         assert!(!h.is_null(), "nano33ble create failed");
         assert_eq!(vioarm_cosim_cpu_hz(h), 64_000_000);
         assert_eq!(vioarm_cosim_step_duration(h, 10e-6), VIOARM_STEP_OK);
-        assert_eq!(vioarm_cosim_set_external_voltage(h, 0, 1.65), VIOARM_STEP_OK);
+        assert_eq!(
+            vioarm_cosim_set_external_voltage(h, 0, 1.65),
+            VIOARM_STEP_OK
+        );
         let mut level = 99u8;
         let mut driving = 99u8;
         let mut mode = 99u32;
@@ -2116,7 +2122,7 @@ mod header_sync_tests {
             vioarm_cosim_set_external_voltage, vioarm_cosim_step_duration, VIOARM_FW_BIN,
             VIOARM_STEP_OK,
         };
-        let mut fw = vec![0u8; 0x20];
+        let mut fw = [0u8; 0x20];
         fw[0..4].copy_from_slice(&0x2000_8000u32.to_le_bytes());
         fw[4..8].copy_from_slice(&0x0000_0011u32.to_le_bytes());
         fw[0x10..0x12].copy_from_slice(&0xE7FEu16.to_le_bytes());
@@ -2125,7 +2131,10 @@ mod header_sync_tests {
         assert!(!h.is_null(), "uno_r4_minima create failed");
         assert_eq!(vioarm_cosim_cpu_hz(h), 48_000_000);
         assert_eq!(vioarm_cosim_step_duration(h, 10e-6), VIOARM_STEP_OK);
-        assert_eq!(vioarm_cosim_set_external_voltage(h, 0, 1.65), VIOARM_STEP_OK);
+        assert_eq!(
+            vioarm_cosim_set_external_voltage(h, 0, 1.65),
+            VIOARM_STEP_OK
+        );
         let mut level = 99u8;
         let mut driving = 99u8;
         let mut mode = 99u32;

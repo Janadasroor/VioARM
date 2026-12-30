@@ -250,7 +250,9 @@ impl Peripheral for Nrf52Usbd {
                 let ep = ((r - 0x600) / 0x14) as usize;
                 match (r - 0x600) % 0x14 {
                     0x00 => self.epin_ptr[ep] = merge_byte(self.epin_ptr[ep], val, shift),
-                    0x04 => self.epin_maxcnt[ep] = merge_byte(self.epin_maxcnt[ep], val, shift) & 0x7F,
+                    0x04 => {
+                        self.epin_maxcnt[ep] = merge_byte(self.epin_maxcnt[ep], val, shift) & 0x7F
+                    }
                     _ => {}
                 }
             }
@@ -258,7 +260,9 @@ impl Peripheral for Nrf52Usbd {
                 let ep = ((r - 0x700) / 0x14) as usize;
                 match (r - 0x700) % 0x14 {
                     0x00 => self.epout_ptr[ep] = merge_byte(self.epout_ptr[ep], val, shift),
-                    0x04 => self.epout_maxcnt[ep] = merge_byte(self.epout_maxcnt[ep], val, shift) & 0x7F,
+                    0x04 => {
+                        self.epout_maxcnt[ep] = merge_byte(self.epout_maxcnt[ep], val, shift) & 0x7F
+                    }
                     _ => {}
                 }
             }

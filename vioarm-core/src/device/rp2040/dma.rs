@@ -223,10 +223,10 @@ impl Behavior for DmaBehavior {
                 0
             }
             DMA_CHAN_ABORT => {
-                for ch in 0..NUM_CHANNELS {
+                for (ch, c) in self.ch.iter_mut().enumerate() {
                     if (lane & (1u32 << ch)) != 0 {
-                        self.ch[ch].active = false;
-                        self.ch[ch].trans_count = 0;
+                        c.active = false;
+                        c.trans_count = 0;
                     }
                 }
                 0

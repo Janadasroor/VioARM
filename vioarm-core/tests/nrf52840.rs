@@ -1,5 +1,7 @@
 //! Integration tests for Nordic nRF52840 (`nrf52840` / `nano33ble` / `feather_nrf52840` / `nrf52840_dk`).
 
+#![allow(clippy::identity_op)]
+
 use vioarm_core::board;
 use vioarm_core::device::GpioPinMode;
 use vioarm_core::loader::load_flat;
@@ -166,7 +168,10 @@ fn nrf52840_saadc_and_pwm0_easydma() {
     m.core.mem().tick_by(4);
     assert_eq!(read32(m.core.mem(), SAADC_BASE + 0x104), 1); // EVENTS_END
     let sample = read32(m.core.mem(), adc_buf) & 0xFFFF;
-    assert!((2040..=2055).contains(&sample), "expected ~2047, got {sample}");
+    assert!(
+        (2040..=2055).contains(&sample),
+        "expected ~2047, got {sample}"
+    );
 
     // PWM0 EasyDMA on P0.00 (PA0): TOP=100, Common SEQ0 compare=25 (falling polarity -> high for 0..25)
     let pwm_buf = 0x2000_0300u32;
@@ -179,9 +184,15 @@ fn nrf52840_saadc_and_pwm0_easydma() {
     write32(m.core.mem(), PWM0_BASE + 0x500, 1); // ENABLE
     write32(m.core.mem(), PWM0_BASE + 0x008, 1); // TASKS_SEQSTART[0]
     m.core.mem().tick_by(4); // DMA loads compare=25, counter=1 (< 25) -> PA0 high
-    assert_eq!(m.gpio_pin(0, 0), Some((GpioPinMode::AlternatePushPull, true)));
+    assert_eq!(
+        m.gpio_pin(0, 0),
+        Some((GpioPinMode::AlternatePushPull, true))
+    );
     m.core.mem().tick_by(120); // +30 ticks -> counter=31 (>= 25) -> PA0 low
-    assert_eq!(m.gpio_pin(0, 0), Some((GpioPinMode::AlternatePushPull, false)));
+    assert_eq!(
+        m.gpio_pin(0, 0),
+        Some((GpioPinMode::AlternatePushPull, false))
+    );
 }
 
 #[test]
@@ -267,7 +278,10 @@ fn nrf52840_ppi_timer0_to_gpiote_wdt_and_ficr() {
 
     // 2. PPI: wire TIMER0.EVENTS_COMPARE[0] -> GPIOTE.TASKS_SET[0] (P0.14)
     write32(m.core.mem(), GPIOTE_BASE + 0x510, 3 | (14 << 8)); // MODE=Task, P0.14, OUTINIT=0
-    assert_eq!(m.gpio_pin(0, 14), Some((GpioPinMode::OutputPushPull, false)));
+    assert_eq!(
+        m.gpio_pin(0, 14),
+        Some((GpioPinMode::OutputPushPull, false))
+    );
     write32(m.core.mem(), PPI_BASE + 0x510, TIMER0_BASE + 0x140); // CH0.EEP
     write32(m.core.mem(), PPI_BASE + 0x514, GPIOTE_BASE + 0x030); // CH0.TEP = TASKS_SET[0]
     write32(m.core.mem(), PPI_BASE + 0x504, 1); // CHENSET bit 0
@@ -513,8 +527,8 @@ fn nrf52840_usbd_enumeration_and_epout_easydma() {
     write32(m.core.mem(), USBD + 0x514, 0x03); // EPOUTEN: EP0 + EP1
     let dst = 0x2000_0800u32;
     write32(m.core.mem(), USBD + 0x714, dst); // EPOUT[1].PTR
-    write32(m.core.mem(), USBD + 0x718, 4);   // EPOUT[1].MAXCNT
-    write32(m.core.mem(), USBD + 0x02C, 1);   // TASKS_STARTEPOUT[1]
+    write32(m.core.mem(), USBD + 0x718, 4); // EPOUT[1].MAXCNT
+    write32(m.core.mem(), USBD + 0x02C, 1); // TASKS_STARTEPOUT[1]
     m.core.mem().tick_by(4);
     assert_eq!(read32(m.core.mem(), USBD + 0x134), 1); // EVENTS_ENDEPOUT[1]
     assert_eq!(read32(m.core.mem(), USBD + 0x71C), 4); // EPOUT[1].AMOUNT

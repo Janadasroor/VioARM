@@ -72,18 +72,24 @@ impl Ra4m1Agt {
 
     fn raise_agt(&self, offset: u8) {
         if let Some(ref icu) = self.icu {
-            let base_ev = if self.base == 0x4008_4000 { elc::AGT0_INT } else { elc::AGT1_INT };
-            icu.lock().unwrap_or_else(|e| e.into_inner()).raise_event(base_ev + offset);
+            let base_ev = if self.base == 0x4008_4000 {
+                elc::AGT0_INT
+            } else {
+                elc::AGT1_INT
+            };
+            icu.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .raise_event(base_ev + offset);
         }
     }
 
     fn divider(&self) -> u64 {
         let tck = (self.agtmr1 >> 4) & 7;
         let base_div = match tck {
-            0 => 1u64,  // PCLKB
-            1 => 8u64,  // PCLKB / 8
-            3 => 2u64,  // PCLKB / 2
-            _ => 1465,  // ~32.768 kHz AGTLCLK / AGTSCLK from 48 MHz
+            0 => 1u64, // PCLKB
+            1 => 8u64, // PCLKB / 8
+            3 => 2u64, // PCLKB / 2
+            _ => 1465, // ~32.768 kHz AGTLCLK / AGTSCLK from 48 MHz
         };
         let cks = 1u64 << (self.agtmr2 & 7);
         base_div * cks
@@ -342,7 +348,7 @@ impl Peripheral for Ra4m1Gpt {
         let shift = (off & 3) * 8;
         let word = match reg {
             0x00 => self.gtwp,
-            0x04 => u32::from(self.gtcr & 1) << self.channel,
+            0x04 => (self.gtcr & 1) << self.channel,
             0x08 => u32::from((self.gtcr & 1) == 0) << self.channel,
             0x2C => self.gtcr,
             0x30 => self.gtuddtyc,

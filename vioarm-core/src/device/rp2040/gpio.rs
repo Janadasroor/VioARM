@@ -476,12 +476,15 @@ impl SioBehavior {
                 self.div_quotient = (a / b) as u32;
                 self.div_remainder = (a % b) as u32;
             }
-        } else if self.div_divisor == 0 {
+        } else if let (Some(q), Some(r)) = (
+            self.div_dividend.checked_div(self.div_divisor),
+            self.div_dividend.checked_rem(self.div_divisor),
+        ) {
+            self.div_quotient = q;
+            self.div_remainder = r;
+        } else {
             self.div_quotient = u32::MAX;
             self.div_remainder = self.div_dividend;
-        } else {
-            self.div_quotient = self.div_dividend / self.div_divisor;
-            self.div_remainder = self.div_dividend % self.div_divisor;
         }
         self.div_dirty = true;
     }
@@ -641,7 +644,7 @@ impl Behavior for SioBehavior {
                 next
             }
             off if (SIO_SPINLOCK_BASE..SIO_SPINLOCK_END).contains(&off) && (off & 3) == 0 => {
-                let idx = ((off - SIO_SPINLOCK_BASE) / 4) as u32;
+                let idx = (off - SIO_SPINLOCK_BASE) / 4;
                 self.spinlocks &= !(1u32 << idx);
                 0
             }
@@ -699,13 +702,17 @@ impl Behavior for SioBehavior {
                         (self.interp[idx].ctrl[0] & !(0x7 << 23)) | ov
                     }
                     0x30 => self.interp[idx].ctrl[1],
-                    0x34 => Interp::shift_mask(self.interp[idx].accum[0], self.interp[idx].ctrl[0]).0,
-                    0x38 => Interp::shift_mask(self.interp[idx].accum[1], self.interp[idx].ctrl[1]).0,
+                    0x34 => {
+                        Interp::shift_mask(self.interp[idx].accum[0], self.interp[idx].ctrl[0]).0
+                    }
+                    0x38 => {
+                        Interp::shift_mask(self.interp[idx].accum[1], self.interp[idx].ctrl[1]).0
+                    }
                     _ => 0,
                 }
             }
             off if (SIO_SPINLOCK_BASE..SIO_SPINLOCK_END).contains(&off) && (off & 3) == 0 => {
-                let idx = ((off - SIO_SPINLOCK_BASE) / 4) as u32;
+                let idx = (off - SIO_SPINLOCK_BASE) / 4;
                 let bit = 1u32 << idx;
                 let res = if (self.spinlocks & bit) == 0 {
                     self.spinlocks |= bit;

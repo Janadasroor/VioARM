@@ -155,7 +155,10 @@ impl Peripheral for Nrf52Ppi {
         }
         let mut mb = self.mailbox.lock().unwrap();
         for ch in 0..20 {
-            if (self.chen & (1u32 << ch)) != 0 && self.eep[ch] != 0 && (self.tep[ch] != 0 || self.fork[ch] != 0) {
+            if (self.chen & (1u32 << ch)) != 0
+                && self.eep[ch] != 0
+                && (self.tep[ch] != 0 || self.fork[ch] != 0)
+            {
                 mb.push((self.eep[ch], BASE + SHADOW_BASE + (ch as u32) * 4, 4));
             }
         }

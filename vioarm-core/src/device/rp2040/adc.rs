@@ -247,9 +247,7 @@ impl Behavior for AdcBehavior {
         let ch_encoded = (value >> 16) & 0x1F;
         let code = (value & 0x0FFF) as u16;
         if ch_encoded == 0 {
-            for ch in 0..4 {
-                self.channels[ch] = code;
-            }
+            self.channels[..4].fill(code);
         } else {
             let ch = (ch_encoded - 1) as usize;
             if ch < self.channels.len() {

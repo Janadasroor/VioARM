@@ -433,10 +433,6 @@ pub fn pin_labels(board: &str) -> Option<&'static [(&'static str, &'static str)]
         _ => None,
     }
 }
-/// Nordic nRF52840 (`nrf52840` / `nano33ble` / `feather_nrf52840` / `nrf52840_dk`):
-/// `P0.06/P0.08` UART0, `P0.13` LED1 / Nano 33 BLE LED_BUILTIN (co-sim `PA13`),
-/// `P1.15` Feather Red LED (co-sim `PC15`), `P0.02..P0.05` SAADC `AIN0..AIN3`.
-
 /// Renesas RA4M1 (`ra4m1` / `uno_r4` / `uno_r4_minima` / `uno_r4_wifi`):
 /// `P111` UNO R4 Minima `D13` / `LED_BUILTIN` (co-sim `PB11`), `P107` `D6` / `GTIOC0A`
 /// (co-sim `PB7`), `P301`/`P302` `D0`/`D1` `SCI2` UART, `P014` `A0` / `DAC12` `DA0`,
@@ -457,6 +453,10 @@ const RA4M1_PINS: &[(&str, &str)] = &[
     ("P301", "D0_SCI2_RX"),
     ("P302", "D1_SCI2_TX"),
 ];
+
+/// Nordic nRF52840 (`nrf52840` / `nano33ble` / `feather_nrf52840` / `nrf52840_dk`):
+/// `P0.06/P0.08` UART0, `P0.13` LED1 / Nano 33 BLE LED_BUILTIN (co-sim `PA13`),
+/// `P1.15` Feather Red LED (co-sim `PC15`), `P0.02..P0.05` SAADC `AIN0..AIN3`.
 const NRF52840_PINS: &[(&str, &str)] = &[
     ("P0.02", "AIN0"),
     ("P0.03", "AIN1"),
@@ -495,7 +495,6 @@ const RP2040_PINS: &[(&str, &str)] = &[
     ("GP28", "ADC2"),
 ];
 
-
 #[cfg(test)]
 mod tests {
     use super::{pin_labels, PIN_BOARDS};
@@ -509,7 +508,7 @@ mod tests {
 
     #[test]
     fn all_twenty_boards_carry_tables() {
-        assert_eq!(PIN_BOARDS.len(), 26);
+        assert_eq!(PIN_BOARDS.len(), 30);
         for board in PIN_BOARDS {
             let table = pin_labels(board);
             assert!(table.is_some(), "{board} carries a table");
@@ -530,6 +529,11 @@ mod tests {
                 assert_eq!(function(board, "GP1"), Some("UART0_RX"), "{board}");
                 assert_eq!(function(board, "GP25"), Some("LED_O"), "{board}");
                 assert_eq!(function(board, "GP26"), Some("ADC0"), "{board}");
+            } else if *board == "ra4m1" || board.starts_with("uno_r4") {
+                assert_eq!(function(board, "P301"), Some("D0_SCI2_RX"), "{board}");
+                assert_eq!(function(board, "P302"), Some("D1_SCI2_TX"), "{board}");
+                assert_eq!(function(board, "P111"), Some("D13_LED"), "{board}");
+                assert_eq!(function(board, "P000"), Some("AN000"), "{board}");
             } else {
                 assert_eq!(function(board, "P0.06"), Some("UART0_TX"), "{board}");
                 assert_eq!(function(board, "P0.08"), Some("UART0_RX"), "{board}");

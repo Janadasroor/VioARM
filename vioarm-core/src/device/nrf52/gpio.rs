@@ -476,7 +476,7 @@ impl Peripheral for Nrf52Gpiote {
         match reg {
             r if (0x000..0x020).contains(&r) && shift == 0 && (val & 1) != 0 => {
                 // TASKS_OUT[ch]
-                let ch = ((r - 0x000) / 4) as usize;
+                let ch = (r / 4) as usize;
                 let cfg = st.gpiote_cfg[ch];
                 if (cfg & 3) == 3 {
                     let psel = ((cfg >> 8) & 0x1F) as usize;
@@ -575,8 +575,8 @@ impl InterruptSource for Nrf52Gpiote {
     fn pending(&self) -> u32 {
         let st = self.state.lock().unwrap();
         let mut raw = 0u32;
-        for ch in 0..8 {
-            if st.gpiote_ev_in[ch] != 0 {
+        for (ch, &ev) in st.gpiote_ev_in.iter().enumerate() {
+            if ev != 0 {
                 raw |= 1u32 << ch;
             }
         }

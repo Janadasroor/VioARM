@@ -1,6 +1,8 @@
 //! Integration tests for Renesas RA4M1 (`ra4m1` / `uno_r4` / `uno_r4_minima` /
 //! `uno_r4_wifi`, Cortex-M4F @ 48 MHz).
 
+#![allow(clippy::identity_op)]
+
 use vioarm_core::board;
 use vioarm_core::device::GpioPinMode;
 use vioarm_core::machine::Machine;
@@ -36,7 +38,7 @@ fn read16(mem: &mut impl Bus, addr: u32) -> u16 {
 fn ra4m1_boots_cortex_m4f_image_from_flash_0x0() {
     let mut m = Machine::for_mem("uno_r4_minima", board::uno_r4_minima());
     // Minimal vector table + Thumb-2: movs r0, #42; bkpt #0
-    let mut image = vec![0u8; 0x80];
+    let mut image = [0u8; 0x80];
     image[0..4].copy_from_slice(&0x2000_8000u32.to_le_bytes()); // SP = top of 32 KiB SRAM
     image[4..8].copy_from_slice(&0x0000_0041u32.to_le_bytes()); // Reset_Handler (Thumb)
     image[0x40..0x42].copy_from_slice(&0x202Au16.to_le_bytes()); // movs r0, #42
@@ -88,7 +90,10 @@ fn ra4m1_gpio_ports_pfs_and_cosim_mapping() {
 
     // Clear P111 via PCNTR3.PORR (bit 16+11)
     write32(m.core.mem(), PORT1 + 0x08, 1u32 << (16 + 11));
-    assert_eq!(m.gpio_pin(1, 11), Some((GpioPinMode::OutputPushPull, false)));
+    assert_eq!(
+        m.gpio_pin(1, 11),
+        Some((GpioPinMode::OutputPushPull, false))
+    );
 
     // Set P111 via PCNTR3.POSR (bit 11)
     write32(m.core.mem(), PORT1 + 0x08, 1u32 << 11);
@@ -269,12 +274,12 @@ fn ra4m1_icu_ielsr_nvic_irq_delivery_and_audit_regressions() {
     let mut image = vec![0u8; 0x100];
     image[0..4].copy_from_slice(&0x2000_8000u32.to_le_bytes()); // SP
     image[4..8].copy_from_slice(&0x0000_0081u32.to_le_bytes()); // Reset_Handler
-    // Vector 16 + 2 = 18 -> offset 18 * 4 = 0x48 (IRQ 2 handler @ 0x91)
+                                                                // Vector 16 + 2 = 18 -> offset 18 * 4 = 0x48 (IRQ 2 handler @ 0x91)
     image[0x48..0x4C].copy_from_slice(&0x0000_0091u32.to_le_bytes());
     // Reset_Handler @ 0x80: wfi; b .
     image[0x80..0x82].copy_from_slice(&0xBF30u16.to_le_bytes()); // wfi
     image[0x82..0x84].copy_from_slice(&0xE7FEu16.to_le_bytes()); // b .
-    // IRQ2_Handler @ 0x90: movs r7, #99; bkpt #0
+                                                                 // IRQ2_Handler @ 0x90: movs r7, #99; bkpt #0
     image[0x90..0x92].copy_from_slice(&0x2763u16.to_le_bytes()); // movs r7, #99
     image[0x92..0x94].copy_from_slice(&0xBE00u16.to_le_bytes()); // bkpt #0
     for (i, b) in image.iter().enumerate() {
@@ -286,7 +291,10 @@ fn ra4m1_icu_ielsr_nvic_irq_delivery_and_audit_regressions() {
     write16(m.core.mem(), AGT0 + 0x00, 10); // Underflow after 11 cycles
     m.core.mem().write(AGT0 + 0x08, 0x01).unwrap(); // TSTART
     let _ = m.run(64);
-    assert_eq!(m.core.regs.r[7], 99, "IRQ2 handler via ICU.IELSR2 did not execute");
+    assert_eq!(
+        m.core.regs.r[7], 99,
+        "IRQ2 handler via ICU.IELSR2 did not execute"
+    );
 }
 
 #[test]
@@ -307,7 +315,7 @@ fn ra4m1_dmac0_mem_to_mem_and_icu_irq() {
     m.core.mem().write(DMAST, 1).unwrap(); // Global DMA enable
     write32(m.core.mem(), DMAC0 + 0x00, src); // DMSAR
     write32(m.core.mem(), DMAC0 + 0x04, dst); // DMDAR
-    write32(m.core.mem(), DMAC0 + 0x08, 2);   // DMCRA = 2 transfers
+    write32(m.core.mem(), DMAC0 + 0x08, 2); // DMCRA = 2 transfers
     write16(m.core.mem(), DMAC0 + 0x10, 2 << 8); // DMTMD.SZ = 32-bit
     m.core.mem().write(DMAC0 + 0x13, 1 << 4).unwrap(); // DMINT.DTIE = 1
     write16(m.core.mem(), DMAC0 + 0x14, (2 << 14) | (2 << 6)); // SM=inc, DM=inc

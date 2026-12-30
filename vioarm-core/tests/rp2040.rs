@@ -1,5 +1,7 @@
 //! Integration tests for Raspberry Pi Pico (`rp2040` / `pico`) support.
 
+#![allow(clippy::identity_op)]
+
 use vioarm_core::board;
 use vioarm_core::device::GpioPinMode;
 use vioarm_core::loader::load_flat;
@@ -114,14 +116,21 @@ fn rp2040_sio_io_bank0_pads_divider_spinlocks_and_cosim_pins() {
 
     // Configure GP2 as SIO input with pull-up, enable EDGE_HIGH IRQ on PROC0_INTE0.
     write32(m.core.mem(), IO_BANK0_BASE + 2 * 8 + 4, 5);
-    write32(m.core.mem(), PADS_BANK0_BASE + 0x04 + 2 * 4, (1 << 6) | (1 << 3)); // IE | PUE
+    write32(
+        m.core.mem(),
+        PADS_BANK0_BASE + 0x04 + 2 * 4,
+        (1 << 6) | (1 << 3),
+    ); // IE | PUE
     write32(m.core.mem(), IO_BANK0_BASE + 0x100, 1 << (2 * 4 + 3)); // GP2 EDGE_HIGH
     assert_eq!(m.gpio_pin(0, 2), Some((GpioPinMode::InputPullUp, false)));
 
     // Host drives GP2 high -> SIO.GPIO_IN reflects bit 2 and IO_BANK0 PROC0_INTS0 fires!
     assert!(m.gpio_drive(0, 1 << 2));
     assert_ne!(read32(m.core.mem(), SIO_BASE + 0x04) & (1 << 2), 0);
-    assert_ne!(read32(m.core.mem(), IO_BANK0_BASE + 0x120) & (1 << (2 * 4 + 3)), 0);
+    assert_ne!(
+        read32(m.core.mem(), IO_BANK0_BASE + 0x120) & (1 << (2 * 4 + 3)),
+        0
+    );
     // W1C clears EDGE_HIGH in INTR0.
     write32(m.core.mem(), IO_BANK0_BASE + 0x0F0, 1 << (2 * 4 + 3));
     assert_eq!(read32(m.core.mem(), IO_BANK0_BASE + 0x120), 0);
@@ -187,15 +196,24 @@ fn rp2040_pwm_slice0_drives_gp0_and_wrap_irq() {
     write32(m.core.mem(), PWM_BASE + 0x00, 1);
 
     // At CTR=0 (< 25), GP0 (PA0) is driven high!
-    assert_eq!(m.gpio_pin(0, 0), Some((GpioPinMode::AlternatePushPull, true)));
+    assert_eq!(
+        m.gpio_pin(0, 0),
+        Some((GpioPinMode::AlternatePushPull, true))
+    );
 
     // Advance 30 cycles -> CTR=30 (>= 25), GP0 goes low.
     m.core.mem().tick_by(30);
-    assert_eq!(m.gpio_pin(0, 0), Some((GpioPinMode::AlternatePushPull, false)));
+    assert_eq!(
+        m.gpio_pin(0, 0),
+        Some((GpioPinMode::AlternatePushPull, false))
+    );
 
     // Advance 70 more cycles -> wraps at 100 -> CTR=0, GP0 high, wrap INTS bit 0 set!
     m.core.mem().tick_by(70);
-    assert_eq!(m.gpio_pin(0, 0), Some((GpioPinMode::AlternatePushPull, true)));
+    assert_eq!(
+        m.gpio_pin(0, 0),
+        Some((GpioPinMode::AlternatePushPull, true))
+    );
     assert_eq!(read32(m.core.mem(), PWM_BASE + 0xB0), 1);
 }
 
@@ -212,7 +230,10 @@ fn rp2040_adc_single_fifo_and_cosim_injection() {
     write32(m.core.mem(), ADC_BASE + 0x00, (1 << 2) | 1); // START_ONCE | EN
 
     let result = read32(m.core.mem(), ADC_BASE + 0x04);
-    assert!((2040..=2055).contains(&result), "expected ~2047, got {result}");
+    assert!(
+        (2040..=2055).contains(&result),
+        "expected ~2047, got {result}"
+    );
     assert_eq!(read32(m.core.mem(), ADC_BASE + 0x20), 1); // INTS=1 (level >= thresh)
     assert_eq!(read32(m.core.mem(), ADC_BASE + 0x0C), result); // FIFO pop
     assert_eq!(read32(m.core.mem(), ADC_BASE + 0x20), 0); // FIFO now empty
@@ -377,7 +398,11 @@ fn rp2040_datasheet_audit_regressions() {
     assert_eq!(m.core.mem().cpu_hz(), 6_000_000);
 
     // 2. IO_BANK0: OUTOVER=force-high (3), OEOVER=enable (3), INOVER=invert (1).
-    write32(m.core.mem(), IO_BANK0_BASE + 4 * 8 + 4, (1 << 16) | (3 << 12) | (3 << 8) | 5);
+    write32(
+        m.core.mem(),
+        IO_BANK0_BASE + 4 * 8 + 4,
+        (1 << 16) | (3 << 12) | (3 << 8) | 5,
+    );
     assert_eq!(m.gpio_pin(0, 4), Some((GpioPinMode::OutputPushPull, true)));
     // Pad is high, INOVER=invert -> SIO.GPIO_IN bit 4 reads 0!
     assert_eq!(read32(m.core.mem(), SIO_BASE + 0x04) & (1 << 4), 0);
@@ -414,9 +439,16 @@ fn rp2040_datasheet_audit_regressions() {
     assert_eq!(read32(m.core.mem(), dst), 0x5678_9ABC);
 
     // 5. UART0 LBE loopback (UARTCR bit 7).
-    write32(m.core.mem(), UART0_BASE + 0x30, (1 << 9) | (1 << 8) | (1 << 7) | 1);
+    write32(
+        m.core.mem(),
+        UART0_BASE + 0x30,
+        (1 << 9) | (1 << 8) | (1 << 7) | 1,
+    );
     write32(m.core.mem(), UART0_BASE + 0x00, u32::from(b'Z'));
-    assert_eq!(read32(m.core.mem(), UART0_BASE + 0x00) & 0xFF, u32::from(b'Z'));
+    assert_eq!(
+        read32(m.core.mem(), UART0_BASE + 0x00) & 0xFF,
+        u32::from(b'Z')
+    );
 
     // 6. I2C0 RESTART_DET (bit 12) + IC_CLR_RESTART_DET (0xA8).
     write32(m.core.mem(), I2C0_BASE + 0x6C, 1);
@@ -428,7 +460,11 @@ fn rp2040_datasheet_audit_regressions() {
     // 7. ADC TS_EN gates temperature sensor channel 4.
     write32(m.core.mem(), ADC_BASE + 0x00, (4 << 12) | (1 << 2) | 1); // TS_EN=0
     assert_eq!(read32(m.core.mem(), ADC_BASE + 0x04), 0);
-    write32(m.core.mem(), ADC_BASE + 0x00, (4 << 12) | (1 << 2) | (1 << 1) | 1); // TS_EN=1
+    write32(
+        m.core.mem(),
+        ADC_BASE + 0x00,
+        (4 << 12) | (1 << 2) | (1 << 1) | 1,
+    ); // TS_EN=1
     assert!(read32(m.core.mem(), ADC_BASE + 0x04) > 800);
 }
 
@@ -474,7 +510,11 @@ fn rp2040_rtc_calendar_leap_year_and_alarm_irq() {
     write32(&mut mem, RTC_BASE + 0x00, 9);
     // Setup 2024-02-28 23:59:59 (leap year!)
     write32(&mut mem, RTC_BASE + 0x04, (2024 << 12) | (2 << 8) | 28);
-    write32(&mut mem, RTC_BASE + 0x08, (3 << 24) | (23 << 16) | (59 << 8) | 59);
+    write32(
+        &mut mem,
+        RTC_BASE + 0x08,
+        (3 << 24) | (23 << 16) | (59 << 8) | 59,
+    );
     write32(&mut mem, RTC_BASE + 0x0C, (1 << 4) | 1); // LOAD | RTC_ENABLE
     assert_ne!(read32(&mut mem, RTC_BASE + 0x0C) & (1 << 1), 0); // RTC_ACTIVE
 

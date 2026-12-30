@@ -407,7 +407,10 @@ impl Behavior for PllBehavior {
 impl Pll {
     /// Mount `PLL_SYS` or `PLL_USB` from device table `D`.
     #[must_use]
-    pub fn for_device<D: Device>(svd_name: &'static str, tree: Arc<Mutex<Rp2040ClockTree>>) -> Self {
+    pub fn for_device<D: Device>(
+        svd_name: &'static str,
+        tree: Arc<Mutex<Rp2040ClockTree>>,
+    ) -> Self {
         let def = D::peripheral(svd_name).expect("RP2040 PLL missing in SVD");
         let is_sys = svd_name == "PLL_SYS";
         Self {

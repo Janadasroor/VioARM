@@ -8,8 +8,8 @@
 //!   stabilization flags (`HOCOSF`, `MOSCSF`, `PLLSF`).
 //! - Updates `SystemMemory`'s shared [`ClockState`] when system clock changes.
 
-use crate::device::stm32::rcc::ClockState;
 use crate::device::ra4m1::merge_byte;
+use crate::device::stm32::rcc::ClockState;
 use crate::device::{InterruptSource, Peripheral};
 use crate::error::BusError;
 use crate::mem::bus::Region;

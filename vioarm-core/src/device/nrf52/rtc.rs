@@ -179,8 +179,8 @@ impl InterruptSource for Nrf52Rtc {
 
     fn pending(&self) -> u32 {
         let mut raw = (self.ev_tick & 1) | ((self.ev_ovrflw & 1) << 1);
-        for i in 0..4 {
-            if self.ev_compare[i] != 0 {
+        for (i, &ev) in self.ev_compare.iter().enumerate() {
+            if ev != 0 {
                 raw |= 1u32 << (16 + i);
             }
         }
