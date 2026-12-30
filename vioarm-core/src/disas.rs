@@ -1128,6 +1128,14 @@ pub fn fmt32(inst: &Inst32, pc: u32) -> String {
             format!("{name} {}, {}", reg_name(rd), reg_name(rn))
         }
         Inst32::Sg => "sg".to_owned(),
+        Inst32::VfpSel { cc, vd, vn, vm, is_dp } => {
+            let cond = match cc { 0 => "eq", 1 => "vs", 2 => "ge", _ => "gt" };
+            if is_dp {
+                format!("vsel{cond}.f64 d{vd}, d{vn}, d{vm}")
+            } else {
+                format!("vsel{cond}.f32 s{vd}, s{vn}, s{vm}")
+            }
+        }
     }
 }
 

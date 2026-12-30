@@ -2493,7 +2493,8 @@ impl<B: PeripheralBus> Core<B> {
         use Inst32 as I;
         matches!(
             inst,
-            I::Vfp3 { .. }
+            I::VfpSel { .. }
+            | I::Vfp3 { .. }
                 | I::Vfp2 { .. }
                 | I::VfpCmp { .. }
                 | I::VfpVrint { .. }
@@ -3771,6 +3772,28 @@ impl<B: PeripheralBus> Core<B> {
                 Ok(Next::Advance(pc + 4))
             }
             // ---- VFP (FPv4-SP) ----
+            I::VfpSel {
+                cc,
+                vd,
+                vn,
+                vm,
+                is_dp,
+            } => {
+                let take_vn = match cc {
+                    0 => self.xpsr.z(),                          // EQ
+                    1 => self.xpsr.v(),                          // VS
+                    2 => self.xpsr.n() == self.xpsr.v(),         // GE
+                    _ => !self.xpsr.z() && (self.xpsr.n() == self.xpsr.v()), // GT
+                };
+                if is_dp {
+                    let val = if take_vn { self.vfp.read_d(vn) } else { self.vfp.read_d(vm) };
+                    self.vfp.write_d(vd, val);
+                } else {
+                    let val = if take_vn { self.vfp.read_s(vn) } else { self.vfp.read_s(vm) };
+                    self.vfp.write_s(vd, val);
+                }
+                Ok(Next::Advance(pc + 4))
+            }
             I::Vfp3 {
                 op,
                 vd,
