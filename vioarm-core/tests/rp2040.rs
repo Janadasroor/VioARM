@@ -431,3 +431,96 @@ fn rp2040_datasheet_audit_regressions() {
     write32(m.core.mem(), ADC_BASE + 0x00, (4 << 12) | (1 << 2) | (1 << 1) | 1); // TS_EN=1
     assert!(read32(m.core.mem(), ADC_BASE + 0x04) > 800);
 }
+
+const WATCHDOG_BASE: u32 = 0x4005_8000;
+const RTC_BASE: u32 = 0x4005_C000;
+
+#[test]
+fn rp2040_watchdog_tick_countdown_force_reset_and_scratch() {
+    let mut mem = board::rp2040();
+
+    // TICK.ENABLE (bit 9) -> TICK.RUNNING (bit 10) mirrors it
+    assert_ne!(read32(&mut mem, WATCHDOG_BASE + 0x2C) & (1 << 10), 0);
+
+    // SCRATCH0 persists across watchdog reset
+    write32(&mut mem, WATCHDOG_BASE + 0x0C, 0xB007_CAFE);
+    // Load 200 ticks (100 us at RP2040-E1 2 ticks/us), enable watchdog
+    write32(&mut mem, WATCHDOG_BASE + 0x04, 200);
+    write32(&mut mem, WATCHDOG_BASE + 0x00, 1 << 30); // ENABLE
+
+    // Tick 50 us (600 cycles @ 12 MHz) -> 100 ticks left
+    mem.tick_by(600);
+    assert_eq!(read32(&mut mem, WATCHDOG_BASE + 0x00) & 0x00FF_FFFF, 100);
+    assert_eq!(read32(&mut mem, WATCHDOG_BASE + 0x08), 0);
+
+    // Tick another 50 us -> reaches 0, sets REASON.TIMER (bit 0)
+    mem.tick_by(600);
+    assert_eq!(read32(&mut mem, WATCHDOG_BASE + 0x08), 1);
+
+    // Reset peripherals -> SCRATCH0 survives!
+    mem.reset_peripherals();
+    assert_eq!(read32(&mut mem, WATCHDOG_BASE + 0x0C), 0xB007_CAFE);
+
+    // Force trigger (CTRL bit 31) sets REASON.FORCE (bit 1)
+    write32(&mut mem, WATCHDOG_BASE + 0x00, 1 << 31);
+    assert_eq!(read32(&mut mem, WATCHDOG_BASE + 0x08), 2);
+}
+
+#[test]
+fn rp2040_rtc_calendar_leap_year_and_alarm_irq() {
+    let mut mem = board::rp2040();
+
+    // Fast test divider: 10 cycles = 1 second
+    write32(&mut mem, RTC_BASE + 0x00, 9);
+    // Setup 2024-02-28 23:59:59 (leap year!)
+    write32(&mut mem, RTC_BASE + 0x04, (2024 << 12) | (2 << 8) | 28);
+    write32(&mut mem, RTC_BASE + 0x08, (3 << 24) | (23 << 16) | (59 << 8) | 59);
+    write32(&mut mem, RTC_BASE + 0x0C, (1 << 4) | 1); // LOAD | RTC_ENABLE
+    assert_ne!(read32(&mut mem, RTC_BASE + 0x0C) & (1 << 1), 0); // RTC_ACTIVE
+
+    // Arm alarm for 2024-02-29 00:00:00 (DAY=29, SEC=0)
+    write32(&mut mem, RTC_BASE + 0x10, (1 << 28) | (1 << 24) | 29); // MATCH_ENA | DAY_ENA | 29
+    write32(&mut mem, RTC_BASE + 0x14, (1 << 28) | 0); // SEC_ENA | 0
+    write32(&mut mem, RTC_BASE + 0x24, 1); // INTE
+    assert_eq!(read32(&mut mem, RTC_BASE + 0x2C), 0); // not matched yet
+
+    // Advance 1 second -> rolls over to 2024-02-29 00:00:00 and fires RTC_IRQ!
+    mem.tick_by(10);
+    let r0 = read32(&mut mem, RTC_BASE + 0x1C);
+    let r1 = read32(&mut mem, RTC_BASE + 0x18);
+    assert_eq!(r0 & 0x3F, 0); // SEC == 0
+    assert_eq!((r1 >> 8) & 0xF, 2); // MONTH == 2
+    assert_eq!(r1 & 0x1F, 29); // DAY == 29 (leap year!)
+    assert_eq!(read32(&mut mem, RTC_BASE + 0x2C), 1); // INTS == 1
+}
+
+#[test]
+fn rp2040_sio_interp0_blend_and_interp1_clamp() {
+    let mut mem = board::rp2040();
+
+    // 1. INTERP0 basic shift+mask+base0 + POP_LANE0 updates ACCUM0 once per LDR
+    write32(&mut mem, SIO_BASE + 0x80, 0); // ACCUM0 = 0
+    write32(&mut mem, SIO_BASE + 0x88, 10); // BASE0 = 10
+    write32(&mut mem, SIO_BASE + 0xAC, 31 << 10); // MASK_MSB=31, MASK_LSB=0, SHIFT=0
+    assert_eq!(read32(&mut mem, SIO_BASE + 0x94), 10); // POP_LANE0 -> 10, ACCUM0 becomes 10
+    assert_eq!(read32(&mut mem, SIO_BASE + 0x80), 10);
+    assert_eq!(read32(&mut mem, SIO_BASE + 0x94), 20); // POP_LANE0 -> 20, ACCUM0 becomes 20
+
+    // 2. INTERP0 BLEND mode: BASE0=100, BASE1=300, alpha=128 (50%) -> PEEK_LANE1 = 200
+    write32(&mut mem, SIO_BASE + 0x80, 128); // ACCUM0 = 128 (alpha)
+    write32(&mut mem, SIO_BASE + 0x88, 100); // BASE0 = 100
+    write32(&mut mem, SIO_BASE + 0x8C, 300); // BASE1 = 300
+    write32(&mut mem, SIO_BASE + 0xAC, (1 << 21) | (7 << 10)); // BLEND=1, MASK_MSB=7
+    assert_eq!(read32(&mut mem, SIO_BASE + 0xA4), 200); // PEEK_LANE1 == 200
+
+    // 3. INTERP1 CLAMP mode: clamp ACCUM0 to [10, 50]
+    write32(&mut mem, SIO_BASE + 0xC8, 10); // BASE0 = 10
+    write32(&mut mem, SIO_BASE + 0xCC, 50); // BASE1 = 50
+    write32(&mut mem, SIO_BASE + 0xEC, (1 << 22) | (31 << 10)); // CLAMP=1, full 32-bit
+    write32(&mut mem, SIO_BASE + 0xC0, 5);
+    assert_eq!(read32(&mut mem, SIO_BASE + 0xE0), 10); // clamped up to 10
+    write32(&mut mem, SIO_BASE + 0xC0, 99);
+    assert_eq!(read32(&mut mem, SIO_BASE + 0xE0), 50); // clamped down to 50
+    write32(&mut mem, SIO_BASE + 0xC0, 33);
+    assert_eq!(read32(&mut mem, SIO_BASE + 0xE0), 33); // in range
+}

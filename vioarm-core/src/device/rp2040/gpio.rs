@@ -307,6 +307,112 @@ const SIO_DIV_SDIVISOR: u32 = 0x06C;
 const SIO_DIV_QUOTIENT: u32 = 0x070;
 const SIO_DIV_REMAINDER: u32 = 0x074;
 const SIO_DIV_CSR: u32 = 0x078;
+
+const SIO_INTERP0_BASE: u32 = 0x080;
+const SIO_INTERP1_END: u32 = 0x100;
+
+/// RP2040 SIO hardware interpolator (`INTERP0` with BLEND, `INTERP1` with CLAMP).
+#[derive(Clone, Copy, Debug, Default)]
+struct Interp {
+    accum: [u32; 2],
+    base: [u32; 3],
+    ctrl: [u32; 2],
+}
+
+impl Interp {
+    fn shift_mask(val: u32, ctrl: u32) -> (u32, bool) {
+        let shift = ctrl & 0x1F;
+        let mask_lsb = (ctrl >> 5) & 0x1F;
+        let mask_msb = (ctrl >> 10) & 0x1F;
+        let signed = (ctrl & (1 << 15)) != 0;
+        let shifted = val >> shift;
+        let width = mask_msb.saturating_sub(mask_lsb) + 1;
+        let mask = if width >= 32 {
+            u32::MAX
+        } else {
+            ((1u32 << width) - 1) << mask_lsb
+        };
+        let mut masked = shifted & mask;
+        let overf = (shifted & !mask) != 0;
+        if signed && mask_msb < 31 && (masked & (1u32 << mask_msb)) != 0 {
+            masked |= !((1u32 << (mask_msb + 1)) - 1);
+        }
+        (masked, overf)
+    }
+
+    /// Compute `(res0, res1, full, overf0, overf1)` for `is_interp1`.
+    fn eval(&self, is_interp1: bool) -> (u32, u32, u32, bool, bool) {
+        let c0 = self.ctrl[0];
+        let c1 = self.ctrl[1];
+        let in0 = if (c0 & (1 << 16)) != 0 {
+            self.accum[1]
+        } else {
+            self.accum[0]
+        };
+        let in1 = if (c1 & (1 << 16)) != 0 {
+            self.accum[0]
+        } else {
+            self.accum[1]
+        };
+        let (sm0, ov0) = Self::shift_mask(in0, c0);
+        let (sm1, ov1) = Self::shift_mask(in1, c1);
+
+        let r0 = if !is_interp1 && (c0 & (1 << 21)) != 0 {
+            // INTERP0 BLEND mode on lane 0: lane0 returns shifted accum0 + base0
+            if (c0 & (1 << 18)) != 0 {
+                sm0
+            } else {
+                sm0.wrapping_add(self.base[0])
+            }
+        } else if is_interp1 && (c0 & (1 << 22)) != 0 {
+            // INTERP1 CLAMP mode on lane 0: clamp sm0 to [base0, base1]
+            if (c0 & (1 << 15)) != 0 {
+                (sm0 as i32).clamp(self.base[0] as i32, self.base[1] as i32) as u32
+            } else {
+                sm0.clamp(self.base[0], self.base[1])
+            }
+        } else if (c0 & (1 << 18)) != 0 {
+            sm0
+        } else {
+            sm0.wrapping_add(self.base[0])
+        };
+
+        let r1 = if !is_interp1 && (c0 & (1 << 21)) != 0 {
+            // INTERP0 BLEND mode on lane 1: base0 + ((alpha * (base1 - base0)) >> 8)
+            let alpha = sm0 & 0xFF;
+            if (c1 & (1 << 15)) != 0 {
+                let b0 = self.base[0] as i32;
+                let b1 = self.base[1] as i32;
+                let diff = i64::from(b1) - i64::from(b0);
+                (i64::from(b0) + ((i64::from(alpha) * diff) >> 8)) as u32
+            } else {
+                let b0 = u64::from(self.base[0]);
+                let b1 = u64::from(self.base[1]);
+                let diff = b1.wrapping_sub(b0) as i64;
+                (b0 as i64 + ((i64::from(alpha) * diff) >> 8)) as u32
+            }
+        } else if (c1 & (1 << 18)) != 0 {
+            sm1
+        } else {
+            sm1.wrapping_add(self.base[1])
+        };
+
+        let full = sm0.wrapping_add(sm1).wrapping_add(self.base[2]);
+        (r0, r1, full, ov0, ov1)
+    }
+
+    fn pop(&mut self, is_interp1: bool) -> (u32, u32, u32) {
+        let (r0, r1, full, _, _) = self.eval(is_interp1);
+        let c0 = self.ctrl[0];
+        let c1 = self.ctrl[1];
+        let next0 = if (c0 & (1 << 17)) != 0 { r1 } else { r0 };
+        let next1 = if (c1 & (1 << 17)) != 0 { r0 } else { r1 };
+        self.accum[0] = next0;
+        self.accum[1] = next1;
+        (r0, r1, full)
+    }
+}
+
 const SIO_SPINLOCK_BASE: u32 = 0x100;
 const SIO_SPINLOCK_END: u32 = 0x180;
 
@@ -321,6 +427,7 @@ pub struct Sio {
     inner: RegisterFile<SioBehavior>,
     state: Arc<Mutex<Rp2040GpioState>>,
     latched_spinlock: u32,
+    latched_interp_pop: u32,
 }
 
 #[derive(Debug)]
@@ -334,6 +441,8 @@ struct SioBehavior {
     div_remainder: u32,
     div_dirty: bool,
     last_spinlock_read: u32,
+    interp: [Interp; 2],
+    last_interp_pop: u32,
 }
 
 impl SioBehavior {
@@ -477,6 +586,44 @@ impl Behavior for SioBehavior {
                 self.div_remainder = next;
                 next
             }
+            off if (SIO_INTERP0_BASE..SIO_INTERP1_END).contains(&off) && (off & 3) == 0 => {
+                let idx = ((off - SIO_INTERP0_BASE) / 0x40) as usize;
+                let reg = (off - SIO_INTERP0_BASE) % 0x40;
+                let next = view.merged(offset, val, shift);
+                match reg {
+                    0x00 => self.interp[idx].accum[0] = next,
+                    0x04 => self.interp[idx].accum[1] = next,
+                    0x08 => self.interp[idx].base[0] = next,
+                    0x0C => self.interp[idx].base[1] = next,
+                    0x10 => self.interp[idx].base[2] = next,
+                    0x2C => self.interp[idx].ctrl[0] = next & !(0x7 << 23),
+                    0x30 => self.interp[idx].ctrl[1] = next,
+                    0x34 if shift == 24 => {
+                        self.interp[idx].accum[0] =
+                            self.interp[idx].accum[0].wrapping_add(next & 0x00FF_FFFF);
+                    }
+                    0x38 if shift == 24 => {
+                        self.interp[idx].accum[1] =
+                            self.interp[idx].accum[1].wrapping_add(next & 0x00FF_FFFF);
+                    }
+                    0x3C if shift == 24 => {
+                        let lo = next & 0xFFFF;
+                        let hi = (next >> 16) & 0xFFFF;
+                        self.interp[idx].base[0] = if (self.interp[idx].ctrl[0] & (1 << 15)) != 0 {
+                            (lo as i16) as i32 as u32
+                        } else {
+                            lo
+                        };
+                        self.interp[idx].base[1] = if (self.interp[idx].ctrl[1] & (1 << 15)) != 0 {
+                            (hi as i16) as i32 as u32
+                        } else {
+                            hi
+                        };
+                    }
+                    _ => {}
+                }
+                next
+            }
             off if (SIO_SPINLOCK_BASE..SIO_SPINLOCK_END).contains(&off) && (off & 3) == 0 => {
                 let idx = ((off - SIO_SPINLOCK_BASE) / 4) as u32;
                 self.spinlocks &= !(1u32 << idx);
@@ -500,6 +647,47 @@ impl Behavior for SioBehavior {
             }
             SIO_DIV_REMAINDER => self.div_remainder,
             SIO_DIV_CSR => 1u32 | (u32::from(self.div_dirty) << 1), // READY=1
+            off if (SIO_INTERP0_BASE..SIO_INTERP1_END).contains(&off) && (off & 3) == 0 => {
+                let idx = ((off - SIO_INTERP0_BASE) / 0x40) as usize;
+                let reg = (off - SIO_INTERP0_BASE) % 0x40;
+                let is_i1 = idx == 1;
+                match reg {
+                    0x00 => self.interp[idx].accum[0],
+                    0x04 => self.interp[idx].accum[1],
+                    0x08 => self.interp[idx].base[0],
+                    0x0C => self.interp[idx].base[1],
+                    0x10 => self.interp[idx].base[2],
+                    0x14 => {
+                        let (r0, _, _) = self.interp[idx].pop(is_i1);
+                        self.last_interp_pop = r0;
+                        r0
+                    }
+                    0x18 => {
+                        let (_, r1, _) = self.interp[idx].pop(is_i1);
+                        self.last_interp_pop = r1;
+                        r1
+                    }
+                    0x1C => {
+                        let (_, _, full) = self.interp[idx].pop(is_i1);
+                        self.last_interp_pop = full;
+                        full
+                    }
+                    0x20 => self.interp[idx].eval(is_i1).0,
+                    0x24 => self.interp[idx].eval(is_i1).1,
+                    0x28 => self.interp[idx].eval(is_i1).2,
+                    0x2C => {
+                        let (_, _, _, ov0, ov1) = self.interp[idx].eval(is_i1);
+                        let ov = (u32::from(ov0) << 23)
+                            | (u32::from(ov1) << 24)
+                            | (u32::from(ov0 || ov1) << 25);
+                        (self.interp[idx].ctrl[0] & !(0x7 << 23)) | ov
+                    }
+                    0x30 => self.interp[idx].ctrl[1],
+                    0x34 => Interp::shift_mask(self.interp[idx].accum[0], self.interp[idx].ctrl[0]).0,
+                    0x38 => Interp::shift_mask(self.interp[idx].accum[1], self.interp[idx].ctrl[1]).0,
+                    _ => 0,
+                }
+            }
             off if (SIO_SPINLOCK_BASE..SIO_SPINLOCK_END).contains(&off) && (off & 3) == 0 => {
                 let idx = ((off - SIO_SPINLOCK_BASE) / 4) as u32;
                 let bit = 1u32 << idx;
@@ -525,6 +713,8 @@ impl Behavior for SioBehavior {
         self.div_quotient = 0;
         self.div_remainder = 0;
         self.div_dirty = false;
+        self.interp = [Interp::default(); 2];
+        self.last_interp_pop = 0;
     }
 
     fn drive_inputs(&mut self, _view: &mut Registers<&mut [u32]>, value: u32) {
@@ -547,12 +737,15 @@ impl Sio {
             div_remainder: 0,
             div_dirty: false,
             last_spinlock_read: 0,
+            interp: [Interp::default(); 2],
+            last_interp_pop: 0,
         };
         Self {
             ranges: [Region::new(def.base, def.window)],
             inner: RegisterFile::new(def, behavior),
             state,
             latched_spinlock: 0,
+            latched_interp_pop: 0,
         }
     }
 }
@@ -564,6 +757,18 @@ impl Peripheral for Sio {
 
     fn read(&mut self, addr: u32) -> Result<u8, BusError> {
         let off = addr.wrapping_sub(self.inner.def().base);
+        if (SIO_INTERP0_BASE..SIO_INTERP1_END).contains(&off) {
+            let reg = (off - SIO_INTERP0_BASE) % 0x40;
+            if (0x14..0x20).contains(&reg) {
+                let lane = off & 3;
+                if lane == 0 {
+                    let lo = self.inner.read(addr)?;
+                    self.latched_interp_pop = self.inner.behavior().last_interp_pop;
+                    return Ok(lo);
+                }
+                return Ok(((self.latched_interp_pop >> (lane * 8)) & 0xFF) as u8);
+            }
+        }
         if (SIO_SPINLOCK_BASE..SIO_SPINLOCK_END).contains(&off) {
             let lane = off & 3;
             if lane == 0 {

@@ -542,6 +542,10 @@ enum Board {
     Tm4c129xnczad,
     Rp2040,
     Pico,
+    Nrf52840,
+    Nano33ble,
+    FeatherNrf52840,
+    Nrf52840Dk,
 }
 
 impl Board {
@@ -1061,6 +1065,10 @@ impl Board {
             Board::Tm4c129xnczad => board::tm4c129xnczad(),
             Board::Rp2040 => board::rp2040(),
             Board::Pico => board::pico(),
+            Board::Nrf52840 => board::nrf52840(),
+            Board::Nano33ble => board::nano33ble(),
+            Board::FeatherNrf52840 => board::feather_nrf52840(),
+            Board::Nrf52840Dk => board::nrf52840_dk(),
         }
     }
     fn name(self) -> &'static str {
@@ -1579,6 +1587,10 @@ impl Board {
             Board::Tm4c129xnczad => "tm4c129xnczad",
             Board::Rp2040 => "rp2040",
             Board::Pico => "pico",
+            Board::Nrf52840 => "nrf52840",
+            Board::Nano33ble => "nano33ble",
+            Board::FeatherNrf52840 => "feather_nrf52840",
+            Board::Nrf52840Dk => "nrf52840_dk",
         }
     }
 }
@@ -1592,7 +1604,7 @@ fn parse_u32(s: &str) -> Result<u32, String> {
 }
 
 /// `--board` help: the core follows the board family (WP-K1).
-const BOARD_HELP: &str = "Board to boot (core follows family: virtual/rp2040/pico/F0/C0/G0/L0 = M0, F1/F2/F3/F4/G4/L1/L4/MP1/WB/WL/tm4c123*/tm4c129* (TI Tiva) = M3/M4, F7/H7 = M7, M23 = v8M-baseline, U5/H5/WBA/L5 = M33; Thumb-2 .w needs an M3+ board)";
+const BOARD_HELP: &str = "Board to boot (core follows family: virtual/rp2040/pico/F0/C0/G0/L0 = M0, F1/F2/F3/F4/G4/L1/L4/MP1/WB/WL/tm4c123*/tm4c129* (TI Tiva)/nrf52840/nano33ble/feather_nrf52840/nrf52840_dk (Nordic) = M3/M4F, F7/H7 = M7, M23 = v8M-baseline, U5/H5/WBA/L5 = M33; Thumb-2 .w needs an M3+ board)";
 
 #[derive(Parser, Debug)]
 #[command(author, version, about = format!("{} — cool CLI", "VioARM".bright_cyan().bold()), long_about = None, color = clap::ColorChoice::Auto)]
@@ -2855,7 +2867,8 @@ fn docs_text(topic: &str) -> Option<String> {
         "eth" => Some(format!("{}", "ETH — F1/F4 MAC+DMA descriptor rings with host inject/drain; H7 EthH7 enhanced descriptors, MACPFR filter, MDIO link-up PHY, static-IP ARP/ICMP echo (vioarm-core/src/device/stm32/eth.rs)".bright_green())),
         "sdio" => Some(format!("{}", "SDIO — CMD/ARG/RESPCMD/RESP1, CMDSENT/CMDREND/DATAEND/DBCKEND, DCTRL/DLEN blocks, real CRC-16, ICR W1C, IRQ 49 (vioarm-core/src/device/stm32/sdio.rs)".bright_green())),
         "fmc" => Some(format!("{}", "FMC — LTDC VSYNC, DMA2D blit TC, BDMA/MDMA channels, QSPI/OCTOSPI gates, SAI/DFSDM/HRTIM ticks; external RAM at 0xC0000000/0x90000000 (vioarm-core/src/device/stm32/fmc.rs)".bright_green())),
-        "rp2040" | "pico" => Some(format!("{}", "RP2040 — Raspberry Pi Pico (Cortex-M0+, 2 MiB XIP flash @ 0x1000_0000, 264 KiB SRAM @ 0x2000_0000; SIO/IO_BANK0/PADS_BANK0, RESETS/XOSC/ROSC/PLL_SYS 125 MHz/CLOCKS, PL011 UART0/1, PL022 SPI0/1, DW I2C0/1, 12-ch DMA, 64-bit TIMER + 4 alarms, 8-slice PWM, 12-bit 5-ch ADC; atomic +0x1000/+0x2000/+0x3000 aliases; co-sim PA0..15=GP0..15, PB0..13=GP16..29)".bright_green())),
+        "nrf52840" | "nano33ble" | "feather_nrf52840" | "nrf52840_dk" => Some(format!("{}", "nRF52840 — Nordic Cortex-M4F @ 64 MHz (1 MiB flash @ 0x0, 256 KiB SRAM @ 0x2000_0000; aliases: nano33ble, feather_nrf52840, nrf52840_dk; CLOCK/POWER, P0/P1/GPIOTE, UART0/UARTE0/1, EasyDMA SAADC, TIMER0..4, EasyDMA PWM0..3, RTC0..2, RNG, NVMC; co-sim PA0..15=P0.0..15, PB0..15=P0.16..31, PC0..15=P1.0..15)".bright_green())),
+        "rp2040" | "pico" => Some(format!("{}", "RP2040 — Raspberry Pi Pico (Cortex-M0+, 2 MiB XIP flash @ 0x1000_0000, 264 KiB SRAM @ 0x2000_0000; SIO/IO_BANK0/PADS_BANK0, RESETS/XOSC/ROSC/PLL_SYS 125 MHz/CLOCKS, PL011 UART0/1, PL022 SPI0/1, DW I2C0/1, 12-ch DMA, 64-bit TIMER + 4 alarms, WATCHDOG, calendar RTC, SIO INTERP0/1, 8-slice PWM, 12-bit 5-ch ADC; atomic +0x1000/+0x2000/+0x3000 aliases; co-sim PA0..15=GP0..15, PB0..13=GP16..29)".bright_green())),
         "h7" => Some(format!("{}", "H7 — stm32h743 2M flash/512K RAM (DTCM+AXI), FDCAN1 full M_CAN, LPTIM1-5, PLL1 + TIMPRE x4 timer ratios, FMC/QSPI (docs/src/boards.md)".bright_green())),
         "run" => Some(format!("{}", "Run — .bin/.elf/.hex auto-detected; --board (family core) --base --budget (default 1M) --semihost --fast K/--jit --pin-log c13 --pin-sample N; reruns byte-identical".bright_green())),
         "trace" => Some(format!("{}", "Trace — text per-cycle snapshot, jsonl per-retire stream, vcd waveform (32-bit pc + --pin-log pins, board-clock #ns, change-only, fixed $date); --output file, stdout stays text/jsonl".bright_green())),

@@ -2075,4 +2075,37 @@ mod header_sync_tests {
         assert_eq!(driving, 0);
         vioarm_cosim_destroy(h);
     }
+
+    #[test]
+    fn nrf52840_cosim_create_step_pins_and_saadc() {
+        use crate::{
+            vioarm_cosim_cpu_hz, vioarm_cosim_create, vioarm_cosim_destroy, vioarm_cosim_pin_get,
+            vioarm_cosim_set_external_voltage, vioarm_cosim_step_duration, VIOARM_FW_BIN,
+            VIOARM_STEP_OK,
+        };
+        let mut fw = vec![0u8; 0x20];
+        fw[0..4].copy_from_slice(&0x2004_0000u32.to_le_bytes());
+        fw[4..8].copy_from_slice(&0x0000_0011u32.to_le_bytes());
+        fw[0x10..0x12].copy_from_slice(&0xE7FEu16.to_le_bytes());
+        let board = std::ffi::CString::new("nano33ble").unwrap();
+        let h = vioarm_cosim_create(board.as_ptr(), fw.as_ptr(), fw.len(), VIOARM_FW_BIN, 0);
+        assert!(!h.is_null(), "nano33ble create failed");
+        assert_eq!(vioarm_cosim_cpu_hz(h), 64_000_000);
+        assert_eq!(vioarm_cosim_step_duration(h, 10e-6), VIOARM_STEP_OK);
+        assert_eq!(vioarm_cosim_set_external_voltage(h, 0, 1.65), VIOARM_STEP_OK);
+        let mut level = 99u8;
+        let mut driving = 99u8;
+        let mut mode = 99u32;
+        // P0.13 (Nano 33 BLE / DK LED) = port 0, pin 13
+        assert_eq!(
+            vioarm_cosim_pin_get(h, 0, 13, &mut level, &mut driving, &mut mode),
+            VIOARM_STEP_OK
+        );
+        // P1.15 (Feather LED) = port 2, pin 15
+        assert_eq!(
+            vioarm_cosim_pin_get(h, 2, 15, &mut level, &mut driving, &mut mode),
+            VIOARM_STEP_OK
+        );
+        vioarm_cosim_destroy(h);
+    }
 }

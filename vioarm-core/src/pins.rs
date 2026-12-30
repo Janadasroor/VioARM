@@ -40,6 +40,10 @@ pub const PIN_BOARDS: &[&str] = &[
     "stm32l552",
     "rp2040",
     "pico",
+    "nrf52840",
+    "nano33ble",
+    "feather_nrf52840",
+    "nrf52840_dk",
 ];
 
 /// Blue-Pill-class `stm32f103`: `PC13` is the board LED (`examples/blink.rs`
@@ -420,9 +424,27 @@ pub fn pin_labels(board: &str) -> Option<&'static [(&'static str, &'static str)]
         b"stm32wba55" => Some(STM32WBA55_PINS),
         b"stm32l552" => Some(STM32L552_PINS),
         b"rp2040" | b"pico" => Some(RP2040_PINS),
+        b"nrf52840" | b"nano33ble" | b"feather_nrf52840" | b"nrf52840_dk" => Some(NRF52840_PINS),
         _ => None,
     }
 }
+/// Nordic nRF52840 (`nrf52840` / `nano33ble` / `feather_nrf52840` / `nrf52840_dk`):
+/// `P0.06/P0.08` UART0, `P0.13` LED1 / Nano 33 BLE LED_BUILTIN (co-sim `PA13`),
+/// `P1.15` Feather Red LED (co-sim `PC15`), `P0.02..P0.05` SAADC `AIN0..AIN3`.
+const NRF52840_PINS: &[(&str, &str)] = &[
+    ("P0.02", "AIN0"),
+    ("P0.03", "AIN1"),
+    ("P0.04", "AIN2"),
+    ("P0.05", "AIN3"),
+    ("P0.06", "UART0_TX"),
+    ("P0.08", "UART0_RX"),
+    ("P0.13", "LED_O"),
+    ("P0.14", "LED2_O"),
+    ("P0.15", "LED3_O"),
+    ("P0.16", "LED4_O"),
+    ("P1.15", "FEATHER_LED_O"),
+];
+
 /// Raspberry Pi Pico (`rp2040` / `pico`): `GP0/GP1` UART0, `GP25` onboard LED
 /// (co-sim `PB9`), `GP26..GP28` ADC0..2 (co-sim `PB10..PB12`), `GP0..GP15` map
 /// to co-sim port A (`PA0..PA15`) and `GP16..GP29` to port B (`PB0..PB13`).
@@ -461,7 +483,7 @@ mod tests {
 
     #[test]
     fn all_twenty_boards_carry_tables() {
-        assert_eq!(PIN_BOARDS.len(), 22);
+        assert_eq!(PIN_BOARDS.len(), 26);
         for board in PIN_BOARDS {
             let table = pin_labels(board);
             assert!(table.is_some(), "{board} carries a table");
@@ -477,11 +499,16 @@ mod tests {
                 assert_eq!(function(board, "PA10"), Some("USART1_RX"), "{board}");
                 assert_eq!(function(board, "PA13"), Some("SWDIO"), "{board}");
                 assert_eq!(function(board, "PA14"), Some("SWCLK"), "{board}");
-            } else {
+            } else if *board == "rp2040" || *board == "pico" {
                 assert_eq!(function(board, "GP0"), Some("UART0_TX"), "{board}");
                 assert_eq!(function(board, "GP1"), Some("UART0_RX"), "{board}");
                 assert_eq!(function(board, "GP25"), Some("LED_O"), "{board}");
                 assert_eq!(function(board, "GP26"), Some("ADC0"), "{board}");
+            } else {
+                assert_eq!(function(board, "P0.06"), Some("UART0_TX"), "{board}");
+                assert_eq!(function(board, "P0.08"), Some("UART0_RX"), "{board}");
+                assert_eq!(function(board, "P0.13"), Some("LED_O"), "{board}");
+                assert_eq!(function(board, "P0.02"), Some("AIN0"), "{board}");
             }
         }
     }

@@ -756,7 +756,13 @@ impl Machine<BoardMemory> {
             || name.starts_with("stm32l0")
         {
             Self::new(mem)
-        } else if name.starts_with("stm32f7") || name.starts_with("stm32h7") {
+        } else if name.starts_with("stm32f7")
+            || name.starts_with("stm32h7")
+            || name == "nrf52840"
+            || name == "nano33ble"
+            || name == "feather_nrf52840"
+            || name == "nrf52840_dk"
+        {
             Self::armv7em(mem)
         } else if name.starts_with("stm32u5")
             || name.starts_with("stm32h5")

@@ -23,6 +23,7 @@ or to a public git history without scrubbing. `packs/` is gitignored `4.8G` afte
 | ARM.CMSIS | 5.9.0 | ARM.CMSIS.5.9.0.pack | 33M | `sha256:14b366f2821ee5d32f0d3bf48ef9657ca45347261d0531263580848e9d36f8f4` | `CMSIS/Core/Include` `30` headers `core_cm0/3/4/7.h` |
 | Keil.TM4C_DFP | 1.1.0 | Keil.TM4C_DFP.1.1.0.pack | 7.3M | `sha256:127dcaf64e1b64674ae902239b6afa612701d8a73031492d65205f9aee2a5e8e` | `SVD/TM4C123` + `SVD/TM4C129` `71` `TM4C123GH6PM` `TM4C1294` (see `ti-roadmap.md`) |
 | RaspberryPi.RP2040_DFP | 2.2.0 (pico-sdk) | RP2040.svd (BSD-3-Clause) | 2.5M | `sha256:49f53398e0496b6de0849faf17a9f4e58565af311b98b727e4ebeee964619bc6` | `SVD/RP2040.svd` (`rp2040` / `pico`, 37 peripherals, 1182 registers, 5800 fields) |
+| NordicSemiconductor.nRF52840_DFP | 3.11.0 (nrfx) | nrf52840.svd (BSD-3-Clause) | 2.3M | `sha256:da7c15ccf7f5323101ee5e4a17f10bbf9d1c504902c47fa9d8226fda42ed82b4` | `SVD/nrf52840.svd` (`nrf52840` / `nano33ble` / `feather_nrf52840` / `nrf52840_dk`) |
 
 Total `16 DFP 4.8G` `577 Dnames` `45 SVD tables 584` union `511 boards 100%` `board.rs` `511` `all_boards()` `per_dname.rs` `577` `Dnames` `H7 DTCM` sum `board.rs:11851` `h7_full_board` `2` windows `FMC 0xC0000000` `AXI 0x24000000` `DTCM 0x20000000` `577` `FLASH/RAM` `IROM1/IRAM1` exact `41` `FLASH/RAM` corrected `F401RE 0x80000/0x18000` `6b5fd6e`.
 

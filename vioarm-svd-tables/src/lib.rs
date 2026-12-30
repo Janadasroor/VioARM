@@ -3,6 +3,7 @@
 //! Kept in a separate crate from `vioarm-core` so edits to CPU, board, or
 //! peripheral behavior code do not recompile 3.8M lines of static SVD tables.
 
+pub mod nrf52840;
 pub mod per_dname;
 pub mod rp2040;
 pub mod stm32f030;

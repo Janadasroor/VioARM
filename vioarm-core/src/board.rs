@@ -14908,8 +14908,142 @@ pub fn all_chip_tables() -> Vec<(&'static str, &'static [crate::device::svd::Per
         ("tm4c1294ncpdt", svd::tm4c1294ncpdt::PERIPHERALS),
         ("tm4c129xnczad", svd::tm4c129xnczad::PERIPHERALS),
         ("rp2040", svd::rp2040::PERIPHERALS),
+        ("nrf52840", svd::nrf52840::PERIPHERALS),
     ]
 }
+/// nRF52840 internal flash length (1 MiB at `0x0000_0000`).
+pub const NRF52840_FLASH_LEN: u32 = 0x0010_0000;
+/// nRF52840 SRAM length (256 KiB at `0x2000_0000`).
+pub const NRF52840_RAM_LEN: u32 = 0x0004_0000;
+
+/// Construct the Nordic `nrf52840` (Cortex-M4F, 64 MHz) board memory:
+/// 1 MiB flash at `0x0000_0000`, 256 KiB SRAM at `0x2000_0000`, and nRF52840
+/// behavioral peripherals (`CLOCK`/`POWER`, `P0`, `P1`, `GPIOTE`, `UART0`/`UARTE0`,
+/// `UARTE1`, `SAADC`, `TIMER0..4`, `PWM0..3`, `RTC0..2`, `RNG`, `NVMC`) plus
+/// deduplicated SVD latches for remaining peripherals.
+#[must_use]
+pub fn nrf52840() -> BoardMemory {
+    use crate::device::nrf52::{
+        clock::Nrf52ClockPower,
+        gpio::{Nrf52GpioPort, Nrf52GpioState, Nrf52Gpiote},
+        pwm::Nrf52Pwm,
+        rng_nvmc::{Nrf52Nvmc, Nrf52Rng},
+        rtc::Nrf52Rtc,
+        saadc::Nrf52Saadc,
+        timer::Nrf52Timer,
+        uart::Nrf52Uart,
+    };
+    use crate::device::svd::nrf52840::PERIPHERALS;
+    use crate::device::svd::{NoBehavior, RegisterFile};
+    use std::collections::HashSet;
+
+    let backing = FlatMemory::with_layout(
+        &[0x0000_0000, RAM],
+        &[NRF52840_FLASH_LEN, NRF52840_RAM_LEN],
+    );
+    let mut mem = SystemMemory::new(backing);
+    let clock = ClockState::shared();
+    mem.set_clock(clock.clone());
+    let gpio_state = Nrf52GpioState::shared();
+    let dma_mailbox: Arc<Mutex<Vec<crate::device::stm32::dma::DmaUnit>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    mem.set_dma_mailbox(dma_mailbox.clone());
+
+    mem.attach(Box::new(Nrf52ClockPower::new(clock.clone())));
+    mem.attach(Box::new(Nrf52GpioPort::p0(gpio_state.clone())));
+    mem.attach(Box::new(Nrf52GpioPort::p1(gpio_state.clone())));
+    mem.attach(Box::new(Nrf52Gpiote::new(gpio_state.clone())));
+    mem.attach(Box::new(Nrf52Uart::uart0(dma_mailbox.clone())));
+    mem.attach(Box::new(Nrf52Uart::uarte1(dma_mailbox.clone())));
+    mem.attach(Box::new(Nrf52Saadc::new(dma_mailbox.clone())));
+    for (base, irq, name) in [
+        (0x4000_8000u32, 8u8, "timer0"),
+        (0x4000_9000, 9, "timer1"),
+        (0x4000_A000, 10, "timer2"),
+        (0x4001_A000, 26, "timer3"),
+        (0x4001_B000, 27, "timer4"),
+    ] {
+        mem.attach(Box::new(Nrf52Timer::new(base, irq, name)));
+    }
+    for (base, irq, name) in [
+        (0x4001_C000u32, 28u8, "pwm0"),
+        (0x4002_1000, 33, "pwm1"),
+        (0x4002_2000, 34, "pwm2"),
+        (0x4002_D000, 45, "pwm3"),
+    ] {
+        mem.attach(Box::new(Nrf52Pwm::new(
+            base,
+            irq,
+            name,
+            gpio_state.clone(),
+            dma_mailbox.clone(),
+        )));
+    }
+    for (base, irq, name) in [
+        (0x4000_B000u32, 11u8, "rtc0"),
+        (0x4001_1000, 17, "rtc1"),
+        (0x4002_4000, 36, "rtc2"),
+    ] {
+        mem.attach(Box::new(Nrf52Rtc::new(base, irq, name)));
+    }
+    mem.attach(Box::new(Nrf52Rng::new()));
+    mem.attach(Box::new(Nrf52Nvmc::new()));
+
+    let mut mounted_bases: HashSet<u32> = [
+        0x4000_0000, // CLOCK / POWER / APPROTECT
+        0x4000_2000, // UART0 / UARTE0
+        0x4000_6000, // GPIOTE
+        0x4000_7000, // SAADC
+        0x4000_8000, // TIMER0
+        0x4000_9000, // TIMER1
+        0x4000_A000, // TIMER2
+        0x4000_B000, // RTC0
+        0x4000_D000, // RNG
+        0x4001_1000, // RTC1
+        0x4001_A000, // TIMER3
+        0x4001_B000, // TIMER4
+        0x4001_C000, // PWM0
+        0x4001_E000, // NVMC / ACL
+        0x4002_1000, // PWM1
+        0x4002_2000, // PWM2
+        0x4002_4000, // RTC2
+        0x4002_8000, // UARTE1
+        0x4002_D000, // PWM3
+        0x5000_0000, // P0
+        0x5000_0300, // P1
+    ]
+    .into_iter()
+    .collect();
+
+    for p in PERIPHERALS {
+        if p.base >= 0xE000_0000 || !mounted_bases.insert(p.base) {
+            continue;
+        }
+        mem.attach(Box::new(RegisterFile::<NoBehavior>::new(p, NoBehavior)));
+    }
+    mem.attach(Box::new(Dwt::new()));
+    mem.attach(Box::new(SysTick::new().with_clock(clock)));
+    mem
+}
+
+/// Friendly alias for Arduino Nano 33 BLE (`nrf52840`).
+#[must_use]
+pub fn nano33ble() -> BoardMemory {
+    nrf52840()
+}
+
+/// Friendly alias for Adafruit Feather nRF52840 Express (`nrf52840`).
+#[must_use]
+pub fn feather_nrf52840() -> BoardMemory {
+    nrf52840()
+}
+
+/// Friendly alias for Nordic nRF52840 DK (`nrf52840`).
+#[must_use]
+pub fn nrf52840_dk() -> BoardMemory {
+    nrf52840()
+}
+
 /// RP2040 BootROM length (16 KiB at `0x0000_0000`).
 pub const RP2040_BOOTROM_LEN: u32 = 0x0000_4000;
 /// RP2040 XIP flash base address (`0x1000_0000`).
@@ -14934,9 +15068,11 @@ pub fn rp2040() -> BoardMemory {
         gpio::{IoBank0, PadsBank0, Rp2040GpioState, Sio},
         i2c::DwI2c,
         pwm::Rp2040Pwm,
+        rtc::Rp2040Rtc,
         spi::Pl022Spi,
         timer::Rp2040Timer,
         uart::Pl011Uart,
+        watchdog::Rp2040Watchdog,
         AtomicRegisterFile,
     };
     use crate::device::svd::rp2040::{Rp2040, PERIPHERALS};
@@ -14968,6 +15104,13 @@ pub fn rp2040() -> BoardMemory {
     mem.attach(Box::new(DwI2c::for_device::<Rp2040>("I2C0")));
     mem.attach(Box::new(DwI2c::for_device::<Rp2040>("I2C1")));
     mem.attach(Box::new(Rp2040Timer::for_device::<Rp2040>(clock.clone())));
+    let wdg_flag = Arc::new(Mutex::new(false));
+    mem.set_watchdog_reset(wdg_flag.clone());
+    mem.attach(Box::new(Rp2040Watchdog::for_device::<Rp2040>(
+        clock.clone(),
+        wdg_flag,
+    )));
+    mem.attach(Box::new(Rp2040Rtc::for_device::<Rp2040>(clock.clone())));
     mem.attach(Box::new(Rp2040Pwm::for_device::<Rp2040>(gpio_state)));
     mem.attach(Box::new(Rp2040Adc::for_device::<Rp2040>()));
     let dma_mailbox: Arc<Mutex<Vec<crate::device::stm32::dma::DmaUnit>>> =
@@ -14992,6 +15135,8 @@ pub fn rp2040() -> BoardMemory {
         "I2C0",
         "I2C1",
         "TIMER",
+        "WATCHDOG",
+        "RTC",
         "PWM",
         "ADC",
         "DMA",
@@ -15587,6 +15732,10 @@ pub fn all_boards() -> Vec<BoardEntry> {
         ("tm4c129xnczad", tm4c129xnczad),
         ("rp2040", rp2040),
         ("pico", pico),
+        ("nrf52840", nrf52840),
+        ("nano33ble", nano33ble),
+        ("feather_nrf52840", feather_nrf52840),
+        ("nrf52840_dk", nrf52840_dk),
     ]
 }
 

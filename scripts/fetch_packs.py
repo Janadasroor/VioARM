@@ -150,6 +150,14 @@ PACKS: dict[str, dict[str, str]] = {
         "svd_file": "RP2040.svd",
         "sha256": "49f53398e0496b6de0849faf17a9f4e58565af311b98b727e4ebeee964619bc6",
     },
+    "NRF52840": {
+        "vendor": "NordicSemiconductor",
+        "name": "nRF52840_DFP",
+        "version": "3.11.0",
+        "url": "https://raw.githubusercontent.com/NordicSemiconductor/nrfx/v3.11.0/mdk/nrf52840.svd",
+        "svd_file": "nrf52840.svd",
+        "sha256": "da7c15ccf7f5323101ee5e4a17f10bbf9d1c504902c47fa9d8226fda42ed82b4",
+    },
 }
 
 
@@ -169,7 +177,7 @@ def download(url: str, dest: Path, want_hash: str | None = None) -> None:
     after the hash verifies, so a killed fetch never poisons the cache.
     """
     part = dest.with_name(dest.name + ".part")
-    for attempt in range(1, 6):
+    for attempt in range(1, 21):
         try:
             resume_from = part.stat().st_size if part.exists() else 0
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)"})
@@ -187,10 +195,10 @@ def download(url: str, dest: Path, want_hash: str | None = None) -> None:
                         raise IOError(f"truncated download: {got_sz} < {expected} bytes")
             break
         except Exception as e:
-            print(f"attempt {attempt}/5 failed: {e}")
-            if attempt == 5:
-                raise SystemExit(f"download failed after 5 attempts: {url}")
-            time.sleep(min(60, 5 * attempt))
+            print(f"attempt {attempt}/20 failed: {e}")
+            if attempt == 20:
+                raise SystemExit(f"download failed after 20 attempts: {url}")
+            time.sleep(1 if 'truncated' in str(e) else min(30, 3 * attempt))
     if want_hash:
         got = sha256_of(part)
         if got != want_hash:

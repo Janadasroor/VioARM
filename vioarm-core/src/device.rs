@@ -17,6 +17,7 @@ pub mod analog;
 pub mod dwt;
 pub mod gpio;
 pub mod itm;
+pub mod nrf52;
 pub mod nvic;
 pub mod rp2040;
 pub mod scb;

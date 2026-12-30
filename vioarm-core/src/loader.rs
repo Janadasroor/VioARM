@@ -252,6 +252,14 @@ pub fn load_hex(bytes: &[u8]) -> Result<LoadedImage, ImageError> {
             1 => break, // end-of-file record
             2 => upper = (u32::from(data[0]) << 8 | u32::from(data[1])) << 4,
             4 => upper = (u32::from(data[0]) << 8 | u32::from(data[1])) << 16,
+            3 => {
+                if data.len() != 4 {
+                    return Err(ImageError::HexSyntax);
+                }
+                let cs = u32::from(data[0]) << 8 | u32::from(data[1]);
+                let ip = u32::from(data[2]) << 8 | u32::from(data[3]);
+                entry = Some((cs << 4).wrapping_add(ip));
+            }
             5 => {
                 entry = Some(
                     u32::from(data[0]) << 24

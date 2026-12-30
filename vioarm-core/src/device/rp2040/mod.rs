@@ -17,9 +17,11 @@ pub mod dma;
 pub mod gpio;
 pub mod i2c;
 pub mod pwm;
+pub mod rtc;
 pub mod spi;
 pub mod timer;
 pub mod uart;
+pub mod watchdog;
 
 use crate::device::svd::{Behavior, PeripheralDef, RegisterFile};
 use crate::device::{GpioPinMode, InterruptSource, Peripheral};

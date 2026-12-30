@@ -253,6 +253,10 @@ mod tests {
                 "packs/RaspberryPi.RP2040_DFP/SVD/RP2040.svd",
                 "vioarm-svd-tables/src/rp2040.rs",
             ),
+            (
+                "packs/NordicSemiconductor.nRF52840_DFP/SVD/nrf52840.svd",
+                "vioarm-svd-tables/src/nrf52840.rs",
+            ),
         ];
         // Strict mode (`VIOARM_REQUIRE_PACKS`, set by `cargo xtask packs
         // --verify`) turns a missing pack from a skip into a failure, so the
