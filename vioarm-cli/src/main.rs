@@ -25,7 +25,7 @@ enum TraceFormat {
     Vcd,
 }
 
-/// The concrete boards the CLI can boot (48 SVD tables + 577 Dnames via core_only, 13 full).
+/// The concrete boards the CLI can boot (49 SVD tables + 577 Dnames via core_only, 13 full).
 #[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
 enum Board {
     Virtual,
@@ -1622,7 +1622,7 @@ fn parse_u32(s: &str) -> Result<u32, String> {
 }
 
 /// `--board` help: the core follows the board family (WP-K1).
-const BOARD_HELP: &str = "Board to boot (core follows family: virtual/rp2040/pico/F0/C0/G0/L0 = M0, F1/F2/F3/F4/G4/L1/L4/MP1/WB/WL/tm4c123*/tm4c129* (TI Tiva)/nrf52840/nano33ble/feather_nrf52840/nrf52840_dk (Nordic)/ra4m1/uno_r4/uno_r4_minima/uno_r4_wifi (Renesas) = M3/M4F, F7/H7 = M7, M23 = v8M-baseline, U5/H5/WBA/L5 = M33; Thumb-2 .w needs an M3+ board)";
+const BOARD_HELP: &str = "Board to boot (core follows family: virtual/rp2040/pico/F0/C0/G0/L0 = M0, F1/F2/F3/F4/G4/L1/L4/MP1/WB/WL/tm4c123*/tm4c129* (TI Tiva)/nrf52840/nano33ble/feather_nrf52840/nrf52840_dk (Nordic)/ra4m1/uno_r4/uno_r4_minima/uno_r4_wifi (Renesas) = M3/M4F, F7/H7 = M7, M23 = v8M-baseline, U5/H5/WBA/L5/rp2350/pico2 = M33; Thumb-2 .w needs an M3+ board)";
 
 #[derive(Parser, Debug)]
 #[command(author, version, about = format!("{} — cool CLI", "VioARM".bright_cyan().bold()), long_about = None, color = clap::ColorChoice::Auto)]
@@ -1772,7 +1772,7 @@ enum Commands {
     },
     /// Show image layout (segments, entry)
     Info { image: PathBuf },
-    /// List all boards (48 SVD tables + 577 Dnames)
+    /// List all boards (49 SVD tables + 577 Dnames)
     Boards {
         /// Print the pin-label catalog instead (one board, or every table
         /// with `--pins all`): `PA9: USART1_TX` default-AF labels for HIL
@@ -1821,7 +1821,7 @@ fn banner() {
     );
     println!(
         "{}",
-        "  boards: 48 SVD → 577 Dnames, 521 boards | periphs: 584 | 2050+ core/JIT tests".dimmed()
+        "  boards: 49 SVD → 577 Dnames, 523 boards | periphs: 584 | 2050+ core/JIT tests".dimmed()
     );
 }
 
@@ -2917,7 +2917,7 @@ fn docs_topic(topic: Option<String>) {
             );
             println!("{}", format!("topics: {}", DOC_TOPICS.join(" ")).dimmed());
             println!(
-                "  {} — 48 SVD → 577 Dnames, 521 boards, 584 union periphs",
+                "  {} — 49 SVD → 577 Dnames, 523 boards, 584 union periphs",
                 "boards".bright_green()
             );
             println!(
@@ -2932,14 +2932,14 @@ fn docs_topic(topic: Option<String>) {
             println!("  {} — VioMATRIXC XSPICE shim (ADC0..15, DAC0..1, VDD BOR), 300 examples + Projects 1-13 + RP2040/nRF52840/RA4M1 (see docs/src/cosim.md)", "cosim".bright_green());
             println!("  {} — Raspberry Pi Pico (rp2040/pico), Raspberry Pi Pico 2 (rp2350/pico2, Cortex-M33), Nordic nRF52840 (nano33ble/feather_nrf52840/nrf52840_dk), Arduino UNO R4 (ra4m1/uno_r4_minima/uno_r4_wifi)", "non-stm32".bright_green());
             println!(
-                "  {} — run `vioarm boards` for 29 full board tables (48 SVD donors → 577 Dnames, 521 boards), `vioarm run <hex> --board stm32h743`",
+                "  {} — run `vioarm boards` for 29 full board tables (49 SVD donors → 577 Dnames, 523 boards), `vioarm run <hex> --board stm32h743`",
                 "quick".bright_yellow()
             );
         }
         "boards" => {
             println!(
                 "{}",
-                "Boards — 29 full board tables (48 SVD donors → 577 Dnames, 521 boards) (vioarm-core/src/board.rs:14883)"
+                "Boards — 29 full board tables (49 SVD donors → 577 Dnames, 523 boards) (vioarm-core/src/board.rs:14883)"
                     .bright_cyan()
                     .bold()
             );
@@ -3622,7 +3622,7 @@ fn main() {
                 banner();
                 println!(
                     "{}",
-                    "Boards — 29 full board tables (48 SVD donors → 577 Dnames, 521 boards)".bright_cyan().bold()
+                    "Boards — 29 full board tables (49 SVD donors → 577 Dnames, 523 boards)".bright_cyan().bold()
                 );
                 for (name, peris) in board::all_chip_tables() {
                     println!(
