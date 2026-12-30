@@ -490,3 +490,33 @@ fn nrf52840_temp_sensor_and_calibration_resets() {
     write32(m.core.mem(), TEMP_BASE + 0x308, 1); // INTENCLR.DATARDY
     assert_eq!(read32(m.core.mem(), TEMP_BASE + 0x304), 0);
 }
+
+#[test]
+fn nrf52840_usbd_enumeration_and_epout_easydma() {
+    const USBD: u32 = 0x4002_7000;
+    let mut m = Machine::for_mem("nrf52840", board::nrf52840());
+
+    // Enable USBD -> EVENTCAUSE.READY (bit 11) + EVENTS_USBEVENT
+    write32(m.core.mem(), USBD + 0x500, 1);
+    assert_ne!(read32(m.core.mem(), USBD + 0x400) & (1 << 11), 0);
+    assert_eq!(read32(m.core.mem(), USBD + 0x158), 1);
+
+    // Enable USBPULLUP -> EVENTS_USBRESET + EVENTS_EP0SETUP (GET_DESCRIPTOR)
+    write32(m.core.mem(), USBD + 0x504, 1);
+    assert_eq!(read32(m.core.mem(), USBD + 0x100), 1); // EVENTS_USBRESET
+    assert_eq!(read32(m.core.mem(), USBD + 0x15C), 1); // EVENTS_EP0SETUP
+    assert_eq!(read32(m.core.mem(), USBD + 0x480), 0x80); // BMREQUESTTYPE
+    assert_eq!(read32(m.core.mem(), USBD + 0x484), 0x06); // BREQUEST (GET_DESCRIPTOR)
+
+    // Host pushes 4 bytes to EPOUT1 -> EasyDMA delivers to SRAM
+    assert!(m.core.mem().drive_device("usbd", b"USB!"));
+    write32(m.core.mem(), USBD + 0x514, 0x03); // EPOUTEN: EP0 + EP1
+    let dst = 0x2000_0800u32;
+    write32(m.core.mem(), USBD + 0x714, dst); // EPOUT[1].PTR
+    write32(m.core.mem(), USBD + 0x718, 4);   // EPOUT[1].MAXCNT
+    write32(m.core.mem(), USBD + 0x02C, 1);   // TASKS_STARTEPOUT[1]
+    m.core.mem().tick_by(4);
+    assert_eq!(read32(m.core.mem(), USBD + 0x134), 1); // EVENTS_ENDEPOUT[1]
+    assert_eq!(read32(m.core.mem(), USBD + 0x71C), 4); // EPOUT[1].AMOUNT
+    assert_eq!(read32(m.core.mem(), dst), u32::from_le_bytes(*b"USB!"));
+}

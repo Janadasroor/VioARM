@@ -50,6 +50,14 @@ pub struct Rp2040GpioState {
     pub host_in: u32,
     /// Live hardware PWM output levels (`GP0..GP29`), driven when `FUNCSEL == 4`.
     pub pwm_out: u32,
+    /// Live PIO0 output levels (`GP0..GP29`), driven when `FUNCSEL == 6`.
+    pub pio0_out: u32,
+    /// Live PIO0 output enables (`GP0..GP29`), driven when `FUNCSEL == 6`.
+    pub pio0_oe: u32,
+    /// Live PIO1 output levels (`GP0..GP29`), driven when `FUNCSEL == 7`.
+    pub pio1_out: u32,
+    /// Live PIO1 output enables (`GP0..GP29`), driven when `FUNCSEL == 7`.
+    pub pio1_oe: u32,
     /// Per-pin `IO_BANK0.GPIO{n}_CTRL[4:0]` (`FUNCSEL`), reset to `31` (NULL).
     pub funcsel: [u8; NUM_GPIOS],
     /// Per-pin `OUTOVER` (`GPIO{n}_CTRL[9:8]`): 0=norm, 1=inv, 2=low, 3=high.
@@ -86,6 +94,10 @@ impl Rp2040GpioState {
             gpio_oe: 0,
             host_in: 0,
             pwm_out: 0,
+            pio0_out: 0,
+            pio0_oe: 0,
+            pio1_out: 0,
+            pio1_oe: 0,
             funcsel: [FUNCSEL_NULL; NUM_GPIOS],
             outover: [0; NUM_GPIOS],
             oeover: [0; NUM_GPIOS],
@@ -128,6 +140,8 @@ impl Rp2040GpioState {
         let oe_from_peri = match self.funcsel[pin] {
             FUNCSEL_PWM | FUNCSEL_UART => true,
             FUNCSEL_SIO => (self.gpio_oe & bit) != 0,
+            6 => (self.pio0_oe & bit) != 0,
+            7 => (self.pio1_oe & bit) != 0,
             _ => false,
         };
         Self::apply_override(oe_from_peri, self.oeover[pin])
@@ -139,6 +153,8 @@ impl Rp2040GpioState {
         let out_from_peri = match self.funcsel[pin] {
             FUNCSEL_PWM => (self.pwm_out & bit) != 0,
             FUNCSEL_SIO => (self.gpio_out & bit) != 0,
+            6 => (self.pio0_out & bit) != 0,
+            7 => (self.pio1_out & bit) != 0,
             _ => false,
         };
         Self::apply_override(out_from_peri, self.outover[pin])

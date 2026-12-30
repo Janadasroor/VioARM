@@ -311,7 +311,25 @@ static int parse_pin_list(const char *spec, PinSpec *dst, unsigned int max_pins,
     return 0;
 }
 
-static uint32_t detect_fw_format(const char *path) {
+static int is_ascii_hex(uint8_t c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+static uint32_t detect_fw_format(const char *path, const uint8_t *buf, size_t len) {
+    /* Content magic-byte detection first (supports extensionless Cargo/GCC ELFs). */
+    if (len >= 4 && buf[0] == 0x7Fu && buf[1] == 'E' && buf[2] == 'L' && buf[3] == 'F') {
+        return VIOARM_FW_ELF;
+    }
+    if (len >= 11 && buf[0] == ':') {
+        int all_hex = 1;
+        for (size_t i = 1; i < 9; i++) {
+            if (!is_ascii_hex(buf[i])) {
+                all_hex = 0;
+                break;
+            }
+        }
+        if (all_hex) return VIOARM_FW_HEX;
+    }
     size_t n = strlen(path);
     if (n >= 4 && strcasecmp(path + n - 4, ".elf") == 0) return VIOARM_FW_ELF;
     if (n >= 4 && strcasecmp(path + n - 4, ".hex") == 0) return VIOARM_FW_HEX;
@@ -494,7 +512,7 @@ void Cosim_setup(struct co_info *pinfo) {
         return;
     }
 
-    uint32_t fmt = detect_fw_format(fw_path);
+    uint32_t fmt = detect_fw_format(fw_path, fw_buf, fw_len);
     ctx->vio = vioarm_cosim_create(board, fw_buf, fw_len, fmt, 0);
     free(fw_buf);
     if (!ctx->vio) {

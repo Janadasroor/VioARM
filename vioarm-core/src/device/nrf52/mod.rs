@@ -21,6 +21,7 @@ pub mod serial;
 pub mod temp;
 pub mod timer;
 pub mod uart;
+pub mod usbd;
 pub mod wdt;
 
 /// Helper to merge a single byte into a 32-bit little-endian register word.

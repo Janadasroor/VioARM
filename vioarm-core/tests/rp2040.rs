@@ -524,3 +524,40 @@ fn rp2040_sio_interp0_blend_and_interp1_clamp() {
     write32(&mut mem, SIO_BASE + 0xC0, 33);
     assert_eq!(read32(&mut mem, SIO_BASE + 0xE0), 33); // in range
 }
+
+#[test]
+fn rp2040_pio0_state_machine_blink_and_fifo() {
+    const PIO0: u32 = 0x5020_0000;
+    const IO_BANK0: u32 = 0x4001_4000;
+    let mut m = Machine::for_mem("rp2040", board::rp2040());
+
+    // Route GP2 to PIO0 (FUNCSEL = 6)
+    write32(m.core.mem(), IO_BANK0 + 2 * 8 + 4, 6);
+
+    // Program PIO0 SM0:
+    //   0: SET PINDIRS, 1  (0xE081)
+    //   1: PULL BLOCK      (0x80A0)
+    //   2: OUT PINS, 1     (0x6001)
+    //   3: MOV ISR, X      (0xA0C1) -> or IN PINS, 1 (0x4001) + PUSH (0x8020)
+    write32(m.core.mem(), PIO0 + 0x048, 0xE081); // slot 0: set pindirs, 1
+    write32(m.core.mem(), PIO0 + 0x04C, 0x80A0); // slot 1: pull block
+    write32(m.core.mem(), PIO0 + 0x050, 0x6001); // slot 2: out pins, 1
+    write32(m.core.mem(), PIO0 + 0x054, 0x4001); // slot 3: in pins, 1
+    write32(m.core.mem(), PIO0 + 0x058, 0x8020); // slot 4: push block
+
+    // SM0 PINCTRL: SET_COUNT=1, SET_BASE=2, OUT_COUNT=1, OUT_BASE=2, IN_BASE=2
+    let pinctrl = (1u32 << 26) | (1u32 << 20) | (2u32 << 15) | (2u32 << 5) | 2u32;
+    write32(m.core.mem(), PIO0 + 0x0DC, pinctrl);
+    // SM0 EXECCTRL: WRAP_TOP=4, WRAP_BOTTOM=1
+    write32(m.core.mem(), PIO0 + 0x0CC, (4u32 << 12) | (1u32 << 7));
+    // Push word 0x1 to TXF0 and enable SM0
+    write32(m.core.mem(), PIO0 + 0x010, 0x0000_0001);
+    write32(m.core.mem(), PIO0 + 0x000, 1); // CTRL.SM_ENABLE = bit 0
+    m.core.mem().tick_by(10);
+
+    // GP2 should now be driven HIGH by PIO0, and RXF0 should have captured bit 1!
+    assert_eq!(m.gpio_pin(0, 2), Some((GpioPinMode::OutputPushPull, true)));
+    assert_eq!(read32(m.core.mem(), PIO0 + 0x004) & (1 << 8), 0); // RXEMPTY[0] == 0
+    let rx = read32(m.core.mem(), PIO0 + 0x020);
+    assert_ne!(rx, 0);
+}

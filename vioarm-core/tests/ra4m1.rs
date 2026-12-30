@@ -288,3 +288,35 @@ fn ra4m1_icu_ielsr_nvic_irq_delivery_and_audit_regressions() {
     let _ = m.run(64);
     assert_eq!(m.core.regs.r[7], 99, "IRQ2 handler via ICU.IELSR2 did not execute");
 }
+
+#[test]
+fn ra4m1_dmac0_mem_to_mem_and_icu_irq() {
+    const DMAC0: u32 = 0x4000_5000;
+    const DMAST: u32 = 0x4000_5200;
+    const ICU: u32 = 0x4000_6000;
+    let mut m = Machine::for_mem("ra4m1", board::ra4m1());
+
+    // Map DMAC0_INT (0x18) -> IELSR3
+    write32(m.core.mem(), ICU + 0x30C, 0x18);
+
+    let src = 0x2000_1000u32;
+    let dst = 0x2000_1100u32;
+    write32(m.core.mem(), src, 0x1122_3344);
+    write32(m.core.mem(), src + 4, 0x5566_7788);
+
+    m.core.mem().write(DMAST, 1).unwrap(); // Global DMA enable
+    write32(m.core.mem(), DMAC0 + 0x00, src); // DMSAR
+    write32(m.core.mem(), DMAC0 + 0x04, dst); // DMDAR
+    write32(m.core.mem(), DMAC0 + 0x08, 2);   // DMCRA = 2 transfers
+    write16(m.core.mem(), DMAC0 + 0x10, 2 << 8); // DMTMD.SZ = 32-bit
+    m.core.mem().write(DMAC0 + 0x13, 1 << 4).unwrap(); // DMINT.DTIE = 1
+    write16(m.core.mem(), DMAC0 + 0x14, (2 << 14) | (2 << 6)); // SM=inc, DM=inc
+    m.core.mem().write(DMAC0 + 0x1C, 1).unwrap(); // DMCNT.DTE = 1
+    m.core.mem().write(DMAC0 + 0x1D, 1).unwrap(); // DMREQ.SWREQ = 1
+    m.core.mem().tick_by(4);
+
+    assert_eq!(read32(m.core.mem(), dst), 0x1122_3344);
+    assert_eq!(read32(m.core.mem(), dst + 4), 0x5566_7788);
+    assert_ne!(m.core.mem().read(DMAC0 + 0x1E).unwrap() & (1 << 4), 0); // DMSTS.DTIF
+    assert_ne!(read32(m.core.mem(), ICU + 0x30C) & (1 << 16), 0); // IELSR3.IR latched
+}

@@ -1,0 +1,337 @@
+//! Nordic nRF52840 `USBD` Full-Speed USB 2.0 device controller (`0x4002_7000`,
+//! IRQ 39 `USBD`).
+//!
+//! - Supports `ENABLE` (`0x500` -> `EVENTCAUSE.READY` + `EVENTS_USBEVENT`),
+//!   `USBPULLUP` (`0x504` -> `EVENTS_USBRESET`), `USBADDR` (`0x470`),
+//!   `EPINEN`/`EPOUTEN`, `BMREQUESTTYPE`/`BREQUEST`/`WVALUE`/`WINDEX`/`WLENGTH`,
+//!   `TASKS_STARTEPIN[0..7]`/`STARTEPOUT[0..7]`/`EP0STATUS`, `EVENTS_ENDEPIN[0..7]`/
+//!   `ENDEPOUT[0..7]`/`EP0DATADONE`/`EP0SETUP`/`USBRESET`/`SOF`, and EasyDMA
+//!   `EPIN[n]`/`EPOUT[n]` (`PTR`, `MAXCNT`, `AMOUNT`) via `dma_mailbox`.
+
+use crate::device::nrf52::merge_byte;
+use crate::device::stm32::dma::DmaUnit;
+use crate::device::{InterruptSource, Peripheral};
+use crate::error::BusError;
+use crate::mem::bus::Region;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+
+const BASE: u32 = 0x4002_7000;
+const SIZE: u32 = 0x1000;
+
+/// Nordic nRF52840 `USBD` peripheral (`0x4002_7000`, IRQ 39).
+#[derive(Debug)]
+pub struct Nrf52Usbd {
+    ranges: [Region; 1],
+    mailbox: Arc<Mutex<Vec<DmaUnit>>>,
+    enable: u32,
+    usbpullup: u32,
+    usbaddr: u32,
+    epinen: u32,
+    epouten: u32,
+    eventcause: u32,
+    inten: u32,
+    ev_usbreset: u32,
+    ev_started: u32,
+    ev_endepin: [u32; 8],
+    ev_ep0datadone: u32,
+    ev_endepout: [u32; 8],
+    ev_sof: u32,
+    ev_usbevent: u32,
+    ev_ep0setup: u32,
+    ev_epdata: u32,
+    epdatastatus: u32,
+    setup: [u8; 8],
+    size_epout: [u32; 8],
+    epin_ptr: [u32; 8],
+    epin_maxcnt: [u32; 8],
+    epin_amount: [u32; 8],
+    epout_ptr: [u32; 8],
+    epout_maxcnt: [u32; 8],
+    epout_amount: [u32; 8],
+    /// Staging buffer for EasyDMA EPOUT -> SRAM delivery (offset `0x900..0x940`).
+    epout_stage: [u8; 64],
+    host_rx: VecDeque<u8>,
+    cycle_acc: u64,
+}
+
+impl Nrf52Usbd {
+    /// Mount `USBD` at `0x4002_7000` (IRQ 39).
+    #[must_use]
+    pub fn new(mailbox: Arc<Mutex<Vec<DmaUnit>>>) -> Self {
+        Self {
+            ranges: [Region::new(BASE, SIZE)],
+            mailbox,
+            enable: 0,
+            usbpullup: 0,
+            usbaddr: 0,
+            epinen: 1,  // EPIN0 enabled at reset
+            epouten: 1, // EPOUT0 enabled at reset
+            eventcause: 0,
+            inten: 0,
+            ev_usbreset: 0,
+            ev_started: 0,
+            ev_endepin: [0; 8],
+            ev_ep0datadone: 0,
+            ev_endepout: [0; 8],
+            ev_sof: 0,
+            ev_usbevent: 0,
+            ev_ep0setup: 0,
+            ev_epdata: 0,
+            epdatastatus: 0,
+            setup: [0; 8],
+            size_epout: [0; 8],
+            epin_ptr: [0; 8],
+            epin_maxcnt: [0; 8],
+            epin_amount: [0; 8],
+            epout_ptr: [0; 8],
+            epout_maxcnt: [0; 8],
+            epout_amount: [0; 8],
+            epout_stage: [0; 64],
+            host_rx: VecDeque::new(),
+            cycle_acc: 0,
+        }
+    }
+
+    fn start_epin(&mut self, ep: usize) {
+        if (self.enable & 1) == 0 || (self.epinen & (1 << ep)) == 0 {
+            return;
+        }
+        let cnt = self.epin_maxcnt[ep].min(64);
+        self.epin_amount[ep] = cnt;
+        self.ev_started = 1;
+        self.ev_endepin[ep] = 1;
+        if ep == 0 {
+            self.ev_ep0datadone = 1;
+        } else {
+            self.epdatastatus |= 1 << ep;
+            self.ev_epdata = 1;
+        }
+    }
+
+    fn start_epout(&mut self, ep: usize) {
+        if (self.enable & 1) == 0 || (self.epouten & (1 << ep)) == 0 {
+            return;
+        }
+        let cnt = self.epout_maxcnt[ep].min(self.size_epout[ep].min(64));
+        if cnt > 0 {
+            for i in 0..cnt as usize {
+                self.epout_stage[i] = self.host_rx.pop_front().unwrap_or(0);
+            }
+            let mut mb = self.mailbox.lock().unwrap_or_else(|e| e.into_inner());
+            mb.push((BASE + 0x900, self.epout_ptr[ep], cnt as u8));
+        }
+        self.epout_amount[ep] = cnt;
+        self.size_epout[ep] = 0;
+        self.ev_started = 1;
+        self.ev_endepout[ep] = 1;
+        if ep == 0 {
+            self.ev_ep0datadone = 1;
+        }
+    }
+}
+
+impl Peripheral for Nrf52Usbd {
+    fn ranges(&self) -> &[Region] {
+        &self.ranges
+    }
+
+    fn read(&mut self, addr: u32) -> Result<u8, BusError> {
+        let off = addr.wrapping_sub(BASE);
+        if (0x900..0x940).contains(&off) {
+            return Ok(self.epout_stage[(off - 0x900) as usize]);
+        }
+        let reg = off & !3;
+        let shift = (off & 3) * 8;
+        let word = match reg {
+            0x100 => self.ev_usbreset,
+            0x104 => self.ev_started,
+            r if (0x108..0x128).contains(&r) => self.ev_endepin[((r - 0x108) / 4) as usize],
+            0x128 => self.ev_ep0datadone,
+            r if (0x130..0x150).contains(&r) => self.ev_endepout[((r - 0x130) / 4) as usize],
+            0x154 => self.ev_sof,
+            0x158 => self.ev_usbevent,
+            0x15C => self.ev_ep0setup,
+            0x160 => self.ev_epdata,
+            0x300 | 0x304 | 0x308 => self.inten,
+            0x400 => self.eventcause,
+            0x46C => self.epdatastatus,
+            0x470 => self.usbaddr,
+            r if (0x480..0x4A0).contains(&r) => u32::from(self.setup[((r - 0x480) / 4) as usize]),
+            r if (0x4A0..0x4C0).contains(&r) => self.size_epout[((r - 0x4A0) / 4) as usize],
+            0x500 => self.enable,
+            0x504 => self.usbpullup,
+            0x510 => self.epinen,
+            0x514 => self.epouten,
+            r if (0x600..0x6A0).contains(&r) => {
+                let ep = ((r - 0x600) / 0x14) as usize;
+                match (r - 0x600) % 0x14 {
+                    0x00 => self.epin_ptr[ep],
+                    0x04 => self.epin_maxcnt[ep],
+                    0x08 => self.epin_amount[ep],
+                    _ => 0,
+                }
+            }
+            r if (0x700..0x7A0).contains(&r) => {
+                let ep = ((r - 0x700) / 0x14) as usize;
+                match (r - 0x700) % 0x14 {
+                    0x00 => self.epout_ptr[ep],
+                    0x04 => self.epout_maxcnt[ep],
+                    0x08 => self.epout_amount[ep],
+                    _ => 0,
+                }
+            }
+            _ => 0,
+        };
+        Ok(((word >> shift) & 0xFF) as u8)
+    }
+
+    fn write(&mut self, addr: u32, val: u8) -> Result<(), BusError> {
+        let off = addr.wrapping_sub(BASE);
+        let reg = off & !3;
+        let shift = (off & 3) * 8;
+        let lane = u32::from(val) << shift;
+        match reg {
+            r if (0x004..0x024).contains(&r) && shift == 0 && (val & 1) != 0 => {
+                self.start_epin(((r - 0x004) / 4) as usize);
+            }
+            r if (0x028..0x048).contains(&r) && shift == 0 && (val & 1) != 0 => {
+                self.start_epout(((r - 0x028) / 4) as usize);
+            }
+            0x050 if shift == 0 && (val & 1) != 0 => {
+                // TASKS_EP0STATUS completes status stage
+                self.ev_ep0datadone = 1;
+            }
+            0x100 => self.ev_usbreset = merge_byte(self.ev_usbreset, val, shift) & 1,
+            0x104 => self.ev_started = merge_byte(self.ev_started, val, shift) & 1,
+            r if (0x108..0x128).contains(&r) => {
+                let ep = ((r - 0x108) / 4) as usize;
+                self.ev_endepin[ep] = merge_byte(self.ev_endepin[ep], val, shift) & 1;
+            }
+            0x128 => self.ev_ep0datadone = merge_byte(self.ev_ep0datadone, val, shift) & 1,
+            r if (0x130..0x150).contains(&r) => {
+                let ep = ((r - 0x130) / 4) as usize;
+                self.ev_endepout[ep] = merge_byte(self.ev_endepout[ep], val, shift) & 1;
+            }
+            0x154 => self.ev_sof = merge_byte(self.ev_sof, val, shift) & 1,
+            0x158 => self.ev_usbevent = merge_byte(self.ev_usbevent, val, shift) & 1,
+            0x15C => self.ev_ep0setup = merge_byte(self.ev_ep0setup, val, shift) & 1,
+            0x160 => self.ev_epdata = merge_byte(self.ev_epdata, val, shift) & 1,
+            0x300 => self.inten = merge_byte(self.inten, val, shift),
+            0x304 => self.inten |= lane,
+            0x308 => self.inten &= !lane,
+            0x400 => self.eventcause &= !lane, // W1C
+            0x46C => self.epdatastatus &= !lane,
+            r if (0x4A0..0x4C0).contains(&r) => {
+                let ep = ((r - 0x4A0) / 4) as usize;
+                self.size_epout[ep] = merge_byte(self.size_epout[ep], val, shift) & 0x7F;
+            }
+            0x500 => {
+                let next = merge_byte(self.enable, val, shift) & 1;
+                if next == 1 && self.enable == 0 {
+                    self.eventcause |= 1 << 11; // READY
+                    self.ev_usbevent = 1;
+                }
+                self.enable = next;
+            }
+            0x504 => {
+                let next = merge_byte(self.usbpullup, val, shift) & 1;
+                if next == 1 && self.usbpullup == 0 && self.enable == 1 {
+                    // Host detects pull-up -> emits USBRESET + GET_DESCRIPTOR SETUP
+                    self.ev_usbreset = 1;
+                    self.setup = [0x80, 0x06, 0x00, 0x01, 0x00, 0x00, 0x12, 0x00];
+                    self.ev_ep0setup = 1;
+                }
+                self.usbpullup = next;
+            }
+            0x510 => self.epinen = merge_byte(self.epinen, val, shift) & 0x1FF,
+            0x514 => self.epouten = merge_byte(self.epouten, val, shift) & 0x1FF,
+            r if (0x600..0x6A0).contains(&r) => {
+                let ep = ((r - 0x600) / 0x14) as usize;
+                match (r - 0x600) % 0x14 {
+                    0x00 => self.epin_ptr[ep] = merge_byte(self.epin_ptr[ep], val, shift),
+                    0x04 => self.epin_maxcnt[ep] = merge_byte(self.epin_maxcnt[ep], val, shift) & 0x7F,
+                    _ => {}
+                }
+            }
+            r if (0x700..0x7A0).contains(&r) => {
+                let ep = ((r - 0x700) / 0x14) as usize;
+                match (r - 0x700) % 0x14 {
+                    0x00 => self.epout_ptr[ep] = merge_byte(self.epout_ptr[ep], val, shift),
+                    0x04 => self.epout_maxcnt[ep] = merge_byte(self.epout_maxcnt[ep], val, shift) & 0x7F,
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn tick(&mut self, cycles: u64) {
+        if self.enable == 0 || self.usbpullup == 0 {
+            return;
+        }
+        // 1 ms SOF frame at 64 MHz = 64_000 cycles
+        self.cycle_acc += cycles;
+        if self.cycle_acc >= 64_000 {
+            self.cycle_acc %= 64_000;
+            self.ev_sof = 1;
+        }
+    }
+
+    fn reset(&mut self) {
+        let mb = self.mailbox.clone();
+        *self = Self::new(mb);
+    }
+
+    fn name(&self) -> &'static str {
+        "usbd"
+    }
+
+    fn drive_inputs(&mut self, value: u32) {
+        self.host_rx.push_back((value & 0xFF) as u8);
+        self.size_epout[1] = self.host_rx.len().min(64) as u32;
+        self.epdatastatus |= 1 << 17; // EPOUT1 data ready
+        self.ev_epdata = 1;
+    }
+}
+
+impl InterruptSource for Nrf52Usbd {
+    fn exception_number(&self) -> Option<u8> {
+        Some(16 + 39) // IRQ 39 USBD
+    }
+
+    fn pending(&self) -> u32 {
+        let mut raw = 0u32;
+        if self.ev_usbreset != 0 {
+            raw |= 1 << 0;
+        }
+        if self.ev_started != 0 {
+            raw |= 1 << 1;
+        }
+        for i in 0..8 {
+            if self.ev_endepin[i] != 0 {
+                raw |= 1 << (2 + i);
+            }
+            if self.ev_endepout[i] != 0 {
+                raw |= 1 << (12 + i);
+            }
+        }
+        if self.ev_ep0datadone != 0 {
+            raw |= 1 << 10;
+        }
+        if self.ev_sof != 0 {
+            raw |= 1 << 21;
+        }
+        if self.ev_usbevent != 0 {
+            raw |= 1 << 22;
+        }
+        if self.ev_ep0setup != 0 {
+            raw |= 1 << 23;
+        }
+        if self.ev_epdata != 0 {
+            raw |= 1 << 24;
+        }
+        u32::from((raw & self.inten) != 0)
+    }
+}

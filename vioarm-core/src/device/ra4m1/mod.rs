@@ -3,6 +3,7 @@
 //! 8 KiB Data Flash @ `0x4010_0000`, 32 KiB SRAM @ `0x2000_0000`).
 
 pub mod analog;
+pub mod dmac;
 pub mod gpio;
 pub mod icu;
 pub mod iic;

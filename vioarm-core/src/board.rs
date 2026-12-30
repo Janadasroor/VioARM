@@ -14939,6 +14939,7 @@ pub fn nrf52840() -> BoardMemory {
         temp::Nrf52Temp,
         timer::Nrf52Timer,
         uart::Nrf52Uart,
+        usbd::Nrf52Usbd,
         wdt::Nrf52Wdt,
     };
     use crate::device::svd::nrf52840::PERIPHERALS;
@@ -14971,6 +14972,7 @@ pub fn nrf52840() -> BoardMemory {
     mem.attach(Box::new(Nrf52Comp::new(ain_code12)));
     mem.attach(Box::new(Nrf52Temp::new()));
     mem.attach(Box::new(Nrf52Qspi::new(dma_mailbox.clone())));
+    mem.attach(Box::new(Nrf52Usbd::new(dma_mailbox.clone())));
     for (base, irq, name) in [
         (0x4000_8000u32, 8u8, "timer0"),
         (0x4000_9000, 9, "timer1"),
@@ -15042,6 +15044,7 @@ pub fn nrf52840() -> BoardMemory {
         0x4000_C000, // TEMP
         0x4000_D000, // RNG
         0x4001_3000, // COMP / LPCOMP
+        0x4002_7000, // USBD
         0x4002_9000, // QSPI
         0x4001_1000, // RTC1
         0x4001_A000, // TIMER3
@@ -15106,6 +15109,7 @@ pub const RA4M1_RAM_LEN: u32 = 0x0000_8000;
 pub fn ra4m1() -> BoardMemory {
     use crate::device::ra4m1::{
         analog::{Ra4m1Adc14, Ra4m1Dac12},
+        dmac::Ra4m1Dmac,
         gpio::{Ra4m1GpioState, Ra4m1Pfs, Ra4m1Pmisc, Ra4m1Port},
         icu::{Ra4m1Icu, Ra4m1IcuState},
         iic::Ra4m1Iic,
@@ -15128,7 +15132,10 @@ pub fn ra4m1() -> BoardMemory {
     mem.set_clock(clock.clone());
     let gpio_state = Ra4m1GpioState::shared();
     let icu_state = Ra4m1IcuState::shared();
+    let dma_mailbox: Arc<Mutex<Vec<crate::device::stm32::dma::DmaUnit>>> = Arc::new(Mutex::new(Vec::new()));
+    mem.set_dma_mailbox(dma_mailbox.clone());
     mem.attach(Box::new(Ra4m1Icu::new(icu_state.clone())));
+    mem.attach(Box::new(Ra4m1Dmac::new(dma_mailbox, icu_state.clone())));
 
     mem.attach(Box::new(Ra4m1System::new(clock.clone())));
     mem.attach(Box::new(Ra4m1Mstp::new()));
@@ -15167,6 +15174,7 @@ pub fn ra4m1() -> BoardMemory {
     mem.attach(Box::new(Ra4m1Rtc::new()));
 
     let mut mounted_bases: HashSet<u32> = [
+        0x4000_5000, 0x4000_5040, 0x4000_5080, 0x4000_50C0, 0x4000_5200, // DMAC0..3, DMA
         0x4000_6000, // ICU
         0x4001_E000, // SYSTEM
         0x4005_3000, 0x4005_3100, // IIC0..1
@@ -15241,6 +15249,7 @@ pub fn rp2040() -> BoardMemory {
         dma::Rp2040Dma,
         gpio::{IoBank0, PadsBank0, Rp2040GpioState, Sio},
         i2c::DwI2c,
+        pio::Rp2040Pio,
         pwm::Rp2040Pwm,
         rtc::Rp2040Rtc,
         spi::Pl022Spi,
@@ -15285,6 +15294,8 @@ pub fn rp2040() -> BoardMemory {
         wdg_flag,
     )));
     mem.attach(Box::new(Rp2040Rtc::for_device::<Rp2040>(clock.clone())));
+    mem.attach(Box::new(Rp2040Pio::new(0, gpio_state.clone())));
+    mem.attach(Box::new(Rp2040Pio::new(1, gpio_state.clone())));
     mem.attach(Box::new(Rp2040Pwm::for_device::<Rp2040>(gpio_state)));
     mem.attach(Box::new(Rp2040Adc::for_device::<Rp2040>()));
     let dma_mailbox: Arc<Mutex<Vec<crate::device::stm32::dma::DmaUnit>>> =
