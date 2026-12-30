@@ -7,9 +7,11 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::raw::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
 
 use vioarm_core::board::BoardMemory;
 use vioarm_core::machine::Machine;
@@ -28,9 +30,11 @@ pub enum HaltOutcome {
 }
 
 
-/// Optional env-var-driven timed UART RX/TX console bridge for SPICE co-sim.
-/// Activated only when `VIOARM_UART_RX_SCRIPT` or `VIOARM_UART_TX_LOG` is set;
-/// zero overhead (`None`) on all other runs.
+/// Optional env-var-driven timed & live interactive UART RX/TX console bridge
+/// for SPICE co-simulation. Activated only when at least one of
+/// `VIOARM_UART_RX_SCRIPT`, `VIOARM_UART_RX_FIFO`, `VIOARM_UART_RX_STDIN`,
+/// `VIOARM_UART_TX_LOG`, or `VIOARM_UART_TX_ECHO` is set; zero overhead (`None`)
+/// on all other runs.
 pub struct UartConsoleBridge {
     channel: String,
     sim_time_s: f64,
@@ -38,17 +42,85 @@ pub struct UartConsoleBridge {
     byte_period_s: f64,
     next_rx_byte_s: f64,
     script: VecDeque<(f64, Vec<u8>)>,
+    live_rx: Option<Receiver<u8>>,
     pending_rx: VecDeque<u8>,
     tx_log: Option<File>,
+    tx_echo: bool,
+    pace_ratio: Option<f64>,
+    wall_start: Instant,
 }
 
 impl UartConsoleBridge {
+    fn env_truthy(name: &str) -> bool {
+        matches!(
+            std::env::var(name).ok().as_deref(),
+            Some("1" | "true" | "TRUE" | "yes" | "YES")
+        )
+    }
+
+    /// Spawn a background daemon reader feeding bytes from a POSIX FIFO (opened
+    /// `read+write` so writers can connect/disconnect repeatedly without EOF).
+    fn spawn_fifo_reader(path: String) -> Option<Receiver<u8>> {
+        let mut file = OpenOptions::new().read(true).write(true).open(&path).ok()?;
+        let (tx, rx) = mpsc::channel();
+        let _ = std::thread::Builder::new()
+            .name("vioarm-uart-fifo".to_owned())
+            .spawn(move || {
+                let mut buf = [0u8; 64];
+                loop {
+                    match file.read(&mut buf) {
+                        Ok(0) => std::thread::sleep(Duration::from_millis(5)),
+                        Ok(n) => {
+                            for &b in &buf[..n] {
+                                if tx.send(b).is_err() {
+                                    return;
+                                }
+                            }
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => return,
+                    }
+                }
+            });
+        Some(rx)
+    }
+
+    /// Spawn a background daemon reader feeding bytes from process `stdin`.
+    fn spawn_stdin_reader() -> Receiver<u8> {
+        let (tx, rx) = mpsc::channel();
+        let _ = std::thread::Builder::new()
+            .name("vioarm-uart-stdin".to_owned())
+            .spawn(move || {
+                let mut stdin = std::io::stdin();
+                let mut buf = [0u8; 64];
+                loop {
+                    match stdin.read(&mut buf) {
+                        Ok(0) => return,
+                        Ok(n) => {
+                            for &b in &buf[..n] {
+                                if tx.send(b).is_err() {
+                                    return;
+                                }
+                            }
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => return,
+                    }
+                }
+            });
+        rx
+    }
+
     /// Construct from `VIOARM_UART_*` environment variables, or `None` if unset.
     #[must_use]
     pub fn from_env() -> Option<Self> {
-        let rx_path = std::env::var("VIOARM_UART_RX_SCRIPT").ok().filter(|s| !s.is_empty());
+        let rx_script = std::env::var("VIOARM_UART_RX_SCRIPT").ok().filter(|s| !s.is_empty());
+        let rx_fifo = std::env::var("VIOARM_UART_RX_FIFO").ok().filter(|s| !s.is_empty());
+        let rx_stdin = Self::env_truthy("VIOARM_UART_RX_STDIN");
         let tx_path = std::env::var("VIOARM_UART_TX_LOG").ok().filter(|s| !s.is_empty());
-        if rx_path.is_none() && tx_path.is_none() {
+        let tx_echo = Self::env_truthy("VIOARM_UART_TX_ECHO");
+
+        if rx_script.is_none() && rx_fifo.is_none() && !rx_stdin && tx_path.is_none() && !tx_echo {
             return None;
         }
         let channel = std::env::var("VIOARM_UART_CHANNEL")
@@ -60,10 +132,22 @@ impl UartConsoleBridge {
             .and_then(|s| s.parse::<f64>().ok())
             .filter(|v| v.is_finite() && *v > 0.0)
             .map_or(100e-6, |us| us * 1e-6);
+        let pace_ratio = std::env::var("VIOARM_UART_PACE_RATIO")
+            .ok()
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0);
 
-        let entries = rx_path
+        let entries = rx_script
             .and_then(|path| std::fs::read_to_string(&path).ok())
             .map_or_else(Vec::new, |text| Self::parse_script(&text));
+
+        let live_rx = if let Some(fifo_path) = rx_fifo {
+            Self::spawn_fifo_reader(fifo_path)
+        } else if rx_stdin {
+            Some(Self::spawn_stdin_reader())
+        } else {
+            None
+        };
 
         let tx_log = tx_path.and_then(|path| {
             OpenOptions::new()
@@ -81,8 +165,12 @@ impl UartConsoleBridge {
             byte_period_s,
             next_rx_byte_s: 0.0,
             script: VecDeque::from(entries),
+            live_rx,
             pending_rx: VecDeque::new(),
             tx_log,
+            tx_echo,
+            pace_ratio,
+            wall_start: Instant::now(),
         })
     }
 
@@ -110,7 +198,7 @@ impl UartConsoleBridge {
         entries
     }
 
-    /// Enqueue any script lines whose trigger time has been reached.
+    /// Enqueue due script lines and any live bytes received from stdin/FIFO.
     fn enqueue_due(&mut self) {
         while let Some((t_s, _)) = self.script.front() {
             if self.sim_time_s >= *t_s {
@@ -119,6 +207,11 @@ impl UartConsoleBridge {
                 }
             } else {
                 break;
+            }
+        }
+        if let Some(ref rx) = self.live_rx {
+            while let Ok(b) = rx.try_recv() {
+                self.pending_rx.push_back(b);
             }
         }
     }
@@ -149,7 +242,8 @@ impl UartConsoleBridge {
         }
     }
 
-    /// Advance simulated time from actual retired MCU cycles and drain UART TX to log.
+    /// Advance simulated time from actual retired MCU cycles, drain UART TX to
+    /// log/stderr, and optionally pace simulation to wall-clock for interactive typing.
     pub fn post_step(&mut self, machine: &mut Machine<BoardMemory>, _dt_s: f64) {
         let now_cycles = machine.core.cyccnt;
         let hz = f64::from(machine.cpu_hz().max(1));
@@ -157,11 +251,29 @@ impl UartConsoleBridge {
             self.sim_time_s += (now_cycles - self.last_cycles) as f64 / hz;
         }
         self.last_cycles = now_cycles;
-        if let Some(ref mut file) = self.tx_log {
+        if self.tx_log.is_some() || self.tx_echo {
             let bytes = machine.drain_device(&self.channel);
             if !bytes.is_empty() {
-                let _ = file.write_all(&bytes);
-                let _ = file.flush();
+                if let Some(ref mut file) = self.tx_log {
+                    let _ = file.write_all(&bytes);
+                    let _ = file.flush();
+                }
+                if self.tx_echo {
+                    let mut err = std::io::stderr().lock();
+                    let _ = err.write_all(&bytes);
+                    let _ = err.flush();
+                }
+            }
+        }
+        if let Some(ratio) = self.pace_ratio {
+            let target_s = self.sim_time_s * ratio;
+            if target_s.is_finite() && target_s > 0.0 {
+                let target = Duration::from_secs_f64(target_s);
+                if let Some(ahead) = target.checked_sub(self.wall_start.elapsed()) {
+                    if ahead >= Duration::from_millis(1) {
+                        std::thread::sleep(ahead.min(Duration::from_millis(5)));
+                    }
+                }
             }
         }
     }
