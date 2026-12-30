@@ -10,7 +10,9 @@
 //!   `DACR` (`0x04`, `DAOE0 = bit 6`), `DADPR` (`0x05`, `DPSEL = bit 7`),
 //!   `DAADSCR` (`0x06`), and `DAVREFCR` (`0x07`).
 
+use crate::device::ra4m1::icu::{elc, Ra4m1IcuState};
 use crate::device::{InterruptSource, Peripheral};
+use std::sync::{Arc, Mutex};
 use crate::error::BusError;
 use crate::mem::bus::Region;
 
@@ -23,6 +25,7 @@ const DAC_SIZE: u32 = 0x0010;
 #[derive(Debug)]
 pub struct Ra4m1Adc14 {
     ranges: [Region; 1],
+    icu: Option<Arc<Mutex<Ra4m1IcuState>>>,
     /// Raw injected 12-bit codes for channels `0..28`.
     ain_code12: [u16; 28],
     adcsr: u16,
@@ -52,6 +55,7 @@ impl Ra4m1Adc14 {
     pub fn new() -> Self {
         Self {
             ranges: [Region::new(ADC_BASE, ADC_SIZE)],
+            icu: None,
             ain_code12: [0; 28],
             adcsr: 0,
             adansa0: 0,
@@ -67,6 +71,13 @@ impl Ra4m1Adc14 {
             adhvrefcnt: 0,
             addr: [0; 28],
         }
+    }
+
+    /// Attach shared `ICU` for `ADC0_SCAN_END` (`0x29`) interrupt routing.
+    #[must_use]
+    pub fn with_icu(mut self, icu: Arc<Mutex<Ra4m1IcuState>>) -> Self {
+        self.icu = Some(icu);
+        self
     }
 
     fn format_sample(&self, code12: u16) -> u16 {
@@ -102,6 +113,11 @@ impl Ra4m1Adc14 {
         if ((self.adcsr >> 13) & 3) == 0 {
             self.adcsr &= !(1 << 15);
         }
+        if let Some(ref icu) = self.icu {
+            icu.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .raise_event(elc::ADC0_SCAN_END);
+        }
     }
 }
 
@@ -126,6 +142,8 @@ impl Peripheral for Ra4m1Adc14 {
             0x012 => self.adexicr,
             0x014 => self.adansb0,
             0x016 => self.adansb1,
+            0x01A => 0x0620, // ADTSDR (~25 C typical)
+            0x01E => 0x0000, // ADRD
             0x020..=0x03D => {
                 let ch = ((reg16 - 0x020) / 2) as usize;
                 self.addr[ch]
@@ -186,7 +204,9 @@ impl Peripheral for Ra4m1Adc14 {
     }
 
     fn reset(&mut self) {
+        let icu = self.icu.clone();
         *self = Self::new();
+        self.icu = icu;
     }
 
     fn name(&self) -> &'static str {

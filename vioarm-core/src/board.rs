@@ -15107,7 +15107,10 @@ pub fn ra4m1() -> BoardMemory {
     use crate::device::ra4m1::{
         analog::{Ra4m1Adc14, Ra4m1Dac12},
         gpio::{Ra4m1GpioState, Ra4m1Pfs, Ra4m1Pmisc, Ra4m1Port},
+        icu::{Ra4m1Icu, Ra4m1IcuState},
+        iic::Ra4m1Iic,
         sci::Ra4m1Sci,
+        spi::Ra4m1Spi,
         system::{Ra4m1Mstp, Ra4m1System},
         timers::{Ra4m1Agt, Ra4m1Gpt},
         wdt_rtc::{Ra4m1Rtc, Ra4m1Wdt},
@@ -15124,6 +15127,8 @@ pub fn ra4m1() -> BoardMemory {
     let clock = ClockState::shared();
     mem.set_clock(clock.clone());
     let gpio_state = Ra4m1GpioState::shared();
+    let icu_state = Ra4m1IcuState::shared();
+    mem.attach(Box::new(Ra4m1Icu::new(icu_state.clone())));
 
     mem.attach(Box::new(Ra4m1System::new(clock.clone())));
     mem.attach(Box::new(Ra4m1Mstp::new()));
@@ -15132,12 +15137,16 @@ pub fn ra4m1() -> BoardMemory {
     }
     mem.attach(Box::new(Ra4m1Pfs::new(gpio_state.clone())));
     mem.attach(Box::new(Ra4m1Pmisc::new(gpio_state.clone())));
-    mem.attach(Box::new(Ra4m1Sci::new(0x4007_0000, "usart1"))); // SCI0
-    mem.attach(Box::new(Ra4m1Sci::new(0x4007_0020, "usart2"))); // SCI1
-    mem.attach(Box::new(Ra4m1Sci::new(0x4007_0040, "usart3"))); // SCI2 (UNO R4 D0/D1)
-    mem.attach(Box::new(Ra4m1Sci::new(0x4007_0120, "uart4")));  // SCI9
-    mem.attach(Box::new(Ra4m1Agt::new(0x4008_4000, "agt0")));
-    mem.attach(Box::new(Ra4m1Agt::new(0x4008_4100, "agt1")));
+    mem.attach(Box::new(Ra4m1Sci::new(0x4007_0000, "usart1").with_icu(icu_state.clone()))); // SCI0
+    mem.attach(Box::new(Ra4m1Sci::new(0x4007_0020, "usart2").with_icu(icu_state.clone()))); // SCI1
+    mem.attach(Box::new(Ra4m1Sci::new(0x4007_0040, "usart3").with_icu(icu_state.clone()))); // SCI2 (UNO R4 D0/D1)
+    mem.attach(Box::new(Ra4m1Sci::new(0x4007_0120, "uart4").with_icu(icu_state.clone())));  // SCI9
+    mem.attach(Box::new(Ra4m1Spi::new(0, icu_state.clone())));
+    mem.attach(Box::new(Ra4m1Spi::new(1, icu_state.clone())));
+    mem.attach(Box::new(Ra4m1Iic::new(0, icu_state.clone())));
+    mem.attach(Box::new(Ra4m1Iic::new(1, icu_state.clone())));
+    mem.attach(Box::new(Ra4m1Agt::new(0x4008_4000, "agt0").with_icu(icu_state.clone())));
+    mem.attach(Box::new(Ra4m1Agt::new(0x4008_4100, "agt1").with_icu(icu_state.clone())));
     for (ch, base, is32, name) in [
         (0u8, 0x4007_8000u32, true, "gpt320"),
         (1, 0x4007_8100, true, "gpt321"),
@@ -15148,9 +15157,9 @@ pub fn ra4m1() -> BoardMemory {
         (6, 0x4007_8600, false, "gpt166"),
         (7, 0x4007_8700, false, "gpt167"),
     ] {
-        mem.attach(Box::new(Ra4m1Gpt::new(base, ch, is32, name, gpio_state.clone())));
+        mem.attach(Box::new(Ra4m1Gpt::new(base, ch, is32, name, gpio_state.clone()).with_icu(icu_state.clone())));
     }
-    mem.attach(Box::new(Ra4m1Adc14::new()));
+    mem.attach(Box::new(Ra4m1Adc14::new().with_icu(icu_state.clone())));
     mem.attach(Box::new(Ra4m1Dac12::new()));
     let wdg_flag = Arc::new(Mutex::new(false));
     mem.set_watchdog_reset(wdg_flag.clone());
@@ -15158,7 +15167,10 @@ pub fn ra4m1() -> BoardMemory {
     mem.attach(Box::new(Ra4m1Rtc::new()));
 
     let mut mounted_bases: HashSet<u32> = [
+        0x4000_6000, // ICU
         0x4001_E000, // SYSTEM
+        0x4005_3000, 0x4005_3100, // IIC0..1
+        0x4007_2000, 0x4007_2100, // SPI0..1
         0x4004_0000, 0x4004_0020, 0x4004_0040, 0x4004_0060, 0x4004_0080,
         0x4004_00A0, 0x4004_00C0, 0x4004_00E0, 0x4004_0100, 0x4004_0120,
         0x4004_0800, // PFS

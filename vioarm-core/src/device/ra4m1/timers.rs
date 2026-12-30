@@ -11,6 +11,7 @@
 //!   `P111`/`P112`) when `OAE`/`OBE` is enabled.
 
 use crate::device::ra4m1::gpio::Ra4m1GpioState;
+use crate::device::ra4m1::icu::{elc, Ra4m1IcuState};
 use crate::device::ra4m1::merge_byte;
 use crate::device::{InterruptSource, Peripheral};
 use crate::error::BusError;
@@ -23,6 +24,7 @@ pub struct Ra4m1Agt {
     ranges: [Region; 1],
     base: u32,
     name: &'static str,
+    icu: Option<Arc<Mutex<Ra4m1IcuState>>>,
     reload: u16,
     counter: u16,
     agtcma: u16,
@@ -45,6 +47,7 @@ impl Ra4m1Agt {
             ranges: [Region::new(base, 0x100)],
             base,
             name,
+            icu: None,
             reload: 0xFFFF,
             counter: 0xFFFF,
             agtcma: 0xFFFF,
@@ -57,6 +60,20 @@ impl Ra4m1Agt {
             agtcmsr: 0x00,
             agtiosel: 0x00,
             cycle_acc: 0,
+        }
+    }
+
+    /// Attach shared `ICU` for underflow and compare-match events.
+    #[must_use]
+    pub fn with_icu(mut self, icu: Arc<Mutex<Ra4m1IcuState>>) -> Self {
+        self.icu = Some(icu);
+        self
+    }
+
+    fn raise_agt(&self, offset: u8) {
+        if let Some(ref icu) = self.icu {
+            let base_ev = if self.base == 0x4008_4000 { elc::AGT0_INT } else { elc::AGT1_INT };
+            icu.lock().unwrap_or_else(|e| e.into_inner()).raise_event(base_ev + offset);
         }
     }
 
@@ -157,22 +174,27 @@ impl Peripheral for Ra4m1Agt {
         let rem = u64::from(self.counter);
         if ticks > rem {
             self.agtcr |= 1 << 5; // TUNDF
+            self.raise_agt(0);
             let after = (ticks - rem - 1) % period;
             self.counter = self.reload.saturating_sub(after as u16);
         } else {
             let next = (rem - ticks) as u16;
             if next <= self.agtcma && self.counter > self.agtcma {
                 self.agtcr |= 1 << 6; // TCMAF
+                self.raise_agt(1);
             }
             if next <= self.agtcmb && self.counter > self.agtcmb {
                 self.agtcr |= 1 << 7; // TCMBF
+                self.raise_agt(2);
             }
             self.counter = next;
         }
     }
 
     fn reset(&mut self) {
+        let icu = self.icu.clone();
         *self = Self::new(self.base, self.name);
+        self.icu = icu;
     }
 
     fn name(&self) -> &'static str {
@@ -189,6 +211,8 @@ pub struct Ra4m1Gpt {
     is_32bit: bool,
     name: &'static str,
     gpio: Arc<Mutex<Ra4m1GpioState>>,
+    icu: Option<Arc<Mutex<Ra4m1IcuState>>>,
+    gtwp_pending_lo: u8,
     /// Optional `(port, pin)` for GTIOCA and GTIOCB PWM outputs.
     pin_a: Option<(usize, u8)>,
     pin_b: Option<(usize, u8)>,
@@ -232,6 +256,8 @@ impl Ra4m1Gpt {
             is_32bit,
             name,
             gpio,
+            icu: None,
+            gtwp_pending_lo: 0,
             pin_a,
             pin_b,
             gtwp: 0,
@@ -247,6 +273,13 @@ impl Ra4m1Gpt {
             gtpbr: mask,
             cycle_acc: 0,
         }
+    }
+
+    /// Attach shared `ICU` for GPT overflow and compare-A events.
+    #[must_use]
+    pub fn with_icu(mut self, icu: Arc<Mutex<Ra4m1IcuState>>) -> Self {
+        self.icu = Some(icu);
+        self
     }
 
     fn mask(&self) -> u32 {
@@ -337,7 +370,13 @@ impl Peripheral for Ra4m1Gpt {
         let shift = (off & 3) * 8;
         let mask = self.mask();
         match reg {
-            0x00 => self.gtwp = merge_byte(self.gtwp, val, shift) & 1,
+            0x00 => {
+                if shift == 0 {
+                    self.gtwp_pending_lo = val & 1;
+                } else if shift == 8 && val == 0xA5 {
+                    self.gtwp = u32::from(self.gtwp_pending_lo);
+                }
+            }
             0x04 => {
                 let lane = u32::from(val) << shift;
                 if (lane & (1 << self.channel)) != 0 {
@@ -405,12 +444,31 @@ impl Peripheral for Ra4m1Gpt {
         let sum = prev + ticks;
         if sum >= period {
             self.gtst |= 1 << 6; // TCFPO (overflow)
+            if ((self.gtber >> 16) & 3) != 0 {
+                self.gtpr = self.gtpbr;
+            }
+            if (self.gtber & 3) != 0 {
+                self.gtccr[0] = self.gtccr[2]; // GTCCRC -> GTCCRA
+            }
+            if ((self.gtber >> 2) & 3) != 0 {
+                self.gtccr[1] = self.gtccr[3]; // GTCCRE -> GTCCRB
+            }
+            if let Some(ref icu) = self.icu {
+                icu.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .raise_event(elc::GPT0_OVF + 8 * self.channel);
+            }
         }
         let next = (sum % period) as u32;
         if (prev < u64::from(self.gtccr[0]) && u64::from(next) >= u64::from(self.gtccr[0]))
             || sum >= period && u64::from(self.gtccr[0]) <= top
         {
             self.gtst |= 1 << 0; // TCFA
+            if let Some(ref icu) = self.icu {
+                icu.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .raise_event(elc::GPT0_CCMPA + 8 * self.channel);
+            }
         }
         if (prev < u64::from(self.gtccr[1]) && u64::from(next) >= u64::from(self.gtccr[1]))
             || sum >= period && u64::from(self.gtccr[1]) <= top
@@ -423,7 +481,9 @@ impl Peripheral for Ra4m1Gpt {
 
     fn reset(&mut self) {
         let g = self.gpio.clone();
+        let icu = self.icu.clone();
         *self = Self::new(self.base, self.channel, self.is_32bit, self.name, g);
+        self.icu = icu;
     }
 
     fn name(&self) -> &'static str {

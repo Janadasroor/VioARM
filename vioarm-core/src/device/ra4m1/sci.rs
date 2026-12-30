@@ -7,7 +7,9 @@
 //!   and FIFO `FCR` (`0x14`) / `FTDRL` (`0x0F`) / `FRDRL` (`0x11`).
 //! - Implements `uart_tx_drain` / `uart_rx_push` for host & co-sim UART I/O.
 
+use crate::device::ra4m1::icu::{elc, Ra4m1IcuState};
 use crate::device::{InterruptSource, Peripheral};
+use std::sync::{Arc, Mutex};
 use crate::error::BusError;
 use crate::mem::bus::Region;
 use std::collections::VecDeque;
@@ -20,6 +22,7 @@ pub struct Ra4m1Sci {
     ranges: [Region; 1],
     base: u32,
     name: &'static str,
+    icu: Option<Arc<Mutex<Ra4m1IcuState>>>,
     smr: u8,
     brr: u8,
     scr: u8,
@@ -41,6 +44,7 @@ impl Ra4m1Sci {
             ranges: [Region::new(base, SCI_SIZE)],
             base,
             name,
+            icu: None,
             smr: 0x00,
             brr: 0xFF,
             scr: 0x00,
@@ -52,6 +56,30 @@ impl Ra4m1Sci {
             fcr: 0xF800,
             tx_buf: VecDeque::new(),
             rx_buf: VecDeque::new(),
+        }
+    }
+
+    /// Attach shared `ICU` for `RXI`/`TXI` event routing.
+    #[must_use]
+    pub fn with_icu(mut self, icu: Arc<Mutex<Ra4m1IcuState>>) -> Self {
+        self.icu = Some(icu);
+        self
+    }
+
+    fn raise_icu(&self, rxi: bool, txi: bool) {
+        let Some(ref icu) = self.icu else { return };
+        let (ev_rxi, ev_txi) = match self.base {
+            0x4007_0000 => (elc::SCI0_RXI, elc::SCI0_TXI),
+            0x4007_0020 => (elc::SCI1_RXI, elc::SCI1_TXI),
+            0x4007_0040 => (elc::SCI2_RXI, elc::SCI2_TXI),
+            _ => (elc::SCI9_RXI, elc::SCI9_TXI),
+        };
+        let mut st = icu.lock().unwrap_or_else(|e| e.into_inner());
+        if rxi && (self.scr & (1 << 6)) != 0 {
+            st.raise_event(ev_rxi);
+        }
+        if txi && (self.scr & (1 << 7)) != 0 {
+            st.raise_event(ev_txi);
         }
     }
 
@@ -111,6 +139,7 @@ impl Peripheral for Ra4m1Sci {
                 if (self.scr & (1 << 5)) != 0 {
                     // TE enabled
                     self.tx_buf.push_back(val);
+                    self.raise_icu(false, true);
                 }
             }
             0x04 => {
@@ -127,7 +156,9 @@ impl Peripheral for Ra4m1Sci {
     }
 
     fn reset(&mut self) {
+        let icu = self.icu.clone();
         *self = Self::new(self.base, self.name);
+        self.icu = icu;
     }
 
     fn name(&self) -> &'static str {
@@ -140,6 +171,7 @@ impl Peripheral for Ra4m1Sci {
 
     fn drive_inputs(&mut self, value: u32) {
         self.rx_buf.push_back((value & 0xFF) as u8);
+        self.raise_icu(true, false);
     }
 }
 

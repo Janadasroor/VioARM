@@ -40,6 +40,7 @@ pub struct Ra4m1System {
     moscwtcr: u8,
     hocowtcr: u8,
     prcr: u16,
+    prcr_pending_lo: u8,
     rstsr0: u8,
     rstsr1: u16,
     rstsr2: u8,
@@ -67,6 +68,7 @@ impl Ra4m1System {
             moscwtcr: 0x05,
             hocowtcr: 0x05,
             prcr: 0x0000,
+            prcr_pending_lo: 0x00,
             rstsr0: 0x01, // PORF
             rstsr1: 0x0000,
             rstsr2: 0x00,
@@ -169,12 +171,11 @@ impl Peripheral for Ra4m1System {
             0x0C0 => self.rstsr1 = (self.rstsr1 & 0xFF00) | u16::from(val),
             0x0C1 => self.rstsr1 = (self.rstsr1 & 0x00FF) | (u16::from(val) << 8),
             0x3FE => {
-                self.prcr = (self.prcr & 0xFF00) | u16::from(val & 0x0B);
+                self.prcr_pending_lo = val & 0x0B;
             }
             0x3FF => {
-                // PRKEY must be 0xA5 to update PRC bits; low byte already merged.
-                if val != 0xA5 {
-                    // ignore invalid key
+                if val == 0xA5 {
+                    self.prcr = u16::from(self.prcr_pending_lo);
                 }
             }
             0x410 => self.rstsr0 &= val,

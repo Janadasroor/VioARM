@@ -35,6 +35,8 @@ pub struct Ra4m1GpioState {
     pub pdr: [u16; 10],
     /// Output data registers (`PODR`) per port.
     pub podr: [u16; 10],
+    /// Event output data registers (`EIDR`/`EOSR`/`EORR`) per port.
+    pub eodr: [u16; 10],
     /// External host/SPICE input levels per port.
     pub ext_in: [u16; 10],
     /// Pin Function Select (`PmnPFS`) registers.
@@ -66,6 +68,7 @@ impl Ra4m1GpioState {
         Self {
             pdr: [0; 10],
             podr: [0; 10],
+            eodr: [0; 10],
             ext_in: [0; 10],
             pfs,
             periph_oe: [0; 10],
@@ -169,7 +172,7 @@ impl Peripheral for Ra4m1Port {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let word = match reg {
             0x00 => u32::from(st.pdr[self.port]) | (u32::from(st.podr[self.port]) << 16),
-            0x04 => u32::from(st.pidr(self.port)),
+            0x04 => u32::from(st.pidr(self.port)) | (u32::from(st.eodr[self.port]) << 16),
             _ => 0,
         };
         Ok(((word >> shift) & 0xFF) as u8)
@@ -195,6 +198,14 @@ impl Peripheral for Ra4m1Port {
                 let clr_bits = ((lane >> 16) & 0xFFFF) as u16;
                 st.podr[p] |= set_bits;
                 st.podr[p] &= !clr_bits;
+            }
+            0x0C => {
+                // PCNTR4: [15:0] = EOSR (set), [31:16] = EORR (clear)
+                let lane = u32::from(val) << shift;
+                let set_bits = (lane & 0xFFFF) as u16;
+                let clr_bits = ((lane >> 16) & 0xFFFF) as u16;
+                st.eodr[p] |= set_bits;
+                st.eodr[p] &= !clr_bits;
             }
             _ => {}
         }

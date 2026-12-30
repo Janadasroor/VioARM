@@ -4,7 +4,10 @@
 
 pub mod analog;
 pub mod gpio;
+pub mod icu;
+pub mod iic;
 pub mod sci;
+pub mod spi;
 pub mod system;
 pub mod timers;
 pub mod wdt_rtc;

@@ -192,3 +192,99 @@ fn ra4m1_adc140_dac12_wdt_and_rtc() {
     m.core.mem().tick_by(5000);
     assert_ne!(read16(m.core.mem(), WDT + 0x04) & (1 << 14), 0); // UNDFF
 }
+
+#[test]
+fn ra4m1_spi0_loopback_and_iic0_master_transactions() {
+    const SPI0: u32 = 0x4007_2000;
+    const IIC0: u32 = 0x4005_3000;
+    const ICU: u32 = 0x4000_6000;
+    let mut m = Machine::for_mem("ra4m1", board::ra4m1());
+
+    // Map SPI0_RXI (0xAE) -> IELSR0 (IRQ 0), IIC0_TXI (0x30) -> IELSR1 (IRQ 1)
+    write32(m.core.mem(), ICU + 0x300, 0xAE);
+    write32(m.core.mem(), ICU + 0x304, 0x30);
+
+    // 1. SPI0 normal loopback (SPLP2=bit1) + SPRIE + SPE + MSTR
+    m.core.mem().write(SPI0 + 0x02, 0x02).unwrap(); // SPPCR.SPLP2
+    m.core.mem().write(SPI0 + 0x00, 0xC8).unwrap(); // SPCR: SPRIE|SPE|MSTR
+    m.core.mem().write(SPI0 + 0x04, 0x5A).unwrap(); // SPDR TX
+    assert_ne!(m.core.mem().read(SPI0 + 0x03).unwrap() & 0x80, 0); // SPRF=1
+    assert_eq!(m.core.mem().read(SPI0 + 0x04).unwrap(), 0x5A); // loopback match
+    assert_ne!(read32(m.core.mem(), ICU + 0x300) & (1 << 16), 0); // IELSR0.IR latched
+
+    // 2. IIC0 master write + read with host RX queue
+    assert!(m.core.mem().drive_device("iic0", &[0x42, 0x99]));
+    m.core.mem().write(IIC0 + 0x00, 0x80).unwrap(); // ICCR1.ICE = 1
+    m.core.mem().write(IIC0 + 0x07, 0x80).unwrap(); // ICIER.TIE = 1
+    m.core.mem().write(IIC0 + 0x01, 0x02).unwrap(); // ICCR2.ST (START)
+    assert_ne!(m.core.mem().read(IIC0 + 0x09).unwrap() & 0x84, 0); // TDRE | START
+    assert_ne!(read32(m.core.mem(), ICU + 0x304) & (1 << 16), 0); // IELSR1.IR latched
+
+    // Master read from 7-bit address 0x48 (0x91 = read)
+    m.core.mem().write(IIC0 + 0x12, 0x91).unwrap();
+    assert_ne!(m.core.mem().read(IIC0 + 0x09).unwrap() & 0x20, 0); // RDRF=1
+    assert_eq!(m.core.mem().read(IIC0 + 0x13).unwrap(), 0x42);
+    assert_eq!(m.core.mem().read(IIC0 + 0x13).unwrap(), 0x99);
+    m.core.mem().write(IIC0 + 0x01, 0x08).unwrap(); // ICCR2.SP (STOP)
+    assert_ne!(m.core.mem().read(IIC0 + 0x09).unwrap() & 0x08, 0); // STOP=1
+}
+
+#[test]
+fn ra4m1_icu_ielsr_nvic_irq_delivery_and_audit_regressions() {
+    const SYS: u32 = 0x4001_E000;
+    const PORT1: u32 = 0x4004_0020;
+    const GPT0: u32 = 0x4007_8000;
+    const AGT0: u32 = 0x4008_4000;
+    const ICU: u32 = 0x4000_6000;
+    const NVIC_ISER0: u32 = 0xE000_E100;
+    let mut m = Machine::for_mem("uno_r4_minima", board::uno_r4_minima());
+
+    // 1. P0 audit: SYSTEM.PRCR requires PRKEY == 0xA5
+    write16(m.core.mem(), SYS + 0x3FE, 0x0001); // bad key -> ignored
+    assert_eq!(read16(m.core.mem(), SYS + 0x3FE), 0x0000);
+    write16(m.core.mem(), SYS + 0x3FE, 0xA501); // valid key -> PRC0=1
+    assert_eq!(read16(m.core.mem(), SYS + 0x3FE), 0x0001);
+
+    // 2. P1 audit: PORT1 PCNTR4 EOSR/EORR -> PCNTR2.EIDR
+    write32(m.core.mem(), PORT1 + 0x0C, 1 << 3); // EOSR bit 3
+    assert_ne!(read32(m.core.mem(), PORT1 + 0x04) & (1 << (16 + 3)), 0);
+    write32(m.core.mem(), PORT1 + 0x0C, 1 << (16 + 3)); // EORR bit 3
+    assert_eq!(read32(m.core.mem(), PORT1 + 0x04) & (1 << (16 + 3)), 0);
+
+    // 3. P1 audit: GPT0 GTWP PRKEY=0xA5 + GTBER buffer transfer on overflow
+    write32(m.core.mem(), GPT0 + 0x00, 0x0000_0001); // bad key -> WP stays 0
+    assert_eq!(read32(m.core.mem(), GPT0 + 0x00), 0);
+    write32(m.core.mem(), GPT0 + 0x00, 0x0000_A501); // valid key -> WP=1
+    assert_eq!(read32(m.core.mem(), GPT0 + 0x00), 1);
+    write32(m.core.mem(), GPT0 + 0x64, 19); // GTPR = 19
+    write32(m.core.mem(), GPT0 + 0x68, 49); // GTPBR = 49
+    write32(m.core.mem(), GPT0 + 0x54, 25); // GTCCRC = 25
+    write32(m.core.mem(), GPT0 + 0x40, (1 << 16) | 1); // GTBER: PR + CCRA single buffer
+    write32(m.core.mem(), GPT0 + 0x2C, 1); // CST=1
+    m.core.mem().tick_by(25); // overflow -> transfers GTPBR & GTCCRC
+    assert_eq!(read32(m.core.mem(), GPT0 + 0x64), 49);
+    assert_eq!(read32(m.core.mem(), GPT0 + 0x4C), 25);
+
+    // 4. End-to-end ICU IELSR[2] (AGT0_INT = 0x1E -> NVIC IRQ 2) hardware ISR execution!
+    let mut image = vec![0u8; 0x100];
+    image[0..4].copy_from_slice(&0x2000_8000u32.to_le_bytes()); // SP
+    image[4..8].copy_from_slice(&0x0000_0081u32.to_le_bytes()); // Reset_Handler
+    // Vector 16 + 2 = 18 -> offset 18 * 4 = 0x48 (IRQ 2 handler @ 0x91)
+    image[0x48..0x4C].copy_from_slice(&0x0000_0091u32.to_le_bytes());
+    // Reset_Handler @ 0x80: wfi; b .
+    image[0x80..0x82].copy_from_slice(&0xBF30u16.to_le_bytes()); // wfi
+    image[0x82..0x84].copy_from_slice(&0xE7FEu16.to_le_bytes()); // b .
+    // IRQ2_Handler @ 0x90: movs r7, #99; bkpt #0
+    image[0x90..0x92].copy_from_slice(&0x2763u16.to_le_bytes()); // movs r7, #99
+    image[0x92..0x94].copy_from_slice(&0xBE00u16.to_le_bytes()); // bkpt #0
+    for (i, b) in image.iter().enumerate() {
+        m.core.mem().write(i as u32, *b).unwrap();
+    }
+    m.reset().unwrap();
+    write32(m.core.mem(), ICU + 0x308, 0x1E); // IELSR2 = AGT0_INT (0x1E)
+    write32(m.core.mem(), NVIC_ISER0, 1 << 2); // Enable NVIC IRQ 2
+    write16(m.core.mem(), AGT0 + 0x00, 10); // Underflow after 11 cycles
+    m.core.mem().write(AGT0 + 0x08, 0x01).unwrap(); // TSTART
+    let _ = m.run(64);
+    assert_eq!(m.core.regs.r[7], 99, "IRQ2 handler via ICU.IELSR2 did not execute");
+}
