@@ -8,14 +8,17 @@
 //! match the nRF52840 Product Specification v1.11.
 
 pub mod clock;
+pub mod comp;
 pub mod ficr;
 pub mod gpio;
 pub mod ppi;
 pub mod pwm;
+pub mod qspi;
 pub mod rng_nvmc;
 pub mod rtc;
 pub mod saadc;
 pub mod serial;
+pub mod temp;
 pub mod timer;
 pub mod uart;
 pub mod wdt;

@@ -47,8 +47,8 @@ const DMA_STAGE_BASE: u32 = 0x638;
 pub struct Nrf52Saadc {
     ranges: [Region; 1],
     mailbox: Arc<Mutex<Vec<DmaUnit>>>,
-    /// Raw injected 12-bit codes for `AIN0..AIN7` (scaled to active `RESOLUTION`).
-    ain_code12: [u16; 8],
+    /// Shared injected 12-bit codes for `AIN0..AIN7` (synced with `COMP`/`LPCOMP`).
+    ain_code12: Arc<Mutex<[u16; 8]>>,
     enable: u32,
     resolution: u32,
     oversample: u32,
@@ -77,10 +77,19 @@ impl Nrf52Saadc {
     /// Mount `SAADC` connected to `SystemMemory`'s `mailbox`.
     #[must_use]
     pub fn new(mailbox: Arc<Mutex<Vec<DmaUnit>>>) -> Self {
+        Self::with_shared_ain(mailbox, Arc::new(Mutex::new([0; 8])))
+    }
+
+    /// Mount `SAADC` sharing `AIN0..AIN7` analog inputs with `COMP`/`LPCOMP`.
+    #[must_use]
+    pub fn with_shared_ain(
+        mailbox: Arc<Mutex<Vec<DmaUnit>>>,
+        ain_code12: Arc<Mutex<[u16; 8]>>,
+    ) -> Self {
         Self {
             ranges: [Region::new(BASE, 0x1000)],
             mailbox,
-            ain_code12: [0; 8],
+            ain_code12,
             enable: 0,
             resolution: 1, // 10-bit reset
             oversample: 0,
@@ -130,7 +139,7 @@ impl Nrf52Saadc {
                 break;
             }
             let code12 = if (1..=8).contains(&pselp) {
-                self.ain_code12[(pselp - 1) as usize]
+                self.ain_code12.lock().unwrap_or_else(|e| e.into_inner())[(pselp - 1) as usize]
             } else {
                 0
             };
@@ -310,12 +319,13 @@ impl Peripheral for Nrf52Saadc {
         // Matches Machine::adc_inject_mv encoding: bits 20:16 = ch+1, bits 11:0 = 12-bit code.
         let ch_enc = (value >> 16) & 0x1F;
         let code = (value & 0x0FFF) as u16;
+        let mut ain = self.ain_code12.lock().unwrap_or_else(|e| e.into_inner());
         if ch_enc == 0 {
-            self.ain_code12 = [code; 8];
+            *ain = [code; 8];
         } else {
             let ch = (ch_enc - 1) as usize;
             if ch < 8 {
-                self.ain_code12[ch] = code;
+                ain[ch] = code;
             }
         }
     }

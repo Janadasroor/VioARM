@@ -14925,14 +14925,17 @@ pub const NRF52840_RAM_LEN: u32 = 0x0004_0000;
 pub fn nrf52840() -> BoardMemory {
     use crate::device::nrf52::{
         clock::Nrf52ClockPower,
+        comp::Nrf52Comp,
         ficr::Nrf52Ficr,
         gpio::{Nrf52GpioPort, Nrf52GpioState, Nrf52Gpiote},
         ppi::Nrf52Ppi,
         pwm::Nrf52Pwm,
+        qspi::Nrf52Qspi,
         rng_nvmc::{Nrf52Nvmc, Nrf52Rng},
         rtc::Nrf52Rtc,
         saadc::Nrf52Saadc,
         serial::Nrf52Serial,
+        temp::Nrf52Temp,
         timer::Nrf52Timer,
         uart::Nrf52Uart,
         wdt::Nrf52Wdt,
@@ -14959,7 +14962,14 @@ pub fn nrf52840() -> BoardMemory {
     mem.attach(Box::new(Nrf52Gpiote::new(gpio_state.clone())));
     mem.attach(Box::new(Nrf52Uart::uart0(dma_mailbox.clone())));
     mem.attach(Box::new(Nrf52Uart::uarte1(dma_mailbox.clone())));
-    mem.attach(Box::new(Nrf52Saadc::new(dma_mailbox.clone())));
+    let ain_code12 = Arc::new(Mutex::new([0u16; 8]));
+    mem.attach(Box::new(Nrf52Saadc::with_shared_ain(
+        dma_mailbox.clone(),
+        ain_code12.clone(),
+    )));
+    mem.attach(Box::new(Nrf52Comp::new(ain_code12)));
+    mem.attach(Box::new(Nrf52Temp::new()));
+    mem.attach(Box::new(Nrf52Qspi::new(dma_mailbox.clone())));
     for (base, irq, name) in [
         (0x4000_8000u32, 8u8, "timer0"),
         (0x4000_9000, 9, "timer1"),
@@ -15028,7 +15038,10 @@ pub fn nrf52840() -> BoardMemory {
         0x4000_9000, // TIMER1
         0x4000_A000, // TIMER2
         0x4000_B000, // RTC0
+        0x4000_C000, // TEMP
         0x4000_D000, // RNG
+        0x4001_3000, // COMP / LPCOMP
+        0x4002_9000, // QSPI
         0x4001_1000, // RTC1
         0x4001_A000, // TIMER3
         0x4001_B000, // TIMER4

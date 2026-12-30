@@ -342,3 +342,151 @@ fn nrf52840_datasheet_audit_regressions() {
     m.core.mem().tick_by(4);
     assert_eq!(read32(m.core.mem(), SAADC_BASE + 0x118), 1);
 }
+
+#[test]
+fn nrf52840_qspi_easydma_xip_erase_and_cinstr() {
+    const QSPI_BASE: u32 = 0x4002_9000;
+    const QSPI_XIP: u32 = 0x1200_0000;
+    let mut m = Machine::for_mem("nrf52840", board::nrf52840());
+
+    // Enable and activate QSPI
+    write32(m.core.mem(), QSPI_BASE + 0x500, 1); // ENABLE
+    write32(m.core.mem(), QSPI_BASE + 0x000, 1); // TASKS_ACTIVATE
+    assert_eq!(read32(m.core.mem(), QSPI_BASE + 0x100), 1); // EVENTS_READY
+    assert_ne!(read32(m.core.mem(), QSPI_BASE + 0x604) & (1 << 3), 0); // STATUS.READY
+
+    // Custom instructions: RDID (0x9F), WREN (0x06), RDSR (0x05)
+    write32(m.core.mem(), QSPI_BASE + 0x100, 0);
+    write32(m.core.mem(), QSPI_BASE + 0x634, (4 << 8) | 0x9F);
+    assert_eq!(read32(m.core.mem(), QSPI_BASE + 0x100), 1);
+    assert_eq!(read32(m.core.mem(), QSPI_BASE + 0x638), 0x0015_40C8);
+
+    write32(m.core.mem(), QSPI_BASE + 0x634, (1 << 8) | 0x06); // WREN
+    write32(m.core.mem(), QSPI_BASE + 0x634, (2 << 8) | 0x05); // RDSR
+    assert_eq!(read32(m.core.mem(), QSPI_BASE + 0x638) & 0x02, 0x02);
+
+    // EasyDMA write 8 bytes from SRAM to flash offset 0x2000
+    let tx_buf = 0x2000_0700u32;
+    let rx_buf = 0x2000_0740u32;
+    write32(m.core.mem(), tx_buf, 0xDEAD_BEEF);
+    write32(m.core.mem(), tx_buf + 4, 0xF0F0_CAFE);
+    write32(m.core.mem(), QSPI_BASE + 0x510, 0x2000); // WRITE.DST
+    write32(m.core.mem(), QSPI_BASE + 0x514, tx_buf); // WRITE.SRC
+    write32(m.core.mem(), QSPI_BASE + 0x518, 8); // WRITE.CNT
+    write32(m.core.mem(), QSPI_BASE + 0x008, 1); // TASKS_WRITESTART
+    m.core.mem().tick_by(4);
+
+    // Direct XIP read + XIPOFFSET read
+    assert_eq!(read32(m.core.mem(), QSPI_XIP + 0x2000), 0xDEAD_BEEF);
+    assert_eq!(read32(m.core.mem(), QSPI_XIP + 0x2004), 0xF0F0_CAFE);
+    write32(m.core.mem(), QSPI_BASE + 0x540, 0x2000); // XIPOFFSET
+    assert_eq!(read32(m.core.mem(), QSPI_XIP), 0xDEAD_BEEF);
+
+    // EasyDMA read back into SRAM while XIPOFFSET != 0
+    write32(m.core.mem(), QSPI_BASE + 0x504, 0x2000); // READ.SRC
+    write32(m.core.mem(), QSPI_BASE + 0x508, rx_buf); // READ.DST
+    write32(m.core.mem(), QSPI_BASE + 0x50C, 8); // READ.CNT
+    write32(m.core.mem(), QSPI_BASE + 0x004, 1); // TASKS_READSTART
+    m.core.mem().tick_by(4);
+    assert_eq!(read32(m.core.mem(), rx_buf), 0xDEAD_BEEF);
+    assert_eq!(read32(m.core.mem(), rx_buf + 4), 0xF0F0_CAFE);
+
+    // NOR AND-programming: writing 0xAAAA_FFFF over 0xF0F0_CAFE -> 0xA0A0_CAFE
+    write32(m.core.mem(), tx_buf, 0xAAAA_FFFF);
+    write32(m.core.mem(), QSPI_BASE + 0x510, 0x2004);
+    write32(m.core.mem(), QSPI_BASE + 0x514, tx_buf);
+    write32(m.core.mem(), QSPI_BASE + 0x518, 4);
+    write32(m.core.mem(), QSPI_BASE + 0x008, 1);
+    m.core.mem().tick_by(4);
+    assert_eq!(read32(m.core.mem(), QSPI_XIP + 4), 0xA0A0_CAFE);
+
+    // 4 KiB sector erase restores 0xFFFF_FFFF
+    write32(m.core.mem(), QSPI_BASE + 0x51C, 0x2000); // ERASE.PTR
+    write32(m.core.mem(), QSPI_BASE + 0x520, 0); // ERASE.LEN = 4 KiB
+    write32(m.core.mem(), QSPI_BASE + 0x00C, 1); // TASKS_ERASESTART
+    assert_eq!(read32(m.core.mem(), QSPI_XIP), 0xFFFF_FFFF);
+}
+
+#[test]
+fn nrf52840_comp_and_lpcomp_thresholds_and_edges() {
+    const COMP_BASE: u32 = 0x4001_3000;
+    let mut m = Machine::for_mem("nrf52840", board::nrf52840());
+
+    // 1. COMP single-ended mode: REFSEL=VDD (3300 mV), THDOWN=15 (~825 mV), THUP=47 (~2475 mV)
+    assert!(m.adc_inject_mv(0, 500));
+    write32(m.core.mem(), COMP_BASE + 0x504, 0); // PSEL = AIN0
+    write32(m.core.mem(), COMP_BASE + 0x508, 4); // REFSEL = VDD
+    write32(m.core.mem(), COMP_BASE + 0x530, (47 << 8) | 15); // TH
+    write32(m.core.mem(), COMP_BASE + 0x534, 0); // MODE = SE
+    write32(m.core.mem(), COMP_BASE + 0x200, 1); // SHORTS.READY_SAMPLE
+    write32(m.core.mem(), COMP_BASE + 0x500, 2); // ENABLE = COMP (2)
+    write32(m.core.mem(), COMP_BASE + 0x000, 1); // TASKS_START
+    assert_eq!(read32(m.core.mem(), COMP_BASE + 0x100), 1); // EVENTS_READY
+    assert_eq!(read32(m.core.mem(), COMP_BASE + 0x400), 0); // RESULT = Below
+
+    // Inside hysteresis band (2000 mV): no UP edge yet
+    assert!(m.adc_inject_mv(0, 2000));
+    m.core.mem().tick_by(4);
+    assert_eq!(read32(m.core.mem(), COMP_BASE + 0x108), 0);
+
+    // Above THUP (2800 mV): UP + CROSS fire
+    assert!(m.adc_inject_mv(0, 2800));
+    m.core.mem().tick_by(4);
+    assert_eq!(read32(m.core.mem(), COMP_BASE + 0x108), 1); // EVENTS_UP
+    assert_eq!(read32(m.core.mem(), COMP_BASE + 0x10C), 1); // EVENTS_CROSS
+    write32(m.core.mem(), COMP_BASE + 0x008, 1); // TASKS_SAMPLE
+    assert_eq!(read32(m.core.mem(), COMP_BASE + 0x400), 1); // RESULT = Above
+
+    // Drop into hysteresis band (1500 mV): no DOWN edge yet
+    write32(m.core.mem(), COMP_BASE + 0x10C, 0);
+    assert!(m.adc_inject_mv(0, 1500));
+    m.core.mem().tick_by(4);
+    assert_eq!(read32(m.core.mem(), COMP_BASE + 0x104), 0);
+
+    // Drop below THDOWN (400 mV): DOWN + CROSS fire
+    assert!(m.adc_inject_mv(0, 400));
+    m.core.mem().tick_by(4);
+    assert_eq!(read32(m.core.mem(), COMP_BASE + 0x104), 1); // EVENTS_DOWN
+    assert_eq!(read32(m.core.mem(), COMP_BASE + 0x10C), 1); // EVENTS_CROSS
+    write32(m.core.mem(), COMP_BASE + 0x008, 1);
+    assert_eq!(read32(m.core.mem(), COMP_BASE + 0x400), 0);
+
+    // 2. LPCOMP mode: ENABLE=1, PSEL=AIN1, REFSEL=3 (4/8 VDD = 1650 mV), HYST=1
+    write32(m.core.mem(), COMP_BASE + 0x004, 1); // TASKS_STOP
+    write32(m.core.mem(), COMP_BASE + 0x104, 0);
+    write32(m.core.mem(), COMP_BASE + 0x108, 0);
+    write32(m.core.mem(), COMP_BASE + 0x10C, 0);
+    assert!(m.adc_inject_mv(1, 1000));
+    write32(m.core.mem(), COMP_BASE + 0x504, 1); // PSEL = AIN1
+    write32(m.core.mem(), COMP_BASE + 0x508, 3); // REFSEL = 4/8 VDD
+    write32(m.core.mem(), COMP_BASE + 0x538, 1); // HYST = 50 mV
+    write32(m.core.mem(), COMP_BASE + 0x500, 1); // ENABLE = LPCOMP (1)
+    write32(m.core.mem(), COMP_BASE + 0x000, 1); // TASKS_START
+    assert_eq!(read32(m.core.mem(), COMP_BASE + 0x400), 0);
+
+    assert!(m.adc_inject_mv(1, 2200));
+    m.core.mem().tick_by(4);
+    assert_eq!(read32(m.core.mem(), COMP_BASE + 0x108), 1);
+    write32(m.core.mem(), COMP_BASE + 0x008, 1);
+    assert_eq!(read32(m.core.mem(), COMP_BASE + 0x400), 1);
+}
+
+#[test]
+fn nrf52840_temp_sensor_and_calibration_resets() {
+    const TEMP_BASE: u32 = 0x4000_C000;
+    let mut m = Machine::for_mem("nrf52840", board::nrf52840());
+
+    // Exact SVD reset values for calibration coefficients
+    assert_eq!(read32(m.core.mem(), TEMP_BASE + 0x520), 0x0326); // A0
+    assert_eq!(read32(m.core.mem(), TEMP_BASE + 0x540), 0x3FEF); // B0
+    assert_eq!(read32(m.core.mem(), TEMP_BASE + 0x560), 0x00E2); // T0
+    assert_eq!(read32(m.core.mem(), TEMP_BASE + 0x570), 0x0050); // T4
+
+    write32(m.core.mem(), TEMP_BASE + 0x304, 1); // INTENSET.DATARDY
+    write32(m.core.mem(), TEMP_BASE + 0x000, 1); // TASKS_START
+    assert_eq!(read32(m.core.mem(), TEMP_BASE + 0x100), 1); // EVENTS_DATARDY
+    assert_eq!(read32(m.core.mem(), TEMP_BASE + 0x508), 100); // 25.00 C (100 * 0.25 C)
+    write32(m.core.mem(), TEMP_BASE + 0x100, 0);
+    write32(m.core.mem(), TEMP_BASE + 0x308, 1); // INTENCLR.DATARDY
+    assert_eq!(read32(m.core.mem(), TEMP_BASE + 0x304), 0);
+}
