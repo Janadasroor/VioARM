@@ -55,3 +55,4 @@ cargo xtask packs --fetch
 
 `cargo xtask packs --verify` checks that committed tables regenerate
 identically (`committed_tables_regenerate_identically` `45` `SVD` `584` union `577` `Dnames` `100%` `H7` `DTCM` sum `board.rs:11851`).
+| `Renesas.RA4M1_DFP` | `1.5.3` (`arduino/ArduinoCore-renesas`) | `https://raw.githubusercontent.com/arduino/ArduinoCore-renesas/1.5.3/svd/R7FA4M1AB.svd` | `16fa81c1541e01835142a65295a9ecc14d1983c0e40fb39da8eb01e80daa9059` | BSD-3-Clause |

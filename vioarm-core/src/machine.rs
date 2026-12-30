@@ -762,6 +762,10 @@ impl Machine<BoardMemory> {
             || name == "nano33ble"
             || name == "feather_nrf52840"
             || name == "nrf52840_dk"
+            || name == "ra4m1"
+            || name == "uno_r4"
+            || name == "uno_r4_minima"
+            || name == "uno_r4_wifi"
         {
             Self::armv7em(mem)
         } else if name.starts_with("stm32u5")
@@ -977,8 +981,23 @@ impl Machine<BoardMemory> {
         let devices = self.core.mem().devices_mut();
         let device = devices
             .iter_mut()
-            .find(|d| matches!(d.name(), "dac" | "dac1"))?;
+            .find(|d| matches!(d.name(), "dac" | "dac1" | "dac12"))?;
         let base = device.ranges().first()?.base;
+        if device.name() == "dac12" {
+            if channel != 0 {
+                return None;
+            }
+            let dacr = device.read(base + 0x04).ok()?;
+            if (dacr & 0x40) == 0 {
+                return None;
+            }
+            let dadpr = device.read(base + 0x05).ok()?;
+            let lo = u16::from(device.read(base).ok()?);
+            let hi = u16::from(device.read(base + 1).ok()?);
+            let raw = lo | (hi << 8);
+            let code = if (dadpr & 0x80) != 0 { raw >> 4 } else { raw & 0x0FFF };
+            return Some((u32::from(code) * VDDA_MV) / ADC_MAX);
+        }
         let read_u32 =
             |dev: &mut Box<dyn crate::device::InterruptSource>, addr: u32| -> Option<u32> {
                 let mut bytes = [0u8; 4];

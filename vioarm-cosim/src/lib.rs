@@ -2108,4 +2108,32 @@ mod header_sync_tests {
         );
         vioarm_cosim_destroy(h);
     }
+
+    #[test]
+    fn ra4m1_uno_r4_cosim_create_step_pins_and_adc() {
+        use crate::{
+            vioarm_cosim_cpu_hz, vioarm_cosim_create, vioarm_cosim_destroy, vioarm_cosim_pin_get,
+            vioarm_cosim_set_external_voltage, vioarm_cosim_step_duration, VIOARM_FW_BIN,
+            VIOARM_STEP_OK,
+        };
+        let mut fw = vec![0u8; 0x20];
+        fw[0..4].copy_from_slice(&0x2000_8000u32.to_le_bytes());
+        fw[4..8].copy_from_slice(&0x0000_0011u32.to_le_bytes());
+        fw[0x10..0x12].copy_from_slice(&0xE7FEu16.to_le_bytes());
+        let board = std::ffi::CString::new("uno_r4_minima").unwrap();
+        let h = vioarm_cosim_create(board.as_ptr(), fw.as_ptr(), fw.len(), VIOARM_FW_BIN, 0);
+        assert!(!h.is_null(), "uno_r4_minima create failed");
+        assert_eq!(vioarm_cosim_cpu_hz(h), 48_000_000);
+        assert_eq!(vioarm_cosim_step_duration(h, 10e-6), VIOARM_STEP_OK);
+        assert_eq!(vioarm_cosim_set_external_voltage(h, 0, 1.65), VIOARM_STEP_OK);
+        let mut level = 99u8;
+        let mut driving = 99u8;
+        let mut mode = 99u32;
+        // P111 (UNO R4 Minima D13 LED) = port 1 (PORT1/gpiob), pin 11
+        assert_eq!(
+            vioarm_cosim_pin_get(h, 1, 11, &mut level, &mut driving, &mut mode),
+            VIOARM_STEP_OK
+        );
+        vioarm_cosim_destroy(h);
+    }
 }

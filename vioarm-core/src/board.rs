@@ -14909,6 +14909,7 @@ pub fn all_chip_tables() -> Vec<(&'static str, &'static [crate::device::svd::Per
         ("tm4c129xnczad", svd::tm4c129xnczad::PERIPHERALS),
         ("rp2040", svd::rp2040::PERIPHERALS),
         ("nrf52840", svd::nrf52840::PERIPHERALS),
+        ("ra4m1", svd::ra4m1::PERIPHERALS),
     ]
 }
 /// nRF52840 internal flash length (1 MiB at `0x0000_0000`).
@@ -15086,6 +15087,124 @@ pub fn feather_nrf52840() -> BoardMemory {
 pub fn nrf52840_dk() -> BoardMemory {
     nrf52840()
 }
+/// Renesas RA4M1 Code Flash length (256 KiB at `0x0000_0000`).
+pub const RA4M1_FLASH_LEN: u32 = 0x0004_0000;
+/// Renesas RA4M1 Data Flash base (`0x4010_0000`) and length (8 KiB).
+pub const RA4M1_DATA_FLASH_BASE: u32 = 0x4010_0000;
+/// Renesas RA4M1 Data Flash length (8 KiB).
+pub const RA4M1_DATA_FLASH_LEN: u32 = 0x0000_2000;
+/// Renesas RA4M1 SRAM length (32 KiB at `0x2000_0000`).
+pub const RA4M1_RAM_LEN: u32 = 0x0000_8000;
+
+/// Construct the Renesas `ra4m1` / Arduino UNO R4 (Cortex-M4F, 48 MHz) board
+/// memory: 256 KiB Code Flash at `0x0000_0000`, 8 KiB Data Flash at
+/// `0x4010_0000`, 32 KiB SRAM at `0x2000_0000`, and behavioral peripherals
+/// (`SYSTEM`, `MSTP`, `PORT0..9`, `PFS`, `PMISC`, `SCI0/1/2/9`, `AGT0..1`,
+/// `GPT320..321`, `GPT162..167`, `ADC140`, `DAC12`, `WDT`, `RTC`) plus
+/// deduplicated SVD latches for remaining peripherals.
+#[must_use]
+pub fn ra4m1() -> BoardMemory {
+    use crate::device::ra4m1::{
+        analog::{Ra4m1Adc14, Ra4m1Dac12},
+        gpio::{Ra4m1GpioState, Ra4m1Pfs, Ra4m1Pmisc, Ra4m1Port},
+        sci::Ra4m1Sci,
+        system::{Ra4m1Mstp, Ra4m1System},
+        timers::{Ra4m1Agt, Ra4m1Gpt},
+        wdt_rtc::{Ra4m1Rtc, Ra4m1Wdt},
+    };
+    use crate::device::svd::ra4m1::PERIPHERALS;
+    use crate::device::svd::{NoBehavior, RegisterFile};
+    use std::collections::HashSet;
+
+    let backing = FlatMemory::with_layout(
+        &[0x0000_0000, RAM, RA4M1_DATA_FLASH_BASE],
+        &[RA4M1_FLASH_LEN, RA4M1_RAM_LEN, RA4M1_DATA_FLASH_LEN],
+    );
+    let mut mem = SystemMemory::new(backing);
+    let clock = ClockState::shared();
+    mem.set_clock(clock.clone());
+    let gpio_state = Ra4m1GpioState::shared();
+
+    mem.attach(Box::new(Ra4m1System::new(clock.clone())));
+    mem.attach(Box::new(Ra4m1Mstp::new()));
+    for port in 0..10 {
+        mem.attach(Box::new(Ra4m1Port::new(port, gpio_state.clone())));
+    }
+    mem.attach(Box::new(Ra4m1Pfs::new(gpio_state.clone())));
+    mem.attach(Box::new(Ra4m1Pmisc::new(gpio_state.clone())));
+    mem.attach(Box::new(Ra4m1Sci::new(0x4007_0000, "usart1"))); // SCI0
+    mem.attach(Box::new(Ra4m1Sci::new(0x4007_0020, "usart2"))); // SCI1
+    mem.attach(Box::new(Ra4m1Sci::new(0x4007_0040, "usart3"))); // SCI2 (UNO R4 D0/D1)
+    mem.attach(Box::new(Ra4m1Sci::new(0x4007_0120, "uart4")));  // SCI9
+    mem.attach(Box::new(Ra4m1Agt::new(0x4008_4000, "agt0")));
+    mem.attach(Box::new(Ra4m1Agt::new(0x4008_4100, "agt1")));
+    for (ch, base, is32, name) in [
+        (0u8, 0x4007_8000u32, true, "gpt320"),
+        (1, 0x4007_8100, true, "gpt321"),
+        (2, 0x4007_8200, false, "gpt162"),
+        (3, 0x4007_8300, false, "gpt163"),
+        (4, 0x4007_8400, false, "gpt164"),
+        (5, 0x4007_8500, false, "gpt165"),
+        (6, 0x4007_8600, false, "gpt166"),
+        (7, 0x4007_8700, false, "gpt167"),
+    ] {
+        mem.attach(Box::new(Ra4m1Gpt::new(base, ch, is32, name, gpio_state.clone())));
+    }
+    mem.attach(Box::new(Ra4m1Adc14::new()));
+    mem.attach(Box::new(Ra4m1Dac12::new()));
+    let wdg_flag = Arc::new(Mutex::new(false));
+    mem.set_watchdog_reset(wdg_flag.clone());
+    mem.attach(Box::new(Ra4m1Wdt::new(wdg_flag)));
+    mem.attach(Box::new(Ra4m1Rtc::new()));
+
+    let mut mounted_bases: HashSet<u32> = [
+        0x4001_E000, // SYSTEM
+        0x4004_0000, 0x4004_0020, 0x4004_0040, 0x4004_0060, 0x4004_0080,
+        0x4004_00A0, 0x4004_00C0, 0x4004_00E0, 0x4004_0100, 0x4004_0120,
+        0x4004_0800, // PFS
+        0x4004_0D00, // PMISC
+        0x4004_4000, // RTC
+        0x4004_4200, // WDT
+        0x4004_7000, // MSTP
+        0x4005_C000, // ADC140
+        0x4005_E000, // DAC12
+        0x4007_0000, 0x4007_0020, 0x4007_0040, 0x4007_0120, // SCI0/1/2/9
+        0x4007_8000, 0x4007_8100, 0x4007_8200, 0x4007_8300,
+        0x4007_8400, 0x4007_8500, 0x4007_8600, 0x4007_8700, // GPT0..7
+        0x4008_4000, 0x4008_4100, // AGT0..1
+    ]
+    .into_iter()
+    .collect();
+
+    for p in PERIPHERALS {
+        if p.base >= 0xE000_0000 || !mounted_bases.insert(p.base) {
+            continue;
+        }
+        mem.attach(Box::new(RegisterFile::<NoBehavior>::new(p, NoBehavior)));
+    }
+    mem.attach(Box::new(Dwt::new()));
+    mem.attach(Box::new(SysTick::new().with_clock(clock)));
+    mem
+}
+
+/// Friendly alias for Arduino UNO R4 (`ra4m1`).
+#[must_use]
+pub fn uno_r4() -> BoardMemory {
+    ra4m1()
+}
+
+/// Friendly alias for Arduino UNO R4 Minima (`ra4m1`).
+#[must_use]
+pub fn uno_r4_minima() -> BoardMemory {
+    ra4m1()
+}
+
+/// Friendly alias for Arduino UNO R4 WiFi (`ra4m1`).
+#[must_use]
+pub fn uno_r4_wifi() -> BoardMemory {
+    ra4m1()
+}
+
 
 /// RP2040 BootROM length (16 KiB at `0x0000_0000`).
 pub const RP2040_BOOTROM_LEN: u32 = 0x0000_4000;
@@ -15779,6 +15898,10 @@ pub fn all_boards() -> Vec<BoardEntry> {
         ("nano33ble", nano33ble),
         ("feather_nrf52840", feather_nrf52840),
         ("nrf52840_dk", nrf52840_dk),
+        ("ra4m1", ra4m1),
+        ("uno_r4", uno_r4),
+        ("uno_r4_minima", uno_r4_minima),
+        ("uno_r4_wifi", uno_r4_wifi),
     ]
 }
 

@@ -257,6 +257,10 @@ mod tests {
                 "packs/NordicSemiconductor.nRF52840_DFP/SVD/nrf52840.svd",
                 "vioarm-svd-tables/src/nrf52840.rs",
             ),
+            (
+                "packs/Renesas.RA4M1_DFP/SVD/R7FA4M1AB.svd",
+                "vioarm-svd-tables/src/ra4m1.rs",
+            ),
         ];
         // Strict mode (`VIOARM_REQUIRE_PACKS`, set by `cargo xtask packs
         // --verify`) turns a missing pack from a skip into a failure, so the

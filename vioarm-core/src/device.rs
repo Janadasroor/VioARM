@@ -18,6 +18,7 @@ pub mod dwt;
 pub mod gpio;
 pub mod itm;
 pub mod nrf52;
+pub mod ra4m1;
 pub mod nvic;
 pub mod rp2040;
 pub mod scb;

@@ -5,6 +5,7 @@
 
 pub mod nrf52840;
 pub mod per_dname;
+pub mod ra4m1;
 pub mod rp2040;
 pub mod stm32f030;
 pub mod stm32f031;

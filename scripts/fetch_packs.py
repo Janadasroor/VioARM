@@ -158,6 +158,14 @@ PACKS: dict[str, dict[str, str]] = {
         "svd_file": "nrf52840.svd",
         "sha256": "da7c15ccf7f5323101ee5e4a17f10bbf9d1c504902c47fa9d8226fda42ed82b4",
     },
+    "ra4m1": {
+        "vendor": "Renesas",
+        "name": "RA4M1_DFP",
+        "version": "1.5.3",
+        "url": "https://raw.githubusercontent.com/arduino/ArduinoCore-renesas/1.5.3/svd/R7FA4M1AB.svd",
+        "svd_file": "R7FA4M1AB.svd",
+        "sha256": "16fa81c1541e01835142a65295a9ecc14d1983c0e40fb39da8eb01e80daa9059",
+    },
 }
 
 

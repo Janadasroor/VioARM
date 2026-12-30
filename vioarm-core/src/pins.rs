@@ -44,6 +44,10 @@ pub const PIN_BOARDS: &[&str] = &[
     "nano33ble",
     "feather_nrf52840",
     "nrf52840_dk",
+    "ra4m1",
+    "uno_r4",
+    "uno_r4_minima",
+    "uno_r4_wifi",
 ];
 
 /// Blue-Pill-class `stm32f103`: `PC13` is the board LED (`examples/blink.rs`
@@ -425,12 +429,34 @@ pub fn pin_labels(board: &str) -> Option<&'static [(&'static str, &'static str)]
         b"stm32l552" => Some(STM32L552_PINS),
         b"rp2040" | b"pico" => Some(RP2040_PINS),
         b"nrf52840" | b"nano33ble" | b"feather_nrf52840" | b"nrf52840_dk" => Some(NRF52840_PINS),
+        b"ra4m1" | b"uno_r4" | b"uno_r4_minima" | b"uno_r4_wifi" => Some(RA4M1_PINS),
         _ => None,
     }
 }
 /// Nordic nRF52840 (`nrf52840` / `nano33ble` / `feather_nrf52840` / `nrf52840_dk`):
 /// `P0.06/P0.08` UART0, `P0.13` LED1 / Nano 33 BLE LED_BUILTIN (co-sim `PA13`),
 /// `P1.15` Feather Red LED (co-sim `PC15`), `P0.02..P0.05` SAADC `AIN0..AIN3`.
+
+/// Renesas RA4M1 (`ra4m1` / `uno_r4` / `uno_r4_minima` / `uno_r4_wifi`):
+/// `P111` UNO R4 Minima `D13` / `LED_BUILTIN` (co-sim `PB11`), `P107` `D6` / `GTIOC0A`
+/// (co-sim `PB7`), `P301`/`P302` `D0`/`D1` `SCI2` UART, `P014` `A0` / `DAC12` `DA0`,
+/// `P000..P002` `A1..A3` `ADC140` `AN000..AN002`.
+const RA4M1_PINS: &[(&str, &str)] = &[
+    ("P000", "AN000"),
+    ("P001", "AN001"),
+    ("P002", "AN002"),
+    ("P014", "DA0_A0"),
+    ("P102", "D5_GTIOC2B"),
+    ("P103", "D4_GTIOC2A"),
+    ("P104", "D3_GTIOC1B"),
+    ("P105", "D2_GTIOC1A"),
+    ("P106", "D7_GTIOC0B"),
+    ("P107", "D6_GTIOC0A"),
+    ("P111", "D13_LED"),
+    ("P112", "D10_GTIOC3B"),
+    ("P301", "D0_SCI2_RX"),
+    ("P302", "D1_SCI2_TX"),
+];
 const NRF52840_PINS: &[(&str, &str)] = &[
     ("P0.02", "AIN0"),
     ("P0.03", "AIN1"),
