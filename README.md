@@ -19,10 +19,13 @@ validated instruction-by-instruction against `qemu-system-arm` (oracle versions
 - Exceptions: vector-table entry, EXC_RETURN (basic and FP-carrying), SVC,
   fault escalation to HardFault, lockup on double fault, PRIMASK, FAULTMASK,
   BASEPRI, and IT blocks.
-- Board models spanning STM32 and TI Tiva C (`tm4c123*`/`tm4c129*`): 45 SVD donors,
-  577 D-names, and 511 boards (plus a generic virtual board), covering SCB, NVIC,
-  SysTick, GPIO, RCC/SYSCTL, USART/UART, timers, EXTI, ADC/DAC, SPI/SSI, I2C, CAN/FDCAN,
-  USB, ETH/EMAC, flash controllers, and DMA/uDMA.
+- Board models spanning STM32, TI Tiva C (`tm4c123*`/`tm4c129*`), Raspberry Pi Pico
+  (`rp2040`/`pico`), Nordic nRF52840 (`nrf52840`/`nano33ble`/`feather_nrf52840`/`nrf52840_dk`),
+  and Arduino UNO R4 (`ra4m1`/`uno_r4`/`uno_r4_minima`/`uno_r4_wifi`): 48 SVD donors,
+  577 D-names, and 521 boards (plus a generic virtual board), covering SCB, NVIC,
+  SysTick, GPIO, RCC/SYSCTL/CLOCK/SYSTEM, USART/UART/SCI, timers/PWM/GPT/AGT, EXTI/GPIOTE/ICU,
+  ADC/SAADC/ADC140, DAC/DAC12, SPI/SPIM/QSPI, I2C/TWIM/IIC, CAN/FDCAN, USB, ETH/EMAC,
+  PPI, WDT/WATCHDOG, RTC, flash/XIP controllers, and DMA/uDMA/EasyDMA.
 - SPICE co-simulation (`vioarm-cosim` C ABI + VioMATRIXC XSPICE shim), with
   300 co-sim examples and Projects 1–13.
 - Opt-in translated-block JIT engine (`--features jit`, default off) backed by
@@ -37,7 +40,7 @@ validated instruction-by-instruction against `qemu-system-arm` (oracle versions
 | ------------------- | ----------------------------------------------------------------- |
 | `vioarm-core`       | Simulator core: CPU, memory, devices, loaders. No runtime deps.   |
 | `vioarm-svd`        | SVD-driven register-table code generation.                        |
-| `vioarm-svd-tables` | Generated register/peripheral tables for all 45 SVD donors.       |
+| `vioarm-svd-tables` | Generated register/peripheral tables for all 48 SVD donors.       |
 | `vioarm-jit-call`   | Trampoline helper crate for the opt-in translated-block JIT.      |
 | `vioarm-cosim`      | C ABI / XSPICE co-simulation bridge for VioMATRIXC.               |
 | `vioarm-cli`        | CLI runner: `run`, `record`, `replay`, `trace`, `benchmark`, `info`, `boards`, `docs`, `debug`, `gdb`. |

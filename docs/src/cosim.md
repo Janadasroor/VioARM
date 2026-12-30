@@ -101,3 +101,11 @@ legacy `cosim/tests/run.py` C++ shim runner):
   `target/release`).
 - **Invalid pin specs:** `Cosim_setup` rejects malformed pin tokens in
   `lib_args` instead of silently shifting SPICE node indices.
+
+## Non-STM32 Board Co-Simulation (RP2040, nRF52840, RA4M1)
+
+Live ELF and Intel HEX VioMATRIXC SPICE co-simulation tests are included in `vioarm-cosim/shim/`:
+
+- **Raspberry Pi Pico (`rp2040` / `pico`)** — `test_rp2040_pico_cosim.py`: 125 MHz `PLL_SYS`, `ADC0` (`vioarm_adc0`) → 20 kHz `PWM` (`PA0`/`GP0`) → RC low-pass filter + `GP25` onboard LED (`PB9`). Pin mapping: `PA0..15 = GP0..15`, `PB0..13 = GP16..29`.
+- **Nordic nRF52840 (`nrf52840` / `nano33ble` / `feather_nrf52840` / `nrf52840_dk`)** — `test_nrf52840_cosim.py`: 64 MHz `HFXO`, `TIMER0` 100 µs ISR + `WFI`, EasyDMA `SAADC` (`AIN0`/`vioarm_adc0`) → EasyDMA `PWM0` (`PA0`/`P0.00`) → RC filter + `P0.13` (`PA13`) & `P1.15` (`PC15`) LEDs. Pin mapping: `PA = P0.0..15`, `PB = P0.16..31`, `PC = P1.0..15`.
+- **Arduino UNO R4 (`ra4m1` / `uno_r4` / `uno_r4_minima` / `uno_r4_wifi`)** — `test_ra4m1_uno_r4_cosim.py`: 48 MHz `HOCO`, SysTick 100 µs ISR + `WFI`, 14-bit `ADC140` (`AN000`/`vioarm_adc0`) → `GPT320` 20 kHz PWM (`PB7`/`P107`/`D6`) → RC filter + `D13`/`P111` (`PB11`) LED + 12-bit `DAC12` (`A0`/`P014`/`vioarm_dac0`). Pin mapping: `PA = PORT0`, `PB = PORT1`, `PC = PORT3`, `PD = PORT4`.

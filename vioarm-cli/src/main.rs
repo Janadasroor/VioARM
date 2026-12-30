@@ -25,7 +25,7 @@ enum TraceFormat {
     Vcd,
 }
 
-/// The concrete boards the CLI can boot (45 SVD tables + 577 Dnames via core_only, 13 full).
+/// The concrete boards the CLI can boot (48 SVD tables + 577 Dnames via core_only, 13 full).
 #[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
 enum Board {
     Virtual,
@@ -1766,7 +1766,7 @@ enum Commands {
     },
     /// Show image layout (segments, entry)
     Info { image: PathBuf },
-    /// List all boards (45 SVD tables + 577 Dnames)
+    /// List all boards (48 SVD tables + 577 Dnames)
     Boards {
         /// Print the pin-label catalog instead (one board, or every table
         /// with `--pins all`): `PA9: USART1_TX` default-AF labels for HIL
@@ -1815,7 +1815,7 @@ fn banner() {
     );
     println!(
         "{}",
-        "  boards: 45 SVD → 577 Dnames | periphs: 584 | 2050+ core/JIT tests".dimmed()
+        "  boards: 48 SVD → 577 Dnames, 521 boards | periphs: 584 | 2050+ core/JIT tests".dimmed()
     );
 }
 
@@ -2851,6 +2851,9 @@ const DOC_TOPICS: &[&str] = &[
     "sdio",
     "fmc",
     "h7",
+    "rp2040",
+    "nrf52840",
+    "ra4m1",
     "run",
     "trace",
     "record",
@@ -2906,7 +2909,7 @@ fn docs_topic(topic: Option<String>) {
             );
             println!("{}", format!("topics: {}", DOC_TOPICS.join(" ")).dimmed());
             println!(
-                "  {} — 45 SVD → 577 Dnames, 584 union periphs",
+                "  {} — 48 SVD → 577 Dnames, 521 boards, 584 union periphs",
                 "boards".bright_green()
             );
             println!(
@@ -2918,16 +2921,17 @@ fn docs_topic(topic: Option<String>) {
                 "arch".bright_green()
             );
             println!("  {} — C ABI version/snapshots/introspection/memory/catalog (see docs/src/embedding.md)", "embedding".bright_green());
-            println!("  {} — VioMATRIXC XSPICE shim (ADC0..15, DAC0..1, VDD BOR), 300 examples + Projects 1-13 (see docs/src/cosim.md)", "cosim".bright_green());
+            println!("  {} — VioMATRIXC XSPICE shim (ADC0..15, DAC0..1, VDD BOR), 300 examples + Projects 1-13 + RP2040/nRF52840/RA4M1 (see docs/src/cosim.md)", "cosim".bright_green());
+            println!("  {} — Raspberry Pi Pico (rp2040/pico), Nordic nRF52840 (nano33ble/feather_nrf52840/nrf52840_dk), Arduino UNO R4 (ra4m1/uno_r4_minima/uno_r4_wifi)", "non-stm32".bright_green());
             println!(
-                "  {} — run `vioarm boards` for 26 full board tables (45 SVD donors → 577 Dnames), `vioarm run <hex> --board stm32h743`",
+                "  {} — run `vioarm boards` for 29 full board tables (48 SVD donors → 577 Dnames, 521 boards), `vioarm run <hex> --board stm32h743`",
                 "quick".bright_yellow()
             );
         }
         "boards" => {
             println!(
                 "{}",
-                "Boards — 26 full board tables (45 SVD donors → 577 Dnames) (vioarm-core/src/board.rs:14883)"
+                "Boards — 29 full board tables (48 SVD donors → 577 Dnames, 521 boards) (vioarm-core/src/board.rs:14883)"
                     .bright_cyan()
                     .bold()
             );
@@ -3610,7 +3614,7 @@ fn main() {
                 banner();
                 println!(
                     "{}",
-                    "Boards — 26 full board tables (45 SVD donors → 577 Dnames)".bright_cyan().bold()
+                    "Boards — 29 full board tables (48 SVD donors → 577 Dnames, 521 boards)".bright_cyan().bold()
                 );
                 for (name, peris) in board::all_chip_tables() {
                     println!(
