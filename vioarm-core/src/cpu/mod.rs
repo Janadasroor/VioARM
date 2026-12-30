@@ -4457,7 +4457,8 @@ impl<B: PeripheralBus> Core<B> {
                 } else {
                     base
                 };
-                if start & 7 != 0 {
+                // ARMv7-M/v8-M VLDM/VSTM/VPUSH/VPOP require word (4-byte) alignment, not 8-byte.
+                if start & 3 != 0 {
                     return self.data_fault(start, pc);
                 }
                 if !self.mpu_allows(
