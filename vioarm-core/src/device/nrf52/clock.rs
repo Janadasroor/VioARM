@@ -21,8 +21,10 @@ const TASKS_HFCLKSTART: u32 = 0x000;
 const TASKS_HFCLKSTOP: u32 = 0x004;
 const TASKS_LFCLKSTART: u32 = 0x008;
 const TASKS_LFCLKSTOP: u32 = 0x00C;
+const TASKS_CAL: u32 = 0x010;
 const EVENTS_HFCLKSTARTED: u32 = 0x100;
 const EVENTS_LFCLKSTARTED: u32 = 0x104;
+const EVENTS_DONE: u32 = 0x10C;
 const INTENSET: u32 = 0x304;
 const INTENCLR: u32 = 0x308;
 const RESETREAS: u32 = 0x400;
@@ -47,6 +49,7 @@ pub struct Nrf52ClockPower {
     lfclk_src_copy: u32,
     ev_hfclk_started: u32,
     ev_lfclk_started: u32,
+    ev_done: u32,
     inten: u32,
     resetreas: u32,
     dcdcen: u32,
@@ -72,6 +75,7 @@ impl Nrf52ClockPower {
             lfclk_src_copy: 0,
             ev_hfclk_started: 0,
             ev_lfclk_started: 0,
+            ev_done: 0,
             inten: 0,
             resetreas: 0,
             dcdcen: 0,
@@ -82,6 +86,7 @@ impl Nrf52ClockPower {
         match reg {
             EVENTS_HFCLKSTARTED => self.ev_hfclk_started,
             EVENTS_LFCLKSTARTED => self.ev_lfclk_started,
+            EVENTS_DONE => self.ev_done,
             INTENSET | INTENCLR => self.inten,
             RESETREAS => self.resetreas,
             HFCLKRUN => u32::from(self.hfclk_xtal),
@@ -139,6 +144,14 @@ impl Peripheral for Nrf52ClockPower {
                     self.lfclk_running = false;
                 }
             }
+            TASKS_CAL => {
+                if shift == 0 && (val & 1) != 0 {
+                    self.ev_done = 1;
+                }
+            }
+            EVENTS_DONE => {
+                self.ev_done = merge_byte(self.ev_done, val, shift) & 1;
+            }
             EVENTS_HFCLKSTARTED => {
                 self.ev_hfclk_started = merge_byte(self.ev_hfclk_started, val, shift) & 1;
             }
@@ -179,7 +192,9 @@ impl InterruptSource for Nrf52ClockPower {
     }
 
     fn pending(&self) -> u32 {
-        let raw = (self.ev_hfclk_started & 1) | ((self.ev_lfclk_started & 1) << 1);
+        let raw = (self.ev_hfclk_started & 1)
+            | ((self.ev_lfclk_started & 1) << 1)
+            | ((self.ev_done & 1) << 3);
         u32::from((raw & self.inten) != 0)
     }
 }

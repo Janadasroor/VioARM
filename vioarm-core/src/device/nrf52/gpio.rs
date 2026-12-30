@@ -37,8 +37,14 @@ pub struct Nrf52GpioState {
     pub pwm_out: [u32; 2],
     /// GPIOTE `CONFIG[0..7]`.
     pub gpiote_cfg: [u32; 8],
+    /// `P0.LATCH` / `P1.LATCH` (W1C) set when `PIN_CNF.SENSE` matches.
+    pub latch: [u32; 2],
+    /// `P0.DETECTMODE` / `P1.DETECTMODE`.
+    pub detectmode: [u32; 2],
     /// GPIOTE `EVENTS_IN[0..7]`.
     pub gpiote_ev_in: [u32; 8],
+    /// GPIOTE `EVENTS_PORT` (`0x17C`).
+    pub gpiote_ev_port: u32,
     /// Previous effective input state for GPIOTE edge detection.
     prev_in: [u32; 2],
 }
@@ -60,8 +66,11 @@ impl Nrf52GpioState {
             pin_cnf: [PIN_CNF_RESET; NUM_GPIOS],
             pwm_en: [0; 2],
             pwm_out: [0; 2],
+            latch: [0; 2],
+            detectmode: [0; 2],
             gpiote_cfg: [0; 8],
             gpiote_ev_in: [0; 8],
+            gpiote_ev_port: 0,
             prev_in: [0; 2],
         }
     }
@@ -191,6 +200,20 @@ impl Nrf52GpioState {
                 self.gpiote_ev_in[ch] = 1;
             }
         }
+        // Evaluate PIN_CNF.SENSE[17:16] (2=High, 3=Low) -> LATCH + GPIOTE.EVENTS_PORT
+        for pin in 0..NUM_GPIOS {
+            let sense = (self.pin_cnf[pin] >> 16) & 3;
+            if sense < 2 {
+                continue;
+            }
+            let port = pin / 32;
+            let bit = 1u32 << (pin % 32);
+            let high = (cur[port] & bit) != 0;
+            if (sense == 2 && high) || (sense == 3 && !high) {
+                self.latch[port] |= bit;
+                self.gpiote_ev_port = 1;
+            }
+        }
     }
 }
 
@@ -205,6 +228,8 @@ const OFF_IN: u32 = 0x510;
 const OFF_DIR: u32 = 0x514;
 const OFF_DIRSET: u32 = 0x518;
 const OFF_DIRCLR: u32 = 0x51C;
+const OFF_LATCH: u32 = 0x520;
+const OFF_DETECTMODE: u32 = 0x524;
 const OFF_PIN_CNF_BASE: u32 = 0x700;
 
 /// Nordic nRF52840 GPIO port (`P0` or `P1`).
@@ -266,6 +291,8 @@ impl Peripheral for Nrf52GpioPort {
             OFF_OUT | OFF_OUTSET | OFF_OUTCLR => st.out[self.port],
             OFF_IN => st.in_word(self.port),
             OFF_DIR | OFF_DIRSET | OFF_DIRCLR => st.dir[self.port],
+            OFF_LATCH => st.latch[self.port],
+            OFF_DETECTMODE => st.detectmode[self.port],
             r if (OFF_PIN_CNF_BASE..OFF_PIN_CNF_BASE + count * 4).contains(&r) => {
                 let pin = ((r - OFF_PIN_CNF_BASE) / 4) as usize;
                 st.pin_cnf[self.port * 32 + pin]
@@ -325,6 +352,12 @@ impl Peripheral for Nrf52GpioPort {
                         st.pin_cnf[self.port * 32 + i] &= !1;
                     }
                 }
+            }
+            OFF_LATCH => {
+                st.latch[self.port] &= !lane;
+            }
+            OFF_DETECTMODE => {
+                st.detectmode[self.port] = merge_byte(st.detectmode[self.port], val, shift) & 1;
             }
             r if (OFF_PIN_CNF_BASE..OFF_PIN_CNF_BASE + count * 4).contains(&r) => {
                 let pin = ((r - OFF_PIN_CNF_BASE) / 4) as usize;
@@ -426,6 +459,7 @@ impl Peripheral for Nrf52Gpiote {
         let st = self.state.lock().unwrap();
         let word = match reg {
             r if (0x100..0x120).contains(&r) => st.gpiote_ev_in[((r - 0x100) / 4) as usize],
+            0x17C => st.gpiote_ev_port,
             0x304 | 0x308 => self.inten,
             r if (0x510..0x530).contains(&r) => st.gpiote_cfg[((r - 0x510) / 4) as usize],
             _ => 0,
@@ -479,6 +513,7 @@ impl Peripheral for Nrf52Gpiote {
                 let ch = ((r - 0x100) / 4) as usize;
                 st.gpiote_ev_in[ch] = merge_byte(st.gpiote_ev_in[ch], val, shift) & 1;
             }
+            0x17C => st.gpiote_ev_port = merge_byte(st.gpiote_ev_port, val, shift) & 1,
             0x304 => self.inten |= lane,
             0x308 => self.inten &= !lane,
             r if (0x510..0x530).contains(&r) => {
@@ -544,6 +579,9 @@ impl InterruptSource for Nrf52Gpiote {
             if st.gpiote_ev_in[ch] != 0 {
                 raw |= 1u32 << ch;
             }
+        }
+        if st.gpiote_ev_port != 0 {
+            raw |= 1 << 31;
         }
         u32::from((raw & self.inten) != 0)
     }

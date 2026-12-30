@@ -14925,13 +14925,17 @@ pub const NRF52840_RAM_LEN: u32 = 0x0004_0000;
 pub fn nrf52840() -> BoardMemory {
     use crate::device::nrf52::{
         clock::Nrf52ClockPower,
+        ficr::Nrf52Ficr,
         gpio::{Nrf52GpioPort, Nrf52GpioState, Nrf52Gpiote},
+        ppi::Nrf52Ppi,
         pwm::Nrf52Pwm,
         rng_nvmc::{Nrf52Nvmc, Nrf52Rng},
         rtc::Nrf52Rtc,
         saadc::Nrf52Saadc,
+        serial::Nrf52Serial,
         timer::Nrf52Timer,
         uart::Nrf52Uart,
+        wdt::Nrf52Wdt,
     };
     use crate::device::svd::nrf52840::PERIPHERALS;
     use crate::device::svd::{NoBehavior, RegisterFile};
@@ -14988,9 +14992,35 @@ pub fn nrf52840() -> BoardMemory {
     }
     mem.attach(Box::new(Nrf52Rng::new()));
     mem.attach(Box::new(Nrf52Nvmc::new()));
+    mem.attach(Box::new(Nrf52Ficr::new()));
+    mem.attach(Box::new(Nrf52Ppi::new(dma_mailbox.clone())));
+    let wdg_flag = Arc::new(Mutex::new(false));
+    mem.set_watchdog_reset(wdg_flag.clone());
+    mem.attach(Box::new(Nrf52Wdt::new(wdg_flag)));
+    for (base, irq, name, allow_twim) in [
+        (0x4000_3000u32, 3u8, "spim0", true),
+        (0x4000_4000, 4, "spim1", true),
+        (0x4002_3000, 35, "spim2", false),
+        (0x4002_F000, 47, "spim3", false),
+    ] {
+        mem.attach(Box::new(Nrf52Serial::new(
+            base,
+            irq,
+            name,
+            allow_twim,
+            dma_mailbox.clone(),
+        )));
+    }
 
     let mut mounted_bases: HashSet<u32> = [
+        0x1000_0000, // FICR
         0x4000_0000, // CLOCK / POWER / APPROTECT
+        0x4000_3000, // SPIM0 / TWIM0
+        0x4000_4000, // SPIM1 / TWIM1
+        0x4001_0000, // WDT
+        0x4001_F000, // PPI
+        0x4002_3000, // SPIM2
+        0x4002_F000, // SPIM3
         0x4000_2000, // UART0 / UARTE0
         0x4000_6000, // GPIOTE
         0x4000_7000, // SAADC

@@ -8,13 +8,17 @@
 //! match the nRF52840 Product Specification v1.11.
 
 pub mod clock;
+pub mod ficr;
 pub mod gpio;
+pub mod ppi;
 pub mod pwm;
 pub mod rng_nvmc;
 pub mod rtc;
 pub mod saadc;
+pub mod serial;
 pub mod timer;
 pub mod uart;
+pub mod wdt;
 
 /// Helper to merge a single byte into a 32-bit little-endian register word.
 #[inline]

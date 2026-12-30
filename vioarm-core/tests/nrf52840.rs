@@ -196,3 +196,149 @@ fn nrf52840_boots_cortex_m4f_image_from_flash_0x0() {
     let _ = m.run(16);
     assert_eq!(m.core.regs.r[0], 77);
 }
+
+const FICR_BASE: u32 = 0x1000_0000;
+const SPIM0_BASE: u32 = 0x4000_3000;
+const WDT_BASE: u32 = 0x4001_0000;
+const PPI_BASE: u32 = 0x4001_F000;
+
+#[test]
+fn nrf52840_spim0_and_twim0_easydma() {
+    let mut mem = board::nrf52840();
+
+    // 1. SPIM0 EasyDMA TX+RX (ENABLE = 7)
+    let tx_buf = 0x2000_0400u32;
+    let rx_buf = 0x2000_0420u32;
+    for (i, &b) in b"SPI".iter().enumerate() {
+        mem.write(tx_buf + i as u32, b).unwrap();
+    }
+    let spim0 = mem
+        .devices_mut()
+        .iter_mut()
+        .find(|d| d.name() == "spim0")
+        .expect("spim0 attached");
+    spim0.drive_inputs(0xAA);
+    spim0.drive_inputs(0xBB);
+
+    write32(&mut mem, SPIM0_BASE + 0x5C0, 0xFF); // ORC = 0xFF
+    write32(&mut mem, SPIM0_BASE + 0x544, tx_buf);
+    write32(&mut mem, SPIM0_BASE + 0x548, 3);
+    write32(&mut mem, SPIM0_BASE + 0x534, rx_buf);
+    write32(&mut mem, SPIM0_BASE + 0x538, 3);
+    write32(&mut mem, SPIM0_BASE + 0x500, 7); // ENABLE = SPIM
+    write32(&mut mem, SPIM0_BASE + 0x010, 1); // TASKS_START
+    mem.tick_by(8);
+    assert_eq!(read32(&mut mem, SPIM0_BASE + 0x118), 1); // EVENTS_END
+    assert_eq!(mem.read(rx_buf).unwrap(), 0xAA);
+    assert_eq!(mem.read(rx_buf + 1).unwrap(), 0xBB);
+    assert_eq!(mem.read(rx_buf + 2).unwrap(), 0xFF); // ORC fallback
+    let spim0 = mem
+        .devices_mut()
+        .iter_mut()
+        .find(|d| d.name() == "spim0")
+        .expect("spim0 attached");
+    assert_eq!(spim0.drain_output(), b"SPI");
+
+    // 2. TWIM0 EasyDMA write+read via SHORTS (LASTTX_STARTRX | LASTRX_STOP)
+    spim0.drive_inputs(0x42);
+    write32(&mut mem, tx_buf, 0x0000_0099);
+    write32(&mut mem, SPIM0_BASE + 0x588, 0x48); // ADDRESS
+    write32(&mut mem, SPIM0_BASE + 0x544, tx_buf);
+    write32(&mut mem, SPIM0_BASE + 0x548, 1);
+    write32(&mut mem, SPIM0_BASE + 0x534, rx_buf);
+    write32(&mut mem, SPIM0_BASE + 0x538, 1);
+    write32(&mut mem, SPIM0_BASE + 0x200, (1 << 7) | (1 << 12)); // LASTTX_STARTRX | LASTRX_STOP
+    write32(&mut mem, SPIM0_BASE + 0x500, 6); // ENABLE = TWIM
+    write32(&mut mem, SPIM0_BASE + 0x008, 1); // TASKS_STARTTX
+    mem.tick_by(8);
+    assert_eq!(read32(&mut mem, SPIM0_BASE + 0x104), 1); // EVENTS_STOPPED
+    assert_eq!(mem.read(rx_buf).unwrap(), 0x42);
+}
+
+#[test]
+fn nrf52840_ppi_timer0_to_gpiote_wdt_and_ficr() {
+    let mut m = Machine::for_mem("nrf52840", board::nrf52840());
+
+    // 1. FICR factory identity
+    assert_eq!(read32(m.core.mem(), FICR_BASE + 0x100), 0x0005_2840);
+    assert_eq!(read32(m.core.mem(), FICR_BASE + 0x10C), 256);
+    assert_eq!(read32(m.core.mem(), FICR_BASE + 0x110), 1024);
+    assert_eq!(read32(m.core.mem(), FICR_BASE + 0x010), 4096);
+
+    // 2. PPI: wire TIMER0.EVENTS_COMPARE[0] -> GPIOTE.TASKS_SET[0] (P0.14)
+    write32(m.core.mem(), GPIOTE_BASE + 0x510, 3 | (14 << 8)); // MODE=Task, P0.14, OUTINIT=0
+    assert_eq!(m.gpio_pin(0, 14), Some((GpioPinMode::OutputPushPull, false)));
+    write32(m.core.mem(), PPI_BASE + 0x510, TIMER0_BASE + 0x140); // CH0.EEP
+    write32(m.core.mem(), PPI_BASE + 0x514, GPIOTE_BASE + 0x030); // CH0.TEP = TASKS_SET[0]
+    write32(m.core.mem(), PPI_BASE + 0x504, 1); // CHENSET bit 0
+    write32(m.core.mem(), TIMER0_BASE + 0x510, 4); // 1 MHz
+    write32(m.core.mem(), TIMER0_BASE + 0x540, 10); // CC[0] = 10 us
+    write32(m.core.mem(), TIMER0_BASE + 0x000, 1); // TASKS_START
+    m.core.mem().tick_by(640); // 10 us -> TIMER0 EVENTS_COMPARE[0]=1, PPI samples EEP
+    m.core.mem().tick_by(4); // PPI delivers TEP write -> GPIOTE sets P0.14 high!
+    assert_eq!(m.gpio_pin(0, 14), Some((GpioPinMode::OutputPushPull, true)));
+
+    // 3. WDT: CRV=2, RR0 reload prevents timeout, then let it time out
+    write32(m.core.mem(), WDT_BASE + 0x504, 2); // CRV = 2 -> 3 LFCLK ticks
+    write32(m.core.mem(), WDT_BASE + 0x000, 1); // TASKS_START
+    assert_eq!(read32(m.core.mem(), WDT_BASE + 0x400), 1);
+    m.core.mem().tick_by(4_000);
+    assert_eq!(read32(m.core.mem(), WDT_BASE + 0x100), 0);
+    write32(m.core.mem(), WDT_BASE + 0x600, 0x6E52_4635); // reload RR[0]
+    m.core.mem().tick_by(4_000);
+    assert_eq!(read32(m.core.mem(), WDT_BASE + 0x100), 0);
+    m.core.mem().tick_by(4_000);
+    assert_eq!(read32(m.core.mem(), WDT_BASE + 0x100), 1);
+}
+
+#[test]
+fn nrf52840_datasheet_audit_regressions() {
+    let mut m = Machine::for_mem("nrf52840", board::nrf52840());
+
+    // 1. CLOCK TASKS_CAL -> EVENTS_DONE
+    write32(m.core.mem(), CLOCK_BASE + 0x010, 1);
+    assert_eq!(read32(m.core.mem(), CLOCK_BASE + 0x10C), 1);
+
+    // 2. P0 SENSE=High -> P0.LATCH + GPIOTE.EVENTS_PORT
+    write32(m.core.mem(), P0_BASE + 0x700 + 5 * 4, 2 << 16);
+    assert!(m.gpio_drive(0, 1 << 5));
+    assert_ne!(read32(m.core.mem(), P0_BASE + 0x520) & (1 << 5), 0);
+    assert_eq!(read32(m.core.mem(), GPIOTE_BASE + 0x17C), 1);
+    write32(m.core.mem(), P0_BASE + 0x520, 1 << 5);
+    assert_eq!(read32(m.core.mem(), P0_BASE + 0x520) & (1 << 5), 0);
+
+    // 3. RTC EVTENSET / EVTENCLR
+    write32(m.core.mem(), RTC0_BASE + 0x344, 1 << 16);
+    assert_eq!(read32(m.core.mem(), RTC0_BASE + 0x340), 1 << 16);
+    write32(m.core.mem(), RTC0_BASE + 0x348, 1 << 16);
+    assert_eq!(read32(m.core.mem(), RTC0_BASE + 0x340), 0);
+
+    // 4. PWM UpAndDown (MODE=1): TOP=10 -> full period = 20 ticks (80 CPU cycles)
+    let pwm_buf = 0x2000_0600u32;
+    write32(m.core.mem(), pwm_buf, 5);
+    write32(m.core.mem(), PWM0_BASE + 0x560, 1);
+    write32(m.core.mem(), PWM0_BASE + 0x504, 1); // MODE = UpAndDown
+    write32(m.core.mem(), PWM0_BASE + 0x508, 10);
+    write32(m.core.mem(), PWM0_BASE + 0x520, pwm_buf);
+    write32(m.core.mem(), PWM0_BASE + 0x524, 1);
+    write32(m.core.mem(), PWM0_BASE + 0x500, 1);
+    write32(m.core.mem(), PWM0_BASE + 0x008, 1);
+    m.core.mem().tick_by(48); // 12 ticks: not yet wrapped
+    assert_eq!(read32(m.core.mem(), PWM0_BASE + 0x118), 0);
+    m.core.mem().tick_by(32); // +8 ticks = 20 ticks -> wraps!
+    assert_eq!(read32(m.core.mem(), PWM0_BASE + 0x118), 1);
+
+    // 5. SAADC CH[0].LIMIT -> EVENTS_CH[0].LIMITH
+    assert!(m.adc_inject_mv(0, 2640)); // ~3276 at 12-bit
+    let adc_buf = 0x2000_0620u32;
+    write32(m.core.mem(), SAADC_BASE + 0x500, 1);
+    write32(m.core.mem(), SAADC_BASE + 0x5F0, 2);
+    write32(m.core.mem(), SAADC_BASE + 0x510, 1);
+    write32(m.core.mem(), SAADC_BASE + 0x51C, (3000 << 16) | 100);
+    write32(m.core.mem(), SAADC_BASE + 0x62C, adc_buf);
+    write32(m.core.mem(), SAADC_BASE + 0x630, 1);
+    write32(m.core.mem(), SAADC_BASE + 0x000, 1);
+    write32(m.core.mem(), SAADC_BASE + 0x004, 1);
+    m.core.mem().tick_by(4);
+    assert_eq!(read32(m.core.mem(), SAADC_BASE + 0x118), 1);
+}

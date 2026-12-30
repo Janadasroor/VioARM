@@ -68,6 +68,8 @@ pub struct Nrf52Saadc {
     ev_resultdone: u32,
     ev_calibratedone: u32,
     ev_stopped: u32,
+    ev_ch_limith: [u32; 8],
+    ev_ch_limitl: [u32; 8],
     started: bool,
 }
 
@@ -98,6 +100,8 @@ impl Nrf52Saadc {
             ev_resultdone: 0,
             ev_calibratedone: 0,
             ev_stopped: 0,
+            ev_ch_limith: [0; 8],
+            ev_ch_limitl: [0; 8],
             started: false,
         }
     }
@@ -131,6 +135,15 @@ impl Nrf52Saadc {
                 0
             };
             let sample = self.scale_code12(code12);
+            let s_val = sample as i16;
+            let lim_l = (self.ch_limit[ch] & 0xFFFF) as i16;
+            let lim_h = ((self.ch_limit[ch] >> 16) & 0xFFFF) as i16;
+            if s_val >= lim_h {
+                self.ev_ch_limith[ch] = 1;
+            }
+            if s_val <= lim_l {
+                self.ev_ch_limitl[ch] = 1;
+            }
             self.dma_stage[slot] = sample;
             let dst = self.result_ptr.wrapping_add(self.result_amount * 2);
             let src = BASE + DMA_STAGE_BASE + (slot as u32) * 2;
@@ -173,6 +186,14 @@ impl Peripheral for Nrf52Saadc {
             EVENTS_RESULTDONE => self.ev_resultdone,
             EVENTS_CALIBRATEDONE => self.ev_calibratedone,
             EVENTS_STOPPED => self.ev_stopped,
+            r if (0x118..0x158).contains(&r) => {
+                let ch = ((r - 0x118) / 8) as usize;
+                if ((r - 0x118) & 4) == 0 {
+                    self.ev_ch_limith[ch]
+                } else {
+                    self.ev_ch_limitl[ch]
+                }
+            }
             INTEN | INTENSET | INTENCLR => self.inten,
             STATUS => 0,
             ENABLE => self.enable,
@@ -226,6 +247,14 @@ impl Peripheral for Nrf52Saadc {
                 self.ev_calibratedone = merge_byte(self.ev_calibratedone, val, shift) & 1
             }
             EVENTS_STOPPED => self.ev_stopped = merge_byte(self.ev_stopped, val, shift) & 1,
+            r if (0x118..0x158).contains(&r) => {
+                let ch = ((r - 0x118) / 8) as usize;
+                if ((r - 0x118) & 4) == 0 {
+                    self.ev_ch_limith[ch] = merge_byte(self.ev_ch_limith[ch], val, shift) & 1;
+                } else {
+                    self.ev_ch_limitl[ch] = merge_byte(self.ev_ch_limitl[ch], val, shift) & 1;
+                }
+            }
             INTEN => self.inten = merge_byte(self.inten, val, shift),
             INTENSET => self.inten |= lane,
             INTENCLR => self.inten &= !lane,

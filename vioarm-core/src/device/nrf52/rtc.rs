@@ -14,6 +14,9 @@ const EVENTS_OVRFLW: u32 = 0x104;
 const EVENTS_COMPARE_BASE: u32 = 0x140;
 const INTENSET: u32 = 0x304;
 const INTENCLR: u32 = 0x308;
+const EVTEN: u32 = 0x340;
+const EVTENSET: u32 = 0x344;
+const EVTENCLR: u32 = 0x348;
 const COUNTER: u32 = 0x504;
 const PRESCALER: u32 = 0x508;
 const CC_BASE: u32 = 0x540;
@@ -34,6 +37,7 @@ pub struct Nrf52Rtc {
     prescaler: u32,
     frac_cycles: u64,
     inten: u32,
+    evten: u32,
     cc: [u32; 4],
     ev_tick: u32,
     ev_ovrflw: u32,
@@ -54,6 +58,7 @@ impl Nrf52Rtc {
             prescaler: 0,
             frac_cycles: 0,
             inten: 0,
+            evten: 0,
             cc: [0; 4],
             ev_tick: 0,
             ev_ovrflw: 0,
@@ -78,6 +83,7 @@ impl Peripheral for Nrf52Rtc {
                 self.ev_compare[((r - EVENTS_COMPARE_BASE) / 4) as usize]
             }
             INTENSET | INTENCLR => self.inten,
+            EVTEN | EVTENSET | EVTENCLR => self.evten,
             COUNTER => self.counter & COUNTER_MASK,
             PRESCALER => self.prescaler & 0x0FFF,
             r if (CC_BASE..CC_BASE + 16).contains(&r) => self.cc[((r - CC_BASE) / 4) as usize],
@@ -109,6 +115,9 @@ impl Peripheral for Nrf52Rtc {
             }
             INTENSET => self.inten |= lane,
             INTENCLR => self.inten &= !lane,
+            EVTEN => self.evten = merge_byte(self.evten, val, shift),
+            EVTENSET => self.evten |= lane,
+            EVTENCLR => self.evten &= !lane,
             PRESCALER => self.prescaler = merge_byte(self.prescaler, val, shift) & 0x0FFF,
             r if (CC_BASE..CC_BASE + 16).contains(&r) => {
                 let idx = ((r - CC_BASE) / 4) as usize;

@@ -66,6 +66,7 @@ pub struct Nrf52Pwm {
     compare: [u16; 4],
     running: bool,
     counter: u32,
+    counting_down: bool,
     frac_cycles: u64,
     ev_stopped: u32,
     ev_seqstarted: [u32; 2],
@@ -105,6 +106,7 @@ impl Nrf52Pwm {
             compare: [0; 4],
             running: false,
             counter: 0,
+            counting_down: false,
             frac_cycles: 0,
             ev_stopped: 0,
             ev_seqstarted: [0; 2],
@@ -295,11 +297,33 @@ impl Peripheral for Nrf52Pwm {
         if steps == 0 {
             return;
         }
-        let sum = u64::from(self.counter).saturating_add(steps);
-        if sum >= top {
-            self.ev_periodend = 1;
+        if (self.mode & 1) != 0 {
+            let full_period = 2 * top;
+            let phase = if self.counting_down {
+                full_period.saturating_sub(u64::from(self.counter).min(top))
+            } else {
+                u64::from(self.counter).min(top)
+            };
+            let next_phase = phase.saturating_add(steps);
+            if next_phase >= full_period {
+                self.ev_periodend = 1;
+            }
+            let rem = next_phase % full_period;
+            if rem <= top {
+                self.counting_down = false;
+                self.counter = rem as u32;
+            } else {
+                self.counting_down = true;
+                self.counter = (full_period - rem) as u32;
+            }
+        } else {
+            self.counting_down = false;
+            let sum = u64::from(self.counter).saturating_add(steps);
+            if sum >= top {
+                self.ev_periodend = 1;
+            }
+            self.counter = (sum % top) as u32;
         }
-        self.counter = (sum % top) as u32;
         self.update_pins();
     }
 
@@ -318,6 +342,7 @@ impl Peripheral for Nrf52Pwm {
         self.compare = [0; 4];
         self.running = false;
         self.counter = 0;
+        self.counting_down = false;
         self.frac_cycles = 0;
         self.ev_stopped = 0;
         self.ev_seqstarted = [0; 2];
