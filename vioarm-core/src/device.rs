@@ -58,6 +58,40 @@ pub trait Peripheral: Send {
     /// `BusError::Reserved` for an address the device does not service.
     fn write(&mut self, addr: u32, val: u8) -> Result<(), BusError>;
 
+    /// Handle a 16-bit halfword read inside one of `ranges()`. Defaults to
+    /// two little-endian byte reads; width-sensitive peripherals (e.g. Renesas
+    /// RA4M1 PORT/PFS halfword aliases) may override this directly.
+    fn read_u16(&mut self, addr: u32) -> Result<u16, BusError> {
+        let lo = self.read(addr)?;
+        let hi = self.read(addr.wrapping_add(1))?;
+        Ok(u16::from_le_bytes([lo, hi]))
+    }
+
+    /// Handle a 16-bit halfword write inside one of `ranges()`.
+    fn write_u16(&mut self, addr: u32, val: u16) -> Result<(), BusError> {
+        let [lo, hi] = val.to_le_bytes();
+        self.write(addr, lo)?;
+        self.write(addr.wrapping_add(1), hi)
+    }
+
+    /// Handle a 32-bit word read inside one of `ranges()`.
+    fn read_u32(&mut self, addr: u32) -> Result<u32, BusError> {
+        let b0 = self.read(addr)?;
+        let b1 = self.read(addr.wrapping_add(1))?;
+        let b2 = self.read(addr.wrapping_add(2))?;
+        let b3 = self.read(addr.wrapping_add(3))?;
+        Ok(u32::from_le_bytes([b0, b1, b2, b3]))
+    }
+
+    /// Handle a 32-bit word write inside one of `ranges()`.
+    fn write_u32(&mut self, addr: u32, val: u32) -> Result<(), BusError> {
+        let [b0, b1, b2, b3] = val.to_le_bytes();
+        self.write(addr, b0)?;
+        self.write(addr.wrapping_add(1), b1)?;
+        self.write(addr.wrapping_add(2), b2)?;
+        self.write(addr.wrapping_add(3), b3)
+    }
+
     /// Restore the post-reset state. The no-op default suits stateless
     /// devices, or those whose registers are all reset by a bus write.
     fn reset(&mut self) {}

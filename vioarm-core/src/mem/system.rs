@@ -1389,6 +1389,24 @@ impl<M: Bus> Bus for SystemMemory<M> {
                 return Ok(u32::from(bitband_bit(self.read(target)?, bit)));
             }
         }
+        if let Some(i) = self.route_device(addr) {
+            if self.route_device(addr.wrapping_add(3)) == Some(i) {
+                let value = self.devices[i].read_u32(addr)?;
+                if self.hooks.has_read() || self.hooks.has_prd() {
+                    let name = self.devices[i].name();
+                    for (k, &b) in value.to_le_bytes().iter().enumerate() {
+                        let a = addr.wrapping_add(k as u32);
+                        if self.hooks.has_read() {
+                            self.hooks.fire_read(a, b);
+                        }
+                        if self.hooks.has_prd() {
+                            self.hooks.fire_peripheral(name, a, b, false);
+                        }
+                    }
+                }
+                return Ok(value);
+            }
+        }
         Ok(u32::from_le_bytes([
             self.read(addr)?,
             self.read(addr.wrapping_add(1))?,
@@ -1411,6 +1429,25 @@ impl<M: Bus> Bus for SystemMemory<M> {
                 return self.write(target, byte);
             }
         }
+        if let Some(i) = self.route_device(addr) {
+            if self.route_device(addr.wrapping_add(3)) == Some(i) {
+                self.devices[i].write_u32(addr, val)?;
+                self.write_epoch = self.write_epoch.wrapping_add(1);
+                if self.hooks.has_write() || self.hooks.has_pwr() {
+                    let name = self.devices[i].name();
+                    for (k, &b) in val.to_le_bytes().iter().enumerate() {
+                        let a = addr.wrapping_add(k as u32);
+                        if self.hooks.has_write() {
+                            self.hooks.fire_write(a, b);
+                        }
+                        if self.hooks.has_pwr() {
+                            self.hooks.fire_peripheral(name, a, b, true);
+                        }
+                    }
+                }
+                return Ok(());
+            }
+        }
         let [b0, b1, b2, b3] = val.to_le_bytes();
         self.write(addr, b0)?;
         self.write(addr.wrapping_add(1), b1)?;
@@ -1423,6 +1460,24 @@ impl<M: Bus> Bus for SystemMemory<M> {
         if let Some((target, bit)) = bitband_target(addr) {
             if !self.directly_mapped(addr) {
                 return Ok(u16::from(bitband_bit(self.read(target)?, bit)));
+            }
+        }
+        if let Some(i) = self.route_device(addr) {
+            if self.route_device(addr.wrapping_add(1)) == Some(i) {
+                let value = self.devices[i].read_u16(addr)?;
+                if self.hooks.has_read() || self.hooks.has_prd() {
+                    let name = self.devices[i].name();
+                    for (k, &b) in value.to_le_bytes().iter().enumerate() {
+                        let a = addr.wrapping_add(k as u32);
+                        if self.hooks.has_read() {
+                            self.hooks.fire_read(a, b);
+                        }
+                        if self.hooks.has_prd() {
+                            self.hooks.fire_peripheral(name, a, b, false);
+                        }
+                    }
+                }
+                return Ok(value);
             }
         }
         Ok(u16::from_le_bytes([
@@ -1442,6 +1497,25 @@ impl<M: Bus> Bus for SystemMemory<M> {
                     byte &= !(1 << bit);
                 }
                 return self.write(target, byte);
+            }
+        }
+        if let Some(i) = self.route_device(addr) {
+            if self.route_device(addr.wrapping_add(1)) == Some(i) {
+                self.devices[i].write_u16(addr, val)?;
+                self.write_epoch = self.write_epoch.wrapping_add(1);
+                if self.hooks.has_write() || self.hooks.has_pwr() {
+                    let name = self.devices[i].name();
+                    for (k, &b) in val.to_le_bytes().iter().enumerate() {
+                        let a = addr.wrapping_add(k as u32);
+                        if self.hooks.has_write() {
+                            self.hooks.fire_write(a, b);
+                        }
+                        if self.hooks.has_pwr() {
+                            self.hooks.fire_peripheral(name, a, b, true);
+                        }
+                    }
+                }
+                return Ok(());
             }
         }
         let [lo, hi] = val.to_le_bytes();

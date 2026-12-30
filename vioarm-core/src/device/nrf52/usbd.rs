@@ -30,6 +30,9 @@ pub struct Nrf52Usbd {
     epinen: u32,
     epouten: u32,
     eventcause: u32,
+    shorts: u32,
+    epstatus: u32,
+    framecntr: u32,
     inten: u32,
     ev_usbreset: u32,
     ev_started: u32,
@@ -50,7 +53,20 @@ pub struct Nrf52Usbd {
     epout_maxcnt: [u32; 8],
     epout_amount: [u32; 8],
     /// Staging buffer for EasyDMA EPOUT -> SRAM delivery (offset `0x900..0x940`).
+    epin_stage: [u8; 64],
     epout_stage: [u8; 64],
+    halted_epin: [u32; 8],
+    halted_epout: [u32; 8],
+    dtoggle: u32,
+    epstall: u32,
+    ev_endisoin: u32,
+    ev_endisoout: u32,
+    isoin_ptr: u32,
+    isoin_maxcnt: u32,
+    isoin_amount: u32,
+    isoout_ptr: u32,
+    isoout_maxcnt: u32,
+    isoout_amount: u32,
     host_rx: VecDeque<u8>,
     cycle_acc: u64,
 }
@@ -68,6 +84,9 @@ impl Nrf52Usbd {
             epinen: 1,  // EPIN0 enabled at reset
             epouten: 1, // EPOUT0 enabled at reset
             eventcause: 0,
+            shorts: 0,
+            epstatus: 0,
+            framecntr: 0,
             inten: 0,
             ev_usbreset: 0,
             ev_started: 0,
@@ -87,7 +106,20 @@ impl Nrf52Usbd {
             epout_ptr: [0; 8],
             epout_maxcnt: [0; 8],
             epout_amount: [0; 8],
+            epin_stage: [0; 64],
             epout_stage: [0; 64],
+            halted_epin: [0; 8],
+            halted_epout: [0; 8],
+            dtoggle: 0,
+            epstall: 0,
+            ev_endisoin: 0,
+            ev_endisoout: 0,
+            isoin_ptr: 0,
+            isoin_maxcnt: 0,
+            isoin_amount: 0,
+            isoout_ptr: 0,
+            isoout_maxcnt: 0,
+            isoout_amount: 0,
             host_rx: VecDeque::new(),
             cycle_acc: 0,
         }
@@ -98,11 +130,20 @@ impl Nrf52Usbd {
             return;
         }
         let cnt = self.epin_maxcnt[ep].min(64);
+        if cnt > 0 && self.epin_ptr[ep] != 0 {
+            let mut mb = self.mailbox.lock().unwrap_or_else(|e| e.into_inner());
+            mb.push((self.epin_ptr[ep], BASE + 0x940, cnt as u8));
+        }
         self.epin_amount[ep] = cnt;
         self.ev_started = 1;
+        self.epstatus |= 1 << ep;
         self.ev_endepin[ep] = 1;
         if ep == 0 {
             self.ev_ep0datadone = 1;
+            if (self.shorts & (1 << 2)) != 0 {
+                // EP0DATADONE_EP0STATUS: auto-complete status stage
+                self.epstatus |= 1 << 0;
+            }
         } else {
             self.epdatastatus |= 1 << ep;
             self.ev_epdata = 1;
@@ -122,11 +163,20 @@ impl Nrf52Usbd {
             mb.push((BASE + 0x900, self.epout_ptr[ep], cnt as u8));
         }
         self.epout_amount[ep] = cnt;
-        self.size_epout[ep] = 0;
+        self.size_epout[ep] = self.size_epout[ep].saturating_sub(cnt);
         self.ev_started = 1;
+        self.epstatus |= 1 << (16 + ep);
         self.ev_endepout[ep] = 1;
         if ep == 0 {
             self.ev_ep0datadone = 1;
+            if (self.shorts & (1 << 3)) != 0 {
+                // ENDEPOUT0_EP0STATUS
+                self.epstatus |= 1 << 16;
+            }
+            if (self.shorts & (1 << 4)) != 0 {
+                // ENDEPOUT0_EP0RCVOUT
+                self.ev_ep0datadone = 1;
+            }
         }
     }
 }
@@ -148,21 +198,30 @@ impl Peripheral for Nrf52Usbd {
             0x104 => self.ev_started,
             r if (0x108..0x128).contains(&r) => self.ev_endepin[((r - 0x108) / 4) as usize],
             0x128 => self.ev_ep0datadone,
+            0x12C => self.ev_endisoin,
             r if (0x130..0x150).contains(&r) => self.ev_endepout[((r - 0x130) / 4) as usize],
+            0x150 => self.ev_endisoout,
             0x154 => self.ev_sof,
             0x158 => self.ev_usbevent,
             0x15C => self.ev_ep0setup,
             0x160 => self.ev_epdata,
+            0x200 => self.shorts,
             0x300 | 0x304 | 0x308 => self.inten,
             0x400 => self.eventcause,
+            r if (0x420..0x440).contains(&r) => self.halted_epin[((r - 0x420) / 4) as usize],
+            r if (0x444..0x464).contains(&r) => self.halted_epout[((r - 0x444) / 4) as usize],
+            0x468 => self.epstatus,
             0x46C => self.epdatastatus,
             0x470 => self.usbaddr,
             r if (0x480..0x4A0).contains(&r) => u32::from(self.setup[((r - 0x480) / 4) as usize]),
             r if (0x4A0..0x4C0).contains(&r) => self.size_epout[((r - 0x4A0) / 4) as usize],
             0x500 => self.enable,
             0x504 => self.usbpullup,
+            0x50C => self.dtoggle,
             0x510 => self.epinen,
             0x514 => self.epouten,
+            0x518 => self.epstall,
+            0x520 => self.framecntr & 0x7FF,
             r if (0x600..0x6A0).contains(&r) => {
                 let ep = ((r - 0x600) / 0x14) as usize;
                 match (r - 0x600) % 0x14 {
@@ -172,6 +231,9 @@ impl Peripheral for Nrf52Usbd {
                     _ => 0,
                 }
             }
+            0x6A0 => self.isoin_ptr,
+            0x6A4 => self.isoin_maxcnt,
+            0x6A8 => self.isoin_amount,
             r if (0x700..0x7A0).contains(&r) => {
                 let ep = ((r - 0x700) / 0x14) as usize;
                 match (r - 0x700) % 0x14 {
@@ -181,6 +243,9 @@ impl Peripheral for Nrf52Usbd {
                     _ => 0,
                 }
             }
+            0x7A0 => self.isoout_ptr,
+            0x7A4 => self.isoout_maxcnt,
+            0x7A8 => self.isoout_amount,
             _ => 0,
         };
         Ok(((word >> shift) & 0xFF) as u8)
@@ -188,6 +253,10 @@ impl Peripheral for Nrf52Usbd {
 
     fn write(&mut self, addr: u32, val: u8) -> Result<(), BusError> {
         let off = addr.wrapping_sub(BASE);
+        if (0x940..0x980).contains(&off) {
+            self.epin_stage[(off - 0x940) as usize] = val;
+            return Ok(());
+        }
         let reg = off & !3;
         let shift = (off & 3) * 8;
         let lane = u32::from(val) << shift;
@@ -197,6 +266,9 @@ impl Peripheral for Nrf52Usbd {
             }
             r if (0x028..0x048).contains(&r) && shift == 0 && (val & 1) != 0 => {
                 self.start_epout(((r - 0x028) / 4) as usize);
+            }
+            0x04C if shift == 0 && (val & 1) != 0 => {
+                self.ev_ep0datadone = 1;
             }
             0x050 if shift == 0 && (val & 1) != 0 => {
                 // TASKS_EP0STATUS completes status stage
@@ -209,23 +281,24 @@ impl Peripheral for Nrf52Usbd {
                 self.ev_endepin[ep] = merge_byte(self.ev_endepin[ep], val, shift) & 1;
             }
             0x128 => self.ev_ep0datadone = merge_byte(self.ev_ep0datadone, val, shift) & 1,
+            0x12C => self.ev_endisoin = merge_byte(self.ev_endisoin, val, shift) & 1,
             r if (0x130..0x150).contains(&r) => {
                 let ep = ((r - 0x130) / 4) as usize;
                 self.ev_endepout[ep] = merge_byte(self.ev_endepout[ep], val, shift) & 1;
             }
+            0x150 => self.ev_endisoout = merge_byte(self.ev_endisoout, val, shift) & 1,
             0x154 => self.ev_sof = merge_byte(self.ev_sof, val, shift) & 1,
             0x158 => self.ev_usbevent = merge_byte(self.ev_usbevent, val, shift) & 1,
             0x15C => self.ev_ep0setup = merge_byte(self.ev_ep0setup, val, shift) & 1,
             0x160 => self.ev_epdata = merge_byte(self.ev_epdata, val, shift) & 1,
+            0x200 => self.shorts = merge_byte(self.shorts, val, shift) & 0x1F,
             0x300 => self.inten = merge_byte(self.inten, val, shift),
             0x304 => self.inten |= lane,
             0x308 => self.inten &= !lane,
             0x400 => self.eventcause &= !lane, // W1C
+            0x468 => self.epstatus &= !lane,
             0x46C => self.epdatastatus &= !lane,
-            r if (0x4A0..0x4C0).contains(&r) => {
-                let ep = ((r - 0x4A0) / 4) as usize;
-                self.size_epout[ep] = merge_byte(self.size_epout[ep], val, shift) & 0x7F;
-            }
+            // SIZE.EPOUT[0..7] (0x4A0..0x4BF) is read-only per nRF52840 SVD.
             0x500 => {
                 let next = merge_byte(self.enable, val, shift) & 1;
                 if next == 1 && self.enable == 0 {
@@ -244,8 +317,26 @@ impl Peripheral for Nrf52Usbd {
                 }
                 self.usbpullup = next;
             }
+            0x50C => self.dtoggle = merge_byte(self.dtoggle, val, shift) & 0x387,
             0x510 => self.epinen = merge_byte(self.epinen, val, shift) & 0x1FF,
             0x514 => self.epouten = merge_byte(self.epouten, val, shift) & 0x1FF,
+            0x518 => {
+                self.epstall = merge_byte(self.epstall, val, shift) & 0x187;
+                if shift == 24 {
+                    let ep = (self.epstall & 7) as usize;
+                    let is_in = (self.epstall & 0x80) != 0;
+                    let stall = if (self.epstall & 0x100) != 0 { 1 } else { 0 };
+                    if is_in {
+                        self.halted_epin[ep] = stall;
+                    } else {
+                        self.halted_epout[ep] = stall;
+                    }
+                }
+            }
+            0x6A0 => self.isoin_ptr = merge_byte(self.isoin_ptr, val, shift),
+            0x6A4 => self.isoin_maxcnt = merge_byte(self.isoin_maxcnt, val, shift) & 0x3FF,
+            0x7A0 => self.isoout_ptr = merge_byte(self.isoout_ptr, val, shift),
+            0x7A4 => self.isoout_maxcnt = merge_byte(self.isoout_maxcnt, val, shift) & 0x3FF,
             r if (0x600..0x6A0).contains(&r) => {
                 let ep = ((r - 0x600) / 0x14) as usize;
                 match (r - 0x600) % 0x14 {
@@ -273,8 +364,9 @@ impl Peripheral for Nrf52Usbd {
         }
         // 1 ms SOF frame at 64 MHz = 64_000 cycles
         self.cycle_acc += cycles;
-        if self.cycle_acc >= 64_000 {
-            self.cycle_acc %= 64_000;
+        while self.cycle_acc >= 64_000 {
+            self.cycle_acc -= 64_000;
+            self.framecntr = (self.framecntr + 1) & 0x7FF;
             self.ev_sof = 1;
         }
     }

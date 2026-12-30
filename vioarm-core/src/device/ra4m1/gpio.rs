@@ -212,6 +212,37 @@ impl Peripheral for Ra4m1Port {
         Ok(())
     }
 
+    fn read_u16(&mut self, addr: u32) -> Result<u16, BusError> {
+        // Per R7FA4M1AB.svd 16-bit aliases: PODR=0x00, PDR=0x02, EIDR=0x04, PIDR=0x06
+        let off = addr.wrapping_sub(self.base);
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let p = self.port;
+        Ok(match off {
+            0x00 => st.podr[p],
+            0x02 => st.pdr[p],
+            0x04 => st.eodr[p],
+            0x06 => st.pidr(p),
+            _ => 0,
+        })
+    }
+
+    fn write_u16(&mut self, addr: u32, val: u16) -> Result<(), BusError> {
+        // Per R7FA4M1AB.svd 16-bit aliases: PODR=0x00, PDR=0x02, PORR=0x08, POSR=0x0A, EORR=0x0C, EOSR=0x0E
+        let off = addr.wrapping_sub(self.base);
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let p = self.port;
+        match off {
+            0x00 => st.podr[p] = val,
+            0x02 => st.pdr[p] = val,
+            0x08 => st.podr[p] &= !val,
+            0x0A => st.podr[p] |= val,
+            0x0C => st.eodr[p] &= !val,
+            0x0E => st.eodr[p] |= val,
+            _ => {}
+        }
+        Ok(())
+    }
+
     fn reset(&mut self) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.pdr[self.port] = 0;
@@ -278,7 +309,7 @@ impl Peripheral for Ra4m1Pfs {
     fn read(&mut self, addr: u32) -> Result<u8, BusError> {
         let off = addr.wrapping_sub(PFS_BASE);
         let reg = off & !3;
-        let shift = (off & 3) * 8;
+        let lane = off & 3;
         let port = (reg / 0x40) as usize;
         let pin = ((reg % 0x40) / 4) as usize;
         if port >= 10 || pin >= 16 {
@@ -296,23 +327,78 @@ impl Peripheral for Ra4m1Pfs {
         if (st.pdr[port] & bit) != 0 {
             word |= 1 << 2; // PDR
         }
+        // Per R7FA4M1AB.svd: 8-bit PmnPFS_BY at +0x03 accesses bits [7:0] (NCODR..PODR).
+        let shift = if lane == 3 { 0 } else { lane * 8 };
         Ok(((word >> shift) & 0xFF) as u8)
+    }
+
+    fn read_u16(&mut self, addr: u32) -> Result<u16, BusError> {
+        let off = addr.wrapping_sub(PFS_BASE);
+        let reg = off & !3;
+        let lane = off & 3;
+        let port = (reg / 0x40) as usize;
+        let pin = ((reg % 0x40) / 4) as usize;
+        if port >= 10 || pin >= 16 {
+            return Ok(0);
+        }
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let bit = 1u16 << pin;
+        let mut word = st.pfs[port][pin] & !0x7;
+        if (st.podr[port] & bit) != 0 {
+            word |= 1 << 0;
+        }
+        if (st.pidr(port) & bit) != 0 {
+            word |= 1 << 1;
+        }
+        if (st.pdr[port] & bit) != 0 {
+            word |= 1 << 2;
+        }
+        // Per R7FA4M1AB.svd: 16-bit PmnPFS_HA at +0x02 accesses bits [15:0].
+        if lane == 2 {
+            Ok((word & 0xFFFF) as u16)
+        } else {
+            Ok(((word >> (lane * 8)) & 0xFFFF) as u16)
+        }
+    }
+
+    fn read_u32(&mut self, addr: u32) -> Result<u32, BusError> {
+        let off = addr.wrapping_sub(PFS_BASE);
+        let reg = off & !3;
+        let port = (reg / 0x40) as usize;
+        let pin = ((reg % 0x40) / 4) as usize;
+        if port >= 10 || pin >= 16 {
+            return Ok(0);
+        }
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let bit = 1u16 << pin;
+        let mut word = st.pfs[port][pin] & !0x7;
+        if (st.podr[port] & bit) != 0 {
+            word |= 1 << 0;
+        }
+        if (st.pidr(port) & bit) != 0 {
+            word |= 1 << 1;
+        }
+        if (st.pdr[port] & bit) != 0 {
+            word |= 1 << 2;
+        }
+        Ok(word)
     }
 
     fn write(&mut self, addr: u32, val: u8) -> Result<(), BusError> {
         let off = addr.wrapping_sub(PFS_BASE);
         let reg = off & !3;
-        let shift = (off & 3) * 8;
+        let lane = off & 3;
         let port = (reg / 0x40) as usize;
         let pin = ((reg % 0x40) / 4) as usize;
         if port >= 10 || pin >= 16 {
             return Ok(());
         }
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        // Allow writes when PWPR.PFSWE (bit 6) is set
         if (st.pwpr & (1 << 6)) == 0 {
             return Ok(());
         }
+        // Per R7FA4M1AB.svd: 8-bit PmnPFS_BY at +0x03 writes bits [7:0].
+        let shift = if lane == 3 { 0 } else { lane * 8 };
         let next = merge_byte(st.pfs[port][pin], val, shift);
         st.pfs[port][pin] = next;
         if shift == 0 {
@@ -327,6 +413,69 @@ impl Peripheral for Ra4m1Pfs {
             } else {
                 st.pdr[port] &= !bit;
             }
+        }
+        Ok(())
+    }
+
+    fn write_u16(&mut self, addr: u32, val: u16) -> Result<(), BusError> {
+        let off = addr.wrapping_sub(PFS_BASE);
+        let reg = off & !3;
+        let lane = off & 3;
+        let port = (reg / 0x40) as usize;
+        let pin = ((reg % 0x40) / 4) as usize;
+        if port >= 10 || pin >= 16 {
+            return Ok(());
+        }
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if (st.pwpr & (1 << 6)) == 0 {
+            return Ok(());
+        }
+        // Per R7FA4M1AB.svd: 16-bit PmnPFS_HA at +0x02 writes bits [15:0].
+        let next = if lane == 2 {
+            (st.pfs[port][pin] & 0xFFFF_0000) | u32::from(val)
+        } else {
+            (st.pfs[port][pin] & 0x0000_FFFF) | (u32::from(val) << 16)
+        };
+        st.pfs[port][pin] = next;
+        if lane == 2 {
+            let bit = 1u16 << pin;
+            if (next & (1 << 0)) != 0 {
+                st.podr[port] |= bit;
+            } else {
+                st.podr[port] &= !bit;
+            }
+            if (next & (1 << 2)) != 0 {
+                st.pdr[port] |= bit;
+            } else {
+                st.pdr[port] &= !bit;
+            }
+        }
+        Ok(())
+    }
+
+    fn write_u32(&mut self, addr: u32, val: u32) -> Result<(), BusError> {
+        let off = addr.wrapping_sub(PFS_BASE);
+        let reg = off & !3;
+        let port = (reg / 0x40) as usize;
+        let pin = ((reg % 0x40) / 4) as usize;
+        if port >= 10 || pin >= 16 {
+            return Ok(());
+        }
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if (st.pwpr & (1 << 6)) == 0 {
+            return Ok(());
+        }
+        st.pfs[port][pin] = val;
+        let bit = 1u16 << pin;
+        if (val & (1 << 0)) != 0 {
+            st.podr[port] |= bit;
+        } else {
+            st.podr[port] &= !bit;
+        }
+        if (val & (1 << 2)) != 0 {
+            st.pdr[port] |= bit;
+        } else {
+            st.pdr[port] &= !bit;
         }
         Ok(())
     }

@@ -295,6 +295,7 @@ impl Peripheral for Rp2040Adc {
     }
     fn reset(&mut self) {
         self.inner.reset();
+        self.latched_fifo = 0;
     }
     fn tick(&mut self, delta: u64) {
         self.inner.tick(delta);

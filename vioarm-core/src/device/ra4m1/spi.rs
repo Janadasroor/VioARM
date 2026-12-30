@@ -195,6 +195,32 @@ impl Peripheral for Ra4m1Spi {
         Ok(())
     }
 
+    fn write_u16(&mut self, addr: u32, val: u16) -> Result<(), BusError> {
+        let off = addr.wrapping_sub(self.base);
+        if off == 0x04 && (self.spdcr & (1 << 5)) == 0 {
+            self.spdr_tx = u32::from(val);
+            self.complete_transfer();
+            return Ok(());
+        }
+        let [lo, hi] = val.to_le_bytes();
+        self.write(addr, lo)?;
+        self.write(addr.wrapping_add(1), hi)
+    }
+
+    fn write_u32(&mut self, addr: u32, val: u32) -> Result<(), BusError> {
+        let off = addr.wrapping_sub(self.base);
+        if off == 0x04 {
+            self.spdr_tx = val;
+            self.complete_transfer();
+            return Ok(());
+        }
+        let [b0, b1, b2, b3] = val.to_le_bytes();
+        self.write(addr, b0)?;
+        self.write(addr.wrapping_add(1), b1)?;
+        self.write(addr.wrapping_add(2), b2)?;
+        self.write(addr.wrapping_add(3), b3)
+    }
+
     fn reset(&mut self) {
         let icu = self.icu.clone();
         *self = Self::new(self.idx, icu);

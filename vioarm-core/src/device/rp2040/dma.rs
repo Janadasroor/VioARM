@@ -199,19 +199,19 @@ impl Behavior for DmaBehavior {
                 self.intr
             }
             DMA_INTE0 => {
-                self.inte0 = next & 0xFFFF;
+                self.inte0 = next & 0x0FFF;
                 self.inte0
             }
             DMA_INTF0 => {
-                self.intf0 = next & 0xFFFF;
+                self.intf0 = next & 0x0FFF;
                 self.intf0
             }
             DMA_INTE1 => {
-                self.inte1 = next & 0xFFFF;
+                self.inte1 = next & 0x0FFF;
                 self.inte1
             }
             DMA_INTF1 => {
-                self.intf1 = next & 0xFFFF;
+                self.intf1 = next & 0x0FFF;
                 self.intf1
             }
             DMA_MULTI_CHAN_TRIGGER => {
@@ -356,7 +356,7 @@ impl Rp2040Dma {
     pub fn for_device<D: Device>(mailbox: Arc<Mutex<Vec<DmaUnit>>>) -> Self {
         let def = D::peripheral("DMA").expect("RP2040 DMA missing in SVD");
         Self {
-            inner: AtomicRegisterFile::new(def, DmaBehavior::new(mailbox))
+            inner: AtomicRegisterFile::new(def, DmaBehavior::new(mailbox)).with_w1c_offsets(&[DMA_INTR, DMA_INTR1, DMA_INTS0, DMA_INTS1])
                 .with_exception(Some(16 + 11)), // DMA_IRQ_0 (11) = exc 27, DMA_IRQ_1 (12) = exc 28
         }
     }

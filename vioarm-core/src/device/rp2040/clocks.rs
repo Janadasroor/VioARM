@@ -86,7 +86,8 @@ impl Rp2040ClockTree {
             match auxsrc {
                 0 if self.pll_sys_hz > 0 => self.pll_sys_hz,
                 1 if self.pll_usb_hz > 0 => self.pll_usb_hz,
-                2 | 3 => self.xosc_hz,
+                2 => RP2040_BOOT_HZ, // rosc_clksrc
+                3 => self.xosc_hz,   // xosc_clksrc
                 _ => RP2040_BOOT_HZ,
             }
         };

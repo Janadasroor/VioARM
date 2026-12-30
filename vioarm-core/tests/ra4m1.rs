@@ -7,29 +7,19 @@ use vioarm_core::machine::Machine;
 use vioarm_core::mem::{Bus, PeripheralBus};
 
 fn write32(mem: &mut impl Bus, addr: u32, val: u32) {
-    for (i, b) in val.to_le_bytes().into_iter().enumerate() {
-        mem.write(addr + i as u32, b).unwrap();
-    }
+    mem.write_word(addr, val).unwrap();
 }
 
 fn read32(mem: &mut impl Bus, addr: u32) -> u32 {
-    let mut bytes = [0u8; 4];
-    for (i, b) in bytes.iter_mut().enumerate() {
-        *b = mem.read(addr + i as u32).unwrap();
-    }
-    u32::from_le_bytes(bytes)
+    mem.read_word(addr).unwrap()
 }
 
 fn write16(mem: &mut impl Bus, addr: u32, val: u16) {
-    for (i, b) in val.to_le_bytes().into_iter().enumerate() {
-        mem.write(addr + i as u32, b).unwrap();
-    }
+    mem.write_half(addr, val).unwrap();
 }
 
 fn read16(mem: &mut impl Bus, addr: u32) -> u16 {
-    let lo = mem.read(addr).unwrap();
-    let hi = mem.read(addr + 1).unwrap();
-    u16::from_le_bytes([lo, hi])
+    mem.read_half(addr).unwrap()
 }
 
 #[test]
@@ -61,6 +51,14 @@ fn ra4m1_system_clocks_and_mstp() {
 
     // Default HOCO running -> OSCSF.HOCOSF (bit 0) = 1
     assert_ne!(m.core.mem().read(SYS + 0x03C).unwrap() & 1, 0);
+    // Writes to MOSCCR/MSTPCRB are ignored while PRCR is locked
+    m.core.mem().write(SYS + 0x032, 0).unwrap();
+    assert_eq!(m.core.mem().read(SYS + 0x03C).unwrap() & (1 << 3), 0);
+    write32(m.core.mem(), MSTP, 0xFFFF_FFFE);
+    assert_eq!(read32(m.core.mem(), MSTP), 0xFFFF_FFFF);
+
+    // Unlock PRCR (PRC0=clock, PRC1=MSTP/OPCCR) with PRKEY=0xA5
+    write16(m.core.mem(), SYS + 0x3FE, 0xA503);
     // Enable MOSC and PLL -> OSCSF reflects both
     m.core.mem().write(SYS + 0x032, 0).unwrap(); // MOSCCR.MOSTP = 0
     m.core.mem().write(SYS + 0x02A, 0).unwrap(); // PLLCR.PLLSTP = 0
@@ -68,7 +66,7 @@ fn ra4m1_system_clocks_and_mstp() {
     assert_ne!(oscsf & (1 << 3), 0); // MOSCSF
     assert_ne!(oscsf & (1 << 5), 0); // PLLSF
 
-    // MSTP registers default 0xFFFF_FFFF and clear cleanly
+    // MSTP registers default 0xFFFF_FFFF and clear cleanly once PRC1=1
     assert_eq!(read32(m.core.mem(), MSTP), 0xFFFF_FFFF);
     write32(m.core.mem(), MSTP, 0xFFFF_FFFE);
     assert_eq!(read32(m.core.mem(), MSTP), 0xFFFF_FFFE);
@@ -200,9 +198,9 @@ fn ra4m1_spi0_loopback_and_iic0_master_transactions() {
     const ICU: u32 = 0x4000_6000;
     let mut m = Machine::for_mem("ra4m1", board::ra4m1());
 
-    // Map SPI0_RXI (0xAE) -> IELSR0 (IRQ 0), IIC0_TXI (0x30) -> IELSR1 (IRQ 1)
-    write32(m.core.mem(), ICU + 0x300, 0xAE);
-    write32(m.core.mem(), ICU + 0x304, 0x30);
+    // Map SPI0_RXI (0xAD) -> IELSR0 (IRQ 0), IIC0_TXI (0x36) -> IELSR1 (IRQ 1) per FSP bsp_elc.h
+    write32(m.core.mem(), ICU + 0x300, 0xAD);
+    write32(m.core.mem(), ICU + 0x304, 0x36);
 
     // 1. SPI0 normal loopback (SPLP2=bit1) + SPRIE + SPE + MSTR
     m.core.mem().write(SPI0 + 0x02, 0x02).unwrap(); // SPPCR.SPLP2
@@ -254,12 +252,16 @@ fn ra4m1_icu_ielsr_nvic_irq_delivery_and_audit_regressions() {
     // 3. P1 audit: GPT0 GTWP PRKEY=0xA5 + GTBER buffer transfer on overflow
     write32(m.core.mem(), GPT0 + 0x00, 0x0000_0001); // bad key -> WP stays 0
     assert_eq!(read32(m.core.mem(), GPT0 + 0x00), 0);
-    write32(m.core.mem(), GPT0 + 0x00, 0x0000_A501); // valid key -> WP=1
+    write32(m.core.mem(), GPT0 + 0x00, 0x0000_A501); // valid key -> WP=1 (locked)
     assert_eq!(read32(m.core.mem(), GPT0 + 0x00), 1);
+    write32(m.core.mem(), GPT0 + 0x64, 19); // blocked while WP=1
+    assert_ne!(read32(m.core.mem(), GPT0 + 0x64), 19);
+    write32(m.core.mem(), GPT0 + 0x00, 0x0000_A500); // unlock WP=0
+    assert_eq!(read32(m.core.mem(), GPT0 + 0x00), 0);
     write32(m.core.mem(), GPT0 + 0x64, 19); // GTPR = 19
     write32(m.core.mem(), GPT0 + 0x68, 49); // GTPBR = 49
     write32(m.core.mem(), GPT0 + 0x54, 25); // GTCCRC = 25
-    write32(m.core.mem(), GPT0 + 0x40, (1 << 16) | 1); // GTBER: PR + CCRA single buffer
+    write32(m.core.mem(), GPT0 + 0x40, (1 << 20) | (1 << 16)); // GTBER: PR[21:20]=1, CCRA[17:16]=1, BD[1:0]=0
     write32(m.core.mem(), GPT0 + 0x2C, 1); // CST=1
     m.core.mem().tick_by(25); // overflow -> transfers GTPBR & GTCCRC
     assert_eq!(read32(m.core.mem(), GPT0 + 0x64), 49);
@@ -319,4 +321,99 @@ fn ra4m1_dmac0_mem_to_mem_and_icu_irq() {
     assert_eq!(read32(m.core.mem(), dst + 4), 0x5566_7788);
     assert_ne!(m.core.mem().read(DMAC0 + 0x1E).unwrap() & (1 << 4), 0); // DMSTS.DTIF
     assert_ne!(read32(m.core.mem(), ICU + 0x30C) & (1 << 16), 0); // IELSR3.IR latched
+}
+
+#[test]
+fn ra4m1_dmac0_audit_repeat_mode() {
+    const DMAC0: u32 = 0x4000_5000;
+    const DMAST: u32 = 0x4000_5200;
+    let mut m = Machine::for_mem("ra4m1", board::ra4m1());
+    let src = 0x2000_1200u32;
+    let dst = 0x2000_1300u32;
+    write32(m.core.mem(), src, 0xAABB_CCDD);
+    write32(m.core.mem(), src + 4, 0x1234_5678);
+    m.core.mem().write(DMAST, 1).unwrap();
+    write32(m.core.mem(), DMAC0 + 0x00, src);
+    write32(m.core.mem(), DMAC0 + 0x04, dst);
+    write32(m.core.mem(), DMAC0 + 0x08, 2); // block_len = 2
+    write16(m.core.mem(), DMAC0 + 0x0C, 2); // repeat 2 times
+    // DMTMD: MD=1 (Repeat), DTS=1 (reload src), SZ=2 (32-bit)
+    write16(m.core.mem(), DMAC0 + 0x10, (1 << 14) | (1 << 12) | (2 << 8));
+    write16(m.core.mem(), DMAC0 + 0x14, (2 << 14) | (2 << 6)); // inc both
+    m.core.mem().write(DMAC0 + 0x1C, 1).unwrap();
+    m.core.mem().write(DMAC0 + 0x1D, 1).unwrap();
+    m.core.mem().tick_by(4);
+    assert_eq!(read32(m.core.mem(), dst), 0xAABB_CCDD);
+    assert_eq!(read32(m.core.mem(), dst + 4), 0x1234_5678);
+    assert_eq!(read32(m.core.mem(), dst + 8), 0xAABB_CCDD);
+    assert_eq!(read32(m.core.mem(), dst + 12), 0x1234_5678);
+    assert_eq!(read16(m.core.mem(), DMAC0 + 0x0C), 0);
+}
+
+#[test]
+fn ra4m1_deep_audit_p0_p1_regressions() {
+    const SYS: u32 = 0x4001_E000;
+    const PORT1: u32 = 0x4004_0020;
+    const PFS: u32 = 0x4004_0800;
+    const PMISC: u32 = 0x4004_0D00;
+    const SPI0: u32 = 0x4007_2000;
+    const ADC: u32 = 0x4005_C000;
+    const RTC: u32 = 0x4004_4000;
+    let mut m = Machine::for_mem("uno_r4_minima", board::uno_r4_minima());
+
+    // 1. P0: PORT1 16-bit SVD aliases (PODR=0x00, PDR=0x02, PIDR=0x06, PORR=0x08, POSR=0x0A)
+    write16(m.core.mem(), PORT1 + 0x02, 1 << 5); // PDR bit 5 = output
+    write16(m.core.mem(), PORT1 + 0x00, 1 << 5); // PODR bit 5 = 1
+    assert_eq!(read16(m.core.mem(), PORT1 + 0x00), 1 << 5);
+    assert_eq!(read16(m.core.mem(), PORT1 + 0x02), 1 << 5);
+    assert_ne!(read16(m.core.mem(), PORT1 + 0x06) & (1 << 5), 0); // PIDR bit 5 = 1
+    assert_eq!(m.gpio_pin(1, 5), Some((GpioPinMode::OutputPushPull, true)));
+    write16(m.core.mem(), PORT1 + 0x08, 1 << 5); // PORR clears bit 5
+    assert_eq!(m.gpio_pin(1, 5), Some((GpioPinMode::OutputPushPull, false)));
+    write16(m.core.mem(), PORT1 + 0x0A, 1 << 5); // POSR sets bit 5
+    assert_eq!(m.gpio_pin(1, 5), Some((GpioPinMode::OutputPushPull, true)));
+
+    // 2. P1: PFS 16-bit PmnPFS_HA (+0x02) and 8-bit PmnPFS_BY (+0x03) aliases
+    m.core.mem().write(PMISC + 0x03, 0x00).unwrap();
+    m.core.mem().write(PMISC + 0x03, 0x40).unwrap();
+    let p102 = PFS + 0x40 + 2 * 4;
+    write16(m.core.mem(), p102 + 2, 0x0005); // P102PFS_HA: PDR=1, PODR=1
+    assert_eq!(read16(m.core.mem(), p102 + 2) & 0x05, 0x05);
+    assert_eq!(m.gpio_pin(1, 2), Some((GpioPinMode::OutputPushPull, true)));
+    m.core.mem().write(p102 + 3, 0x04).unwrap(); // P102PFS_BY: PDR=1, PODR=0
+    assert_eq!(m.gpio_pin(1, 2), Some((GpioPinMode::OutputPushPull, false)));
+
+    // 3. P1: SYSTEM.RSTSR1 W0C and RSTSR2.CWSF W1S
+    m.core.mem().write(SYS + 0x0C0, 0xFF).unwrap(); // cannot set bits via W0C
+    assert_eq!(m.core.mem().read(SYS + 0x0C0).unwrap(), 0x00);
+    m.core.mem().write(SYS + 0x411, 0x01).unwrap(); // W1S sets CWSF
+    assert_eq!(m.core.mem().read(SYS + 0x411).unwrap(), 0x01);
+
+    // 4. P1: SPI0 16-bit SPDR_HA write (SPLW=0) preserves upper byte in loopback
+    m.core.mem().write(SPI0 + 0x02, 0x02).unwrap(); // SPPCR.SPLP2
+    m.core.mem().write(SPI0 + 0x0B, 0x00).unwrap(); // SPDCR.SPLW = 0 (16-bit)
+    m.core.mem().write(SPI0 + 0x00, 0x48).unwrap(); // SPE | MSTR
+    write16(m.core.mem(), SPI0 + 0x04, 0xABCD);
+    assert_eq!(read16(m.core.mem(), SPI0 + 0x04), 0xABCD);
+
+    // 5. P1: ADC140 native 14-bit precision via adc_inject_mv
+    write16(m.core.mem(), ADC + 0x00E, 0x0006); // ADCER.ADPRC = 3 (14-bit)
+    write16(m.core.mem(), ADC + 0x004, 0x0001); // AN000
+    assert!(m.adc_inject_mv(0, 1650));          // ~50% of 3300 mV -> ~8191
+    write16(m.core.mem(), ADC + 0x000, 0x8000); // ADST
+    let sample14 = read16(m.core.mem(), ADC + 0x020);
+    assert!((8100..=8280).contains(&sample14), "got {sample14}");
+
+    // 6. P1: RTC Feb 28 -> Mar 1 rollover (non-leap year 2026)
+    m.core.mem().write(RTC + 0x24, 0x40).unwrap(); // RCR2: HR24=1, START=0
+    m.core.mem().write(RTC + 0x0E, 0x26).unwrap(); // RYRCNT = 2026
+    m.core.mem().write(RTC + 0x0C, 0x02).unwrap(); // RMONCNT = Feb
+    m.core.mem().write(RTC + 0x0A, 0x28).unwrap(); // RDAYCNT = 28
+    m.core.mem().write(RTC + 0x06, 0x23).unwrap(); // RHRCNT = 23
+    m.core.mem().write(RTC + 0x04, 0x59).unwrap(); // RMINCNT = 59
+    m.core.mem().write(RTC + 0x02, 0x59).unwrap(); // RSECCNT = 59
+    m.core.mem().write(RTC + 0x24, 0x41).unwrap(); // START=1
+    m.core.mem().tick_by(48_000_000); // 1 second
+    assert_eq!(m.core.mem().read(RTC + 0x0C).unwrap(), 0x03); // March!
+    assert_eq!(m.core.mem().read(RTC + 0x0A).unwrap(), 0x01); // Day 1!
 }

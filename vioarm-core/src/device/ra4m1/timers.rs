@@ -85,7 +85,12 @@ impl Ra4m1Agt {
             3 => 2u64,  // PCLKB / 2
             _ => 1465,  // ~32.768 kHz AGTLCLK / AGTSCLK from 48 MHz
         };
-        let cks = 1u64 << (self.agtmr2 & 7);
+        // Per R7FA4M1AB.svd, AGTMR2.CKS only divides AGTLCLK (TCK=4) and AGTSCLK (TCK=6).
+        let cks = if matches!(tck, 4 | 6) {
+            1u64 << (self.agtmr2 & 7)
+        } else {
+            1u64
+        };
         base_div * cks
     }
 }
@@ -172,18 +177,28 @@ impl Peripheral for Ra4m1Agt {
         self.cycle_acc %= div;
         let period = u64::from(self.reload) + 1;
         let rem = u64::from(self.counter);
+        let tcmea = (self.agtcmsr & 0x01) != 0;
+        let tcmeb = (self.agtcmsr & 0x10) != 0;
         if ticks > rem {
+            if tcmea && self.counter > self.agtcma {
+                self.agtcr |= 1 << 6; // TCMAF
+                self.raise_agt(1);
+            }
+            if tcmeb && self.counter > self.agtcmb {
+                self.agtcr |= 1 << 7; // TCMBF
+                self.raise_agt(2);
+            }
             self.agtcr |= 1 << 5; // TUNDF
             self.raise_agt(0);
             let after = (ticks - rem - 1) % period;
             self.counter = self.reload.saturating_sub(after as u16);
         } else {
             let next = (rem - ticks) as u16;
-            if next <= self.agtcma && self.counter > self.agtcma {
+            if tcmea && next <= self.agtcma && self.counter > self.agtcma {
                 self.agtcr |= 1 << 6; // TCMAF
                 self.raise_agt(1);
             }
-            if next <= self.agtcmb && self.counter > self.agtcmb {
+            if tcmeb && next <= self.agtcmb && self.counter > self.agtcmb {
                 self.agtcr |= 1 << 7; // TCMBF
                 self.raise_agt(2);
             }
@@ -397,6 +412,9 @@ impl Peripheral for Ra4m1Gpt {
                     self.gtcnt = 0;
                 }
             }
+            0x2C..=0x68 if (self.gtwp & 1) != 0 => {
+                // GTWP.WP == 1 protects GPT control/compare/period/status registers.
+            }
             0x2C => {
                 self.gtcr = merge_byte(self.gtcr, val, shift);
                 self.update_pwm_pins();
@@ -408,9 +426,10 @@ impl Peripheral for Ra4m1Gpt {
             }
             0x38 => self.gtintad = merge_byte(self.gtintad, val, shift),
             0x3C => {
-                // Writing 0 clears status flags; preserve TUCF (bit 15)
-                let lane = merge_byte(self.gtst, val, shift);
-                self.gtst = (lane & !0x8000) | (self.gtst & 0x8000);
+                // GTST[7:0] are W0C (only writing 0 clears flags); RO bits [30,29,24,15] preserved.
+                if shift == 0 {
+                    self.gtst &= u32::from(val) | !0x00FF;
+                }
             }
             0x40 => self.gtber = merge_byte(self.gtber, val, shift),
             0x48 => self.gtcnt = merge_byte(self.gtcnt, val, shift) & mask,
@@ -444,13 +463,15 @@ impl Peripheral for Ra4m1Gpt {
         let sum = prev + ticks;
         if sum >= period {
             self.gtst |= 1 << 6; // TCFPO (overflow)
-            if ((self.gtber >> 16) & 3) != 0 {
+            // Per R7FA4M1AB.svd: BD[1:0] disable buffer transfers (BD[1]=PR, BD[0]=CCR);
+            // PR=[21:20], CCRA=[17:16], CCRB=[19:18].
+            if (self.gtber & 2) == 0 && ((self.gtber >> 20) & 3) != 0 {
                 self.gtpr = self.gtpbr;
             }
-            if (self.gtber & 3) != 0 {
+            if (self.gtber & 1) == 0 && ((self.gtber >> 16) & 3) != 0 {
                 self.gtccr[0] = self.gtccr[2]; // GTCCRC -> GTCCRA
             }
-            if ((self.gtber >> 2) & 3) != 0 {
+            if (self.gtber & 1) == 0 && ((self.gtber >> 18) & 3) != 0 {
                 self.gtccr[1] = self.gtccr[3]; // GTCCRE -> GTCCRB
             }
             if let Some(ref icu) = self.icu {

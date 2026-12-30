@@ -161,6 +161,7 @@ impl Peripheral for Nrf52Rtc {
         self.prescaler = 0;
         self.frac_cycles = 0;
         self.inten = 0;
+        self.evten = 0;
         self.cc = [0; 4];
         self.ev_tick = 0;
         self.ev_ovrflw = 0;

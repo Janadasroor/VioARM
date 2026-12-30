@@ -15137,8 +15137,10 @@ pub fn ra4m1() -> BoardMemory {
     mem.attach(Box::new(Ra4m1Icu::new(icu_state.clone())));
     mem.attach(Box::new(Ra4m1Dmac::new(dma_mailbox, icu_state.clone())));
 
-    mem.attach(Box::new(Ra4m1System::new(clock.clone())));
-    mem.attach(Box::new(Ra4m1Mstp::new()));
+    let ra_sys = Ra4m1System::new(clock.clone());
+    let ra_prcr = ra_sys.prcr_handle();
+    mem.attach(Box::new(ra_sys));
+    mem.attach(Box::new(Ra4m1Mstp::new().with_prcr(ra_prcr)));
     for port in 0..10 {
         mem.attach(Box::new(Ra4m1Port::new(port, gpio_state.clone())));
     }

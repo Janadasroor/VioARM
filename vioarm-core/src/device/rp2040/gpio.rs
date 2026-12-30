@@ -373,29 +373,27 @@ impl Interp {
         let (sm0, ov0) = Self::shift_mask(in0, c0);
         let (sm1, ov1) = Self::shift_mask(in1, c1);
 
-        let r0 = if !is_interp1 && (c0 & (1 << 21)) != 0 {
-            // INTERP0 BLEND mode on lane 0: lane0 returns shifted accum0 + base0
-            if (c0 & (1 << 18)) != 0 {
-                sm0
-            } else {
-                sm0.wrapping_add(self.base[0])
-            }
+        let blend = !is_interp1 && (c0 & (1 << 21)) != 0;
+        let lane0_in = if (c0 & (1 << 18)) != 0 { in0 } else { sm0 };
+        let lane1_in = if (c1 & (1 << 18)) != 0 { in1 } else { sm1 };
+
+        let r0 = if blend {
+            // RP2040 Datasheet §2.3.1.6: in BLEND mode lane 0 outputs sm0/in0 directly (no BASE0 add).
+            lane0_in
         } else if is_interp1 && (c0 & (1 << 22)) != 0 {
-            // INTERP1 CLAMP mode on lane 0: clamp sm0 to [base0, base1]
+            // INTERP1 CLAMP mode on lane 0: clamp lane0_in to [base0, base1]
             if (c0 & (1 << 15)) != 0 {
-                (sm0 as i32).clamp(self.base[0] as i32, self.base[1] as i32) as u32
+                (lane0_in as i32).clamp(self.base[0] as i32, self.base[1] as i32) as u32
             } else {
-                sm0.clamp(self.base[0], self.base[1])
+                lane0_in.clamp(self.base[0], self.base[1])
             }
-        } else if (c0 & (1 << 18)) != 0 {
-            sm0
         } else {
-            sm0.wrapping_add(self.base[0])
+            lane0_in.wrapping_add(self.base[0])
         };
 
-        let r1 = if !is_interp1 && (c0 & (1 << 21)) != 0 {
-            // INTERP0 BLEND mode on lane 1: base0 + ((alpha * (base1 - base0)) >> 8)
-            let alpha = sm0 & 0xFF;
+        let r1 = if blend {
+            // RP2040 Datasheet §2.3.1.6: alpha comes from lane 1 (sm1 & 0xFF).
+            let alpha = sm1 & 0xFF;
             if (c1 & (1 << 15)) != 0 {
                 let b0 = self.base[0] as i32;
                 let b1 = self.base[1] as i32;
@@ -407,13 +405,16 @@ impl Interp {
                 let diff = b1.wrapping_sub(b0) as i64;
                 (b0 as i64 + ((i64::from(alpha) * diff) >> 8)) as u32
             }
-        } else if (c1 & (1 << 18)) != 0 {
-            sm1
         } else {
-            sm1.wrapping_add(self.base[1])
+            lane1_in.wrapping_add(self.base[1])
         };
 
-        let full = sm0.wrapping_add(sm1).wrapping_add(self.base[2]);
+        let full = if blend {
+            // In BLEND mode, FULL = BASE2 + sm0 (lane 1 drives blend alpha instead).
+            sm0.wrapping_add(self.base[2])
+        } else {
+            sm0.wrapping_add(sm1).wrapping_add(self.base[2])
+        };
         (r0, r1, full, ov0, ov1)
     }
 
@@ -947,7 +948,7 @@ impl IoBank0 {
             state: state.clone(),
         };
         Self {
-            inner: AtomicRegisterFile::new(def, behavior).with_name("gpiob"),
+            inner: AtomicRegisterFile::new(def, behavior).with_name("gpiob").with_w1c_offsets(&[0x0F0, 0x0F4, 0x0F8, 0x0FC]),
             state,
         }
     }

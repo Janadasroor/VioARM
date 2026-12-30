@@ -178,7 +178,7 @@ impl Rp2040Timer {
     pub fn for_device<D: Device>(clock: Arc<Mutex<ClockState>>) -> Self {
         let def = D::peripheral("TIMER").expect("RP2040 TIMER missing in SVD");
         Self {
-            inner: AtomicRegisterFile::new(def, TimerBehavior::new(clock))
+            inner: AtomicRegisterFile::new(def, TimerBehavior::new(clock)).with_w1c_offsets(&[0x20, 0x34])
                 .with_exception(Some(16)), // TIMER_IRQ_0..3 = exceptions 16..19
         }
     }

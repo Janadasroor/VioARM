@@ -27,7 +27,7 @@ pub struct Ra4m1Adc14 {
     ranges: [Region; 1],
     icu: Option<Arc<Mutex<Ra4m1IcuState>>>,
     /// Raw injected 12-bit codes for channels `0..28`.
-    ain_code12: [u16; 28],
+    ain_code14: [u16; 28],
     adcsr: u16,
     adansa0: u16,
     adansa1: u16,
@@ -56,7 +56,7 @@ impl Ra4m1Adc14 {
         Self {
             ranges: [Region::new(ADC_BASE, ADC_SIZE)],
             icu: None,
-            ain_code12: [0; 28],
+            ain_code14: [0; 28],
             adcsr: 0,
             adansa0: 0,
             adansa1: 0,
@@ -80,33 +80,35 @@ impl Ra4m1Adc14 {
         self
     }
 
-    fn format_sample(&self, code12: u16) -> u16 {
+    fn format_sample(&self, code14: u16) -> u16 {
         let is_14bit = ((self.adcer >> 1) & 3) == 3;
         let left_align = ((self.adcer >> 15) & 1) != 0;
         if is_14bit {
-            let code14 = (code12 << 2) | (code12 >> 10);
             if left_align {
                 code14 << 2
             } else {
                 code14
             }
-        } else if left_align {
-            code12 << 4
         } else {
-            code12
+            let code12 = code14 >> 2;
+            if left_align {
+                code12 << 4
+            } else {
+                code12
+            }
         }
     }
 
     fn run_scan(&mut self) {
         for ch in 0..15usize {
             if (self.adansa0 & (1 << ch)) != 0 {
-                self.addr[ch] = self.format_sample(self.ain_code12[ch]);
+                self.addr[ch] = self.format_sample(self.ain_code14[ch]);
             }
         }
         for bit in 0..10usize {
             if (self.adansa1 & (1 << bit)) != 0 {
                 let ch = 16 + bit;
-                self.addr[ch] = self.format_sample(self.ain_code12[ch]);
+                self.addr[ch] = self.format_sample(self.ain_code14[ch]);
             }
         }
         // Single-scan mode (ADCS == 0): ADST auto-clears upon completion
@@ -215,19 +217,19 @@ impl Peripheral for Ra4m1Adc14 {
 
     fn drive_inputs(&mut self, value: u32) {
         let ch_enc = (value >> 16) & 0x1F;
-        let code = (value & 0x0FFF) as u16;
+        let code = (value & 0x3FFF) as u16;
         if ch_enc == 0 {
-            self.ain_code12 = [code; 28];
+            self.ain_code14 = [code; 28];
         } else {
             let ch = (ch_enc - 1) as usize;
             if ch < 28 {
-                self.ain_code12[ch] = code;
+                self.ain_code14[ch] = code;
             }
         }
     }
 
     fn adc_resolution_bits(&self) -> u8 {
-        12
+        14
     }
 }
 

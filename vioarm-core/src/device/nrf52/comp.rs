@@ -255,7 +255,7 @@ impl Peripheral for Nrf52Comp {
             }
             PSEL => self.psel = merge_byte(self.psel, val, shift) & 7,
             REFSEL => self.refsel = merge_byte(self.refsel, val, shift) & 0xF,
-            EXTREFSEL => self.extrefsel = merge_byte(self.extrefsel, val, shift) & 7,
+            EXTREFSEL => self.extrefsel = merge_byte(self.extrefsel, val, shift) & if self.enable == 1 { 1 } else { 7 },
             ANADETECT => self.anadetect = merge_byte(self.anadetect, val, shift) & 3,
             TH => self.th = merge_byte(self.th, val, shift) & 0x3F3F,
             MODE => self.mode = merge_byte(self.mode, val, shift) & 0x0103,

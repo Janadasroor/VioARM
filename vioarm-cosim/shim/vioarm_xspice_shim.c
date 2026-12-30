@@ -296,8 +296,13 @@ static int parse_pin_list(const char *spec, PinSpec *dst, unsigned int max_pins,
     if (!copy) return -1;
     unsigned int count = 0;
     char *save = NULL;
-    for (char *tok = strtok_r(copy, ",; ", &save); tok && count < max_pins;
+    for (char *tok = strtok_r(copy, ",; ", &save); tok;
          tok = strtok_r(NULL, ",; ", &save)) {
+        if (count >= max_pins) {
+            fprintf(stderr, "vioarm_xspice_shim: too many pins (max %u) at '%s'\n", max_pins, tok);
+            free(copy);
+            return -1;
+        }
         if (parse_one_pin(tok, &dst[count]) == 0) {
             count++;
         } else {

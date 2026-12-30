@@ -218,6 +218,10 @@ impl Nrf52Qspi {
             return;
         }
         let opcode = (self.cinstrconf & 0xFF) as u8;
+        let wren = ((self.cinstrconf >> 15) & 1) != 0;
+        if wren {
+            self.flash_sreg |= 0x02;
+        }
         match opcode {
             0x9F => {
                 // JEDEC RDID
@@ -339,10 +343,10 @@ impl Peripheral for Nrf52Qspi {
             }
             READ_SRC => self.read_src = merge_byte(self.read_src, val, shift),
             READ_DST => self.read_dst = merge_byte(self.read_dst, val, shift),
-            READ_CNT => self.read_cnt = merge_byte(self.read_cnt, val, shift) & 0x000F_FFFF,
+            READ_CNT => self.read_cnt = merge_byte(self.read_cnt, val, shift) & 0x0003_FFFF,
             WRITE_DST => self.write_dst = merge_byte(self.write_dst, val, shift),
             WRITE_SRC => self.write_src = merge_byte(self.write_src, val, shift),
-            WRITE_CNT => self.write_cnt = merge_byte(self.write_cnt, val, shift) & 0x000F_FFFF,
+            WRITE_CNT => self.write_cnt = merge_byte(self.write_cnt, val, shift) & 0x0003_FFFF,
             ERASE_PTR => self.erase_ptr = merge_byte(self.erase_ptr, val, shift),
             ERASE_LEN => self.erase_len = merge_byte(self.erase_len, val, shift) & 3,
             PSEL_SCK => self.psel[0] = merge_byte(self.psel[0], val, shift),
@@ -357,7 +361,7 @@ impl Peripheral for Nrf52Qspi {
             DPMDUR => self.dpmdur = merge_byte(self.dpmdur, val, shift),
             ADDRCONF => self.addrconf = merge_byte(self.addrconf, val, shift),
             CINSTRCONF => {
-                self.cinstrconf = merge_byte(self.cinstrconf, val, shift);
+                self.cinstrconf = merge_byte(self.cinstrconf, val, shift) & 0xFFFF;
                 if shift == 24 {
                     self.execute_cinstr();
                 }
@@ -368,6 +372,19 @@ impl Peripheral for Nrf52Qspi {
             _ => {}
         }
         Ok(())
+    }
+
+    fn write_u32(&mut self, addr: u32, val: u32) -> Result<(), BusError> {
+        if addr == REG_BASE + CINSTRCONF {
+            self.cinstrconf = val & 0xFFFF;
+            self.execute_cinstr();
+            return Ok(());
+        }
+        let [b0, b1, b2, b3] = val.to_le_bytes();
+        self.write(addr, b0)?;
+        self.write(addr.wrapping_add(1), b1)?;
+        self.write(addr.wrapping_add(2), b2)?;
+        self.write(addr.wrapping_add(3), b3)
     }
 
     fn reset(&mut self) {

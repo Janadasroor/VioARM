@@ -520,3 +520,77 @@ fn nrf52840_usbd_enumeration_and_epout_easydma() {
     assert_eq!(read32(m.core.mem(), USBD + 0x71C), 4); // EPOUT[1].AMOUNT
     assert_eq!(read32(m.core.mem(), dst), u32::from_le_bytes(*b"USB!"));
 }
+
+#[test]
+fn nrf52840_usbd_audit_framecntr_epstatus_and_shorts() {
+    const USBD: u32 = 0x4002_7000;
+    let mut m = Machine::for_mem("nrf52840", board::nrf52840());
+    write32(m.core.mem(), USBD + 0x500, 1); // ENABLE
+    write32(m.core.mem(), USBD + 0x504, 1); // USBPULLUP
+    write32(m.core.mem(), USBD + 0x200, 0x1F); // SHORTS
+    assert_eq!(read32(m.core.mem(), USBD + 0x200), 0x1F);
+    // Advance 3 ms (3 * 64_000 cycles) -> FRAMECNTR == 3
+    m.core.mem().tick_by(192_000);
+    assert_eq!(read32(m.core.mem(), USBD + 0x520), 3);
+    assert_eq!(read32(m.core.mem(), USBD + 0x154), 1); // EVENTS_SOF
+    // EPIN0 completion sets EPSTATUS[0]
+    write32(m.core.mem(), USBD + 0x608, 0);
+    write32(m.core.mem(), USBD + 0x004, 1); // TASKS_STARTEPIN[0]
+    assert_ne!(read32(m.core.mem(), USBD + 0x468) & 1, 0);
+}
+
+#[test]
+fn nrf52840_deep_audit_p0_p1_regressions() {
+    const SAADC: u32 = 0x4000_7000;
+    const USBD: u32 = 0x4002_7000;
+    const RNG: u32 = 0x4000_D000;
+    const QSPI: u32 = 0x4002_9000;
+    const PPI: u32 = 0x4001_F000;
+    let mut m = Machine::for_mem("nrf52840", board::nrf52840());
+
+    // 1. P0: SAADC channel limit LIMITH raises NVIC IRQ 7 when INTEN bit 6 is set, and reset() clears it
+    assert!(m.adc_inject_mv(0, 3000));
+    write32(m.core.mem(), SAADC + 0x500, 1);            // ENABLE
+    write32(m.core.mem(), SAADC + 0x510, 1);            // CH[0].PSELP = AIN0
+    write32(m.core.mem(), SAADC + 0x51C, (100u32 << 16) | 0); // CH[0].LIMIT: HIGH=100, LOW=0
+    write32(m.core.mem(), SAADC + 0x5F0, 2);            // RESOLUTION = 12-bit
+    write32(m.core.mem(), SAADC + 0x62C, 0x2000_2000);  // RESULT.PTR
+    write32(m.core.mem(), SAADC + 0x630, 1);            // RESULT.MAXCNT = 1
+    write32(m.core.mem(), SAADC + 0x304, 1 << 6);       // INTENSET.CH0LIMITH (bit 6)
+    write32(m.core.mem(), SAADC + 0x000, 1);            // TASKS_START
+    write32(m.core.mem(), SAADC + 0x004, 1);            // TASKS_SAMPLE
+    assert_eq!(read32(m.core.mem(), SAADC + 0x118), 1); // EVENTS_CH[0].LIMITH
+    write32(m.core.mem(), 0xE000_E100, 1 << 7);         // NVIC_ISER0: enable IRQ 7 (SAADC)
+    m.core.mem().tick_by(1);
+    let icsr = read32(m.core.mem(), 0xE000_ED04); // SCB.ICSR.VECTPENDING[17:12]
+    assert_eq!((icsr >> 12) & 0x3F, 16 + 7);
+    m.core.mem().reset_devices();
+    assert_eq!(read32(m.core.mem(), SAADC + 0x118), 0); // cleared by reset()
+
+    // 2. P0 + P1: USBD EPIN EasyDMA queues mailbox transfer & SIZE.EPOUT is RO
+    write32(m.core.mem(), USBD + 0x500, 1); // ENABLE
+    write32(m.core.mem(), USBD + 0x4A0, 0x55); // attempt write to RO SIZE.EPOUT[0]
+    assert_eq!(read32(m.core.mem(), USBD + 0x4A0), 0);
+    write32(m.core.mem(), 0x2000_3000, 0x4433_2211);
+    write32(m.core.mem(), USBD + 0x510, 0x03); // EPINEN: EP0 + EP1
+    write32(m.core.mem(), USBD + 0x614, 0x2000_3000); // EPIN[1].PTR
+    write32(m.core.mem(), USBD + 0x618, 4);           // EPIN[1].MAXCNT
+    write32(m.core.mem(), USBD + 0x008, 1);           // TASKS_STARTEPIN[1]
+    m.core.mem().tick_by(4);
+    assert_eq!(read32(m.core.mem(), USBD + 0x61C), 4); // EPIN[1].AMOUNT
+    assert_eq!(read32(m.core.mem(), USBD + 0x10C), 1); // EVENTS_ENDEPIN[1]
+
+    // 3. P1: RNG.SHORTS VALRDY_STOP stops generator after first byte
+    write32(m.core.mem(), RNG + 0x200, 1); // SHORTS.VALRDY_STOP
+    write32(m.core.mem(), RNG + 0x000, 1); // TASKS_START
+    assert_eq!(read32(m.core.mem(), RNG + 0x100), 1);
+    write32(m.core.mem(), RNG + 0x100, 0); // clear VALRDY -> stays 0 because stopped!
+    assert_eq!(read32(m.core.mem(), RNG + 0x100), 0);
+
+    // 4. P1: QSPI READ.CNT masked to 18 bits (0x0003_FFFF)
+    write32(m.core.mem(), QSPI + 0x50C, 0xFFFF_FFFF);
+    assert_eq!(read32(m.core.mem(), QSPI + 0x50C), 0x0003_FFFF);
+
+    // 5. P1: PPI internal CONST_ONE_OFF (0xFFC) returns 0 on arbitrary CPU reads
+    assert_eq!(read32(m.core.mem(), PPI + 0xFFC), 0);
+}

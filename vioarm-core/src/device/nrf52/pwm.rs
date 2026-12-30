@@ -165,6 +165,22 @@ impl Nrf52Pwm {
         self.counter = 0;
         self.ev_seqstarted[seq] = 1;
         self.ev_seqend[seq] = 1;
+        // Apply SHORTS: bit 0 = SEQEND0_STOP, bit 1 = SEQEND1_STOP
+        if (seq == 0 && (self.shorts & (1 << 0)) != 0)
+            || (seq == 1 && (self.shorts & (1 << 1)) != 0)
+        {
+            self.running = false;
+            self.ev_stopped = 1;
+        }
+        // LOOP register: when non-zero, sequence looping completes -> EVENTS_LOOPSDONE
+        if self.loop_reg > 0 && seq == 1 {
+            self.ev_loopsdone = 1;
+            if (self.shorts & (1 << 4)) != 0 {
+                // LOOPSDONE_STOP
+                self.running = false;
+                self.ev_stopped = 1;
+            }
+        }
         self.update_pins();
     }
 }
@@ -225,6 +241,9 @@ impl Peripheral for Nrf52Pwm {
                 } else if load_mode == 1 && idx == 1 {
                     self.compare[2] = self.compare[1];
                     self.compare[3] = self.compare[1];
+                } else if load_mode == 3 && idx == 3 {
+                    // WaveForm mode: 4th halfword sets COUNTERTOP (ch 0..2 are compare values)
+                    self.countertop = u32::from(self.compare[3]) & 0x7FFF;
                 }
                 self.update_pins();
             }

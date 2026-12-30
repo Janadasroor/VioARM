@@ -60,6 +60,32 @@ struct PioSm {
     tx_fifo: VecDeque<u32>,
     rx_fifo: VecDeque<u32>,
     stalled: bool,
+    irq_wait_pending: Option<u8>,
+    pending_exec: Option<u16>,
+}
+
+impl PioSm {
+    #[inline]
+    fn tx_depth(&self) -> usize {
+        if (self.shiftctrl & (1 << 30)) != 0 {
+            8 // FJOIN_TX
+        } else if (self.shiftctrl & (1 << 31)) != 0 {
+            0 // FJOIN_RX
+        } else {
+            4
+        }
+    }
+
+    #[inline]
+    fn rx_depth(&self) -> usize {
+        if (self.shiftctrl & (1 << 31)) != 0 {
+            8 // FJOIN_RX
+        } else if (self.shiftctrl & (1 << 30)) != 0 {
+            0 // FJOIN_TX
+        } else {
+            4
+        }
+    }
 }
 
 impl Default for PioSm {
@@ -81,6 +107,8 @@ impl Default for PioSm {
             tx_fifo: VecDeque::new(),
             rx_fifo: VecDeque::new(),
             stalled: false,
+            irq_wait_pending: None,
+            pending_exec: None,
         }
     }
 }
@@ -107,6 +135,8 @@ pub struct Rp2040Pio {
     irq1_inte: u32,
     irq1_intf: u32,
     rx_latch: [u32; 4],
+    write_buf_addr: u32,
+    write_buf_val: u32,
 }
 
 impl Rp2040Pio {
@@ -138,6 +168,8 @@ impl Rp2040Pio {
             irq1_inte: 0,
             irq1_intf: 0,
             rx_latch: [0; 4],
+            write_buf_addr: u32::MAX,
+            write_buf_val: 0,
         }
     }
 
@@ -173,13 +205,15 @@ impl Rp2040Pio {
     fn fstat(&self) -> u32 {
         let mut v = 0u32;
         for i in 0..4 {
-            if self.sm[i].rx_fifo.len() >= 4 {
+            let rx_cap = self.sm[i].rx_depth();
+            let tx_cap = self.sm[i].tx_depth();
+            if self.sm[i].rx_fifo.len() >= rx_cap {
                 v |= 1 << i; // RXFULL
             }
             if self.sm[i].rx_fifo.is_empty() {
                 v |= 1 << (8 + i); // RXEMPTY
             }
-            if self.sm[i].tx_fifo.len() >= 4 {
+            if self.sm[i].tx_fifo.len() >= tx_cap {
                 v |= 1 << (16 + i); // TXFULL
             }
             if self.sm[i].tx_fifo.is_empty() {
@@ -192,8 +226,8 @@ impl Rp2040Pio {
     fn flevel(&self) -> u32 {
         let mut v = 0u32;
         for i in 0..4 {
-            let tx = (self.sm[i].tx_fifo.len().min(4) as u32) & 0xF;
-            let rx = (self.sm[i].rx_fifo.len().min(4) as u32) & 0xF;
+            let tx = (self.sm[i].tx_fifo.len().min(8) as u32) & 0xF;
+            let rx = (self.sm[i].rx_fifo.len().min(8) as u32) & 0xF;
             v |= tx << (i * 8);
             v |= rx << (i * 8 + 4);
         }
@@ -206,7 +240,7 @@ impl Rp2040Pio {
             if !self.sm[i].rx_fifo.is_empty() {
                 v |= 1 << i; // SMn_RXNEMPTY
             }
-            if self.sm[i].tx_fifo.len() < 4 {
+            if self.sm[i].tx_fifo.len() < self.sm[i].tx_depth() {
                 v |= 1 << (4 + i); // SMn_TXNFULL
             }
         }
@@ -248,6 +282,7 @@ impl Rp2040Pio {
 
         let op = (instr >> 13) & 7;
         let mut jumped = false;
+        let mut stalled = false;
 
         match op {
             0 => {
@@ -313,8 +348,7 @@ impl Rp2040Pio {
                     _ => true,
                 };
                 if !cond_met {
-                    sm.stalled = true;
-                    return;
+                    stalled = true;
                 }
             }
             2 => {
@@ -344,10 +378,15 @@ impl Rp2040Pio {
                 let autopush = ((sm.shiftctrl >> 16) & 1) != 0;
                 let push_th = ((sm.shiftctrl >> 20) & 0x1F) as u8;
                 let thresh = if push_th == 0 { 32 } else { push_th };
-                if autopush && sm.isr_count >= thresh && sm.rx_fifo.len() < 4 {
-                    sm.rx_fifo.push_back(sm.isr);
-                    sm.isr = 0;
-                    sm.isr_count = 0;
+                if autopush && sm.isr_count >= thresh {
+                    if sm.rx_fifo.len() < sm.rx_depth() {
+                        sm.rx_fifo.push_back(sm.isr);
+                        sm.isr = 0;
+                        sm.isr_count = 0;
+                    } else {
+                        stalled = true;
+                        self.fdebug |= 1 << sm_idx; // RXSTALL
+                    }
                 }
             }
             3 => {
@@ -363,39 +402,45 @@ impl Rp2040Pio {
                         sm.osr = w;
                         sm.osr_count = 0;
                     } else {
-                        sm.stalled = true;
-                        return;
+                        stalled = true;
+                        self.fdebug |= 1 << (24 + sm_idx); // TXSTALL
                     }
                 }
-                let mask = if bits == 32 { u32::MAX } else { (1u32 << bits) - 1 };
-                let shift_right = ((sm.shiftctrl >> 19) & 1) != 0;
-                let val = if shift_right {
-                    let v = sm.osr & mask;
-                    sm.osr = sm.osr.checked_shr(bits).unwrap_or(0);
-                    v
-                } else {
-                    let v = sm.osr.checked_shr(32 - bits).unwrap_or(0) & mask;
-                    sm.osr = sm.osr.checked_shl(bits).unwrap_or(0);
-                    v
-                };
-                sm.osr_count = sm.osr_count.saturating_add(bits as u8).min(32);
-                let out_base = sm.pinctrl & 0x1F;
-                let out_count = (sm.pinctrl >> 20) & 0x3F;
-                match dst {
-                    0 => Self::write_pin_field(&mut pad_out, out_base, out_count, val),
-                    1 => sm.x = val,
-                    2 => sm.y = val,
-                    3 => {} // NULL
-                    4 => Self::write_pin_field(&mut pad_oe, out_base, out_count, val),
-                    5 => {
-                        sm.pc = (val & 0x1F) as u8;
-                        jumped = true;
+                if !stalled {
+                    let mask = if bits == 32 { u32::MAX } else { (1u32 << bits) - 1 };
+                    let shift_right = ((sm.shiftctrl >> 19) & 1) != 0;
+                    let val = if shift_right {
+                        let v = sm.osr & mask;
+                        sm.osr = sm.osr.checked_shr(bits).unwrap_or(0);
+                        v
+                    } else {
+                        let v = sm.osr.checked_shr(32 - bits).unwrap_or(0) & mask;
+                        sm.osr = sm.osr.checked_shl(bits).unwrap_or(0);
+                        v
+                    };
+                    sm.osr_count = sm.osr_count.saturating_add(bits as u8).min(32);
+                    let out_base = sm.pinctrl & 0x1F;
+                    let out_count = (sm.pinctrl >> 20) & 0x3F;
+                    match dst {
+                        0 => Self::write_pin_field(&mut pad_out, out_base, out_count, val),
+                        1 => sm.x = val,
+                        2 => sm.y = val,
+                        3 => {} // NULL
+                        4 => Self::write_pin_field(&mut pad_oe, out_base, out_count, val),
+                        5 => {
+                            sm.pc = (val & 0x1F) as u8;
+                            jumped = true;
+                        }
+                        6 => {
+                            sm.isr = val;
+                            sm.isr_count = bits as u8;
+                        }
+                        7 => {
+                            // OUT EXEC: execute 16-bit instruction on next cycle
+                            sm.pending_exec = Some((val & 0xFFFF) as u16);
+                        }
+                        _ => {}
                     }
-                    6 => {
-                        sm.isr = val;
-                        sm.isr_count = bits as u8;
-                    }
-                    _ => {}
                 }
             }
             4 => {
@@ -407,13 +452,13 @@ impl Rp2040Pio {
                     let push_th = ((sm.shiftctrl >> 20) & 0x1F) as u8;
                     let thresh = if push_th == 0 { 32 } else { push_th };
                     if !if_cond || sm.isr_count >= thresh {
-                        if sm.rx_fifo.len() < 4 {
+                        if sm.rx_fifo.len() < sm.rx_depth() {
                             sm.rx_fifo.push_back(sm.isr);
                             sm.isr = 0;
                             sm.isr_count = 0;
                         } else if block {
-                            sm.stalled = true;
-                            return;
+                            stalled = true;
+                            self.fdebug |= 1 << sm_idx; // RXSTALL
                         }
                     }
                 } else {
@@ -424,8 +469,8 @@ impl Rp2040Pio {
                             sm.osr = w;
                             sm.osr_count = 0;
                         } else if block {
-                            sm.stalled = true;
-                            return;
+                            stalled = true;
+                            self.fdebug |= 1 << (24 + sm_idx); // TXSTALL
                         } else {
                             sm.osr = sm.x;
                             sm.osr_count = 0;
@@ -444,6 +489,13 @@ impl Rp2040Pio {
                     1 => sm.x,
                     2 => sm.y,
                     3 => 0,
+                    5 => {
+                        // MOV STATUS: all-1s if selected FIFO level < STATUS_N, else 0
+                        let status_n = (sm.execctrl & 0x0F) as usize;
+                        let sel_rx = ((sm.execctrl >> 4) & 1) != 0;
+                        let level = if sel_rx { sm.rx_fifo.len() } else { sm.tx_fifo.len() };
+                        if level < status_n { u32::MAX } else { 0 }
+                    }
                     6 => sm.isr,
                     7 => sm.osr,
                     _ => 0,
@@ -459,6 +511,10 @@ impl Rp2040Pio {
                     0 => Self::write_pin_field(&mut pad_out, out_base, out_count, val),
                     1 => sm.x = val,
                     2 => sm.y = val,
+                    4 => {
+                        // MOV EXEC: execute 16-bit instruction on next cycle
+                        sm.pending_exec = Some((val & 0xFFFF) as u16);
+                    }
                     5 => {
                         sm.pc = (val & 0x1F) as u8;
                         jumped = true;
@@ -477,6 +533,7 @@ impl Rp2040Pio {
             6 => {
                 // IRQ
                 let clr = ((instr >> 6) & 1) != 0;
+                let wait = ((instr >> 5) & 1) != 0;
                 let idx = (instr & 0x1F) as u32;
                 let bit = if (idx & 0x10) != 0 {
                     ((idx & 3) + (sm_idx as u32)) & 3
@@ -485,6 +542,18 @@ impl Rp2040Pio {
                 };
                 if clr {
                     irq_flags &= !(1 << bit);
+                } else if wait {
+                    if sm.irq_wait_pending == Some(bit as u8) {
+                        if ((irq_flags >> bit) & 1) == 0 {
+                            sm.irq_wait_pending = None;
+                        } else {
+                            stalled = true;
+                        }
+                    } else {
+                        irq_flags |= 1 << bit;
+                        sm.irq_wait_pending = Some(bit as u8);
+                        stalled = true;
+                    }
                 } else {
                     irq_flags |= 1 << bit;
                 }
@@ -506,16 +575,19 @@ impl Rp2040Pio {
             _ => {}
         }
 
-        if from_mem && !jumped {
-            let wrap_top = ((sm.execctrl >> 12) & 0x1F) as u8;
-            let wrap_bot = ((sm.execctrl >> 7) & 0x1F) as u8;
-            if sm.pc == wrap_top {
-                sm.pc = wrap_bot;
-            } else {
-                sm.pc = (sm.pc + 1) & 0x1F;
+        sm.stalled = stalled;
+        if !stalled {
+            if from_mem && !jumped {
+                let wrap_top = ((sm.execctrl >> 12) & 0x1F) as u8;
+                let wrap_bot = ((sm.execctrl >> 7) & 0x1F) as u8;
+                if sm.pc == wrap_top {
+                    sm.pc = wrap_bot;
+                } else {
+                    sm.pc = (sm.pc + 1) & 0x1F;
+                }
             }
+            sm.delay = delay_val;
         }
-        sm.delay = delay_val;
 
         self.pad_out = pad_out;
         self.pad_oe = pad_oe;
@@ -523,7 +595,7 @@ impl Rp2040Pio {
         self.sync_gpio();
     }
 
-    fn read_word(&mut self, reg: u32) -> u32 {
+    fn read_reg_word(&mut self, reg: u32) -> u32 {
         match reg {
             0x000 => self.ctrl & 0xF,
             0x004 => self.fstat(),
@@ -531,7 +603,12 @@ impl Rp2040Pio {
             0x00C => self.flevel(),
             0x020 | 0x024 | 0x028 | 0x02C => {
                 let sm = ((reg - 0x020) / 4) as usize;
-                let w = self.sm[sm].rx_fifo.pop_front().unwrap_or(0);
+                let w = if let Some(v) = self.sm[sm].rx_fifo.pop_front() {
+                    v
+                } else {
+                    self.fdebug |= 1 << (8 + sm); // RXUNDER
+                    0
+                };
                 self.rx_latch[sm] = w;
                 w
             }
@@ -544,7 +621,7 @@ impl Rp2040Pio {
                 let sm = ((r - 0x0C8) / 0x18) as usize;
                 match (r - 0x0C8) % 0x18 {
                     0x00 => self.sm[sm].clkdiv,
-                    0x04 => self.sm[sm].execctrl,
+                    0x04 => (self.sm[sm].execctrl & !(1u32 << 31)) | (u32::from(self.sm[sm].stalled) << 31),
                     0x08 => self.sm[sm].shiftctrl,
                     0x0C => u32::from(self.sm[sm].pc),
                     0x10 => u32::from(self.instr_mem[self.sm[sm].pc as usize]),
@@ -563,7 +640,7 @@ impl Rp2040Pio {
         }
     }
 
-    fn write_word(&mut self, reg: u32, op: AtomicOp, val: u32) {
+    fn write_reg_word(&mut self, reg: u32, op: AtomicOp, val: u32) {
         let apply = |cur: u32| -> u32 {
             match op {
                 AtomicOp::Write => val,
@@ -582,6 +659,9 @@ impl Rp2040Pio {
                         self.sm[i].isr_count = 0;
                         self.sm[i].osr_count = 32;
                         self.sm[i].delay = 0;
+                        self.sm[i].stalled = false;
+                        self.sm[i].irq_wait_pending = None;
+                        self.sm[i].pending_exec = None;
                     }
                     if (val & (1 << (8 + i))) != 0 && op != AtomicOp::Clear {
                         self.sm[i].clk_acc = 0;
@@ -591,7 +671,7 @@ impl Rp2040Pio {
             0x008 => self.fdebug &= !val,
             0x010 | 0x014 | 0x018 | 0x01C => {
                 let sm = ((reg - 0x010) / 4) as usize;
-                if self.sm[sm].tx_fifo.len() < 4 {
+                if self.sm[sm].tx_fifo.len() < self.sm[sm].tx_depth() {
                     self.sm[sm].tx_fifo.push_back(val);
                 } else {
                     self.fdebug |= 1 << (16 + sm);
@@ -635,7 +715,7 @@ impl Peripheral for Rp2040Pio {
         let reg = raw_off & !3;
         let shift = (raw_off & 3) * 8;
         let word = if shift == 0 || !matches!(reg, 0x020 | 0x024 | 0x028 | 0x02C) {
-            self.read_word(reg)
+            self.read_reg_word(reg)
         } else {
             let sm = ((reg - 0x020) / 4) as usize;
             self.rx_latch[sm]
@@ -644,29 +724,30 @@ impl Peripheral for Rp2040Pio {
     }
 
     fn write(&mut self, addr: u32, val: u8) -> Result<(), BusError> {
-        // Buffer full 32-bit writes cleanly on lane 3 (matching 32-bit MMIO writes)
+        // RP2040 Datasheet §2.1.4: narrow 8-bit writes replicate byte across all 4 lanes.
         let off = addr.wrapping_sub(self.base);
         let (op, raw_off) = decode_alias(off);
         let reg = raw_off & !3;
-        let shift = (raw_off & 3) * 8;
-        // For single-word registers, merge directly; for FIFO/INSTR/CTRL apply on word completion.
-        thread_local! {
-            static WRITE_BUF: core::cell::Cell<(u32, u32)> = const { core::cell::Cell::new((0, 0)) };
-        }
-        let next = WRITE_BUF.with(|cell| {
-            let (last_reg, cur) = cell.get();
-            let base_val = if last_reg == (addr & !3) && shift != 0 {
-                cur
-            } else {
-                0
-            };
-            let merged = merge_byte(base_val, val, shift);
-            cell.set((addr & !3, merged));
-            merged
-        });
-        if shift == 24 {
-            self.write_word(reg, op, next);
-        }
+        let rep = u32::from_ne_bytes([val; 4]);
+        self.write_reg_word(reg, op, rep);
+        Ok(())
+    }
+
+    fn write_u16(&mut self, addr: u32, val: u16) -> Result<(), BusError> {
+        // RP2040 Datasheet §2.1.4: narrow 16-bit writes replicate halfword across both halves.
+        let off = addr.wrapping_sub(self.base);
+        let (op, raw_off) = decode_alias(off);
+        let reg = raw_off & !3;
+        let rep = u32::from(val) | (u32::from(val) << 16);
+        self.write_reg_word(reg, op, rep);
+        Ok(())
+    }
+
+    fn write_u32(&mut self, addr: u32, val: u32) -> Result<(), BusError> {
+        let off = addr.wrapping_sub(self.base);
+        let (op, raw_off) = decode_alias(off);
+        let reg = raw_off & !3;
+        self.write_reg_word(reg, op, val);
         Ok(())
     }
 
@@ -686,9 +767,13 @@ impl Peripheral for Rp2040Pio {
                     self.sm[sm_idx].delay -= 1;
                     continue;
                 }
-                let pc = self.sm[sm_idx].pc as usize;
-                let instr = self.instr_mem[pc];
-                self.exec_instr(sm_idx, instr, true);
+                if let Some(exec_op) = self.sm[sm_idx].pending_exec.take() {
+                    self.exec_instr(sm_idx, exec_op, false);
+                } else {
+                    let pc = self.sm[sm_idx].pc as usize;
+                    let instr = self.instr_mem[pc];
+                    self.exec_instr(sm_idx, instr, true);
+                }
                 if self.sm[sm_idx].stalled {
                     break;
                 }

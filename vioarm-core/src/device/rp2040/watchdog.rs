@@ -164,6 +164,14 @@ impl Peripheral for Rp2040Watchdog {
     }
     fn reset(&mut self) {
         self.inner.reset();
+        // Sync surviving SCRATCH0..7 and REASON back into RegisterFile storage
+        // so subsequent atomic alias RMW writes read the retained values.
+        self.inner.inner_mut().with_view(|view, beh| {
+            view.set(0x08, beh.reason);
+            for i in 0..8 {
+                view.set(0x0C + (i as u32) * 4, beh.scratch[i]);
+            }
+        });
     }
     fn tick(&mut self, delta: u64) {
         self.inner.tick(delta);
