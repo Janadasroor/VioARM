@@ -4,6 +4,7 @@
 //! peripheral behavior code do not recompile 3.8M lines of static SVD tables.
 
 pub mod per_dname;
+pub mod rp2040;
 pub mod stm32f030;
 pub mod stm32f031;
 pub mod stm32f042;

@@ -38,6 +38,8 @@ pub const PIN_BOARDS: &[&str] = &[
     "stm32u575",
     "stm32wba55",
     "stm32l552",
+    "rp2040",
+    "pico",
 ];
 
 /// Blue-Pill-class `stm32f103`: `PC13` is the board LED (`examples/blink.rs`
@@ -417,9 +419,34 @@ pub fn pin_labels(board: &str) -> Option<&'static [(&'static str, &'static str)]
         b"stm32u575" => Some(STM32U575_PINS),
         b"stm32wba55" => Some(STM32WBA55_PINS),
         b"stm32l552" => Some(STM32L552_PINS),
+        b"rp2040" | b"pico" => Some(RP2040_PINS),
         _ => None,
     }
 }
+/// Raspberry Pi Pico (`rp2040` / `pico`): `GP0/GP1` UART0, `GP25` onboard LED
+/// (co-sim `PB9`), `GP26..GP28` ADC0..2 (co-sim `PB10..PB12`), `GP0..GP15` map
+/// to co-sim port A (`PA0..PA15`) and `GP16..GP29` to port B (`PB0..PB13`).
+const RP2040_PINS: &[(&str, &str)] = &[
+    ("GP0", "UART0_TX"),
+    ("GP1", "UART0_RX"),
+    ("GP2", "PWM1_A"),
+    ("GP3", "PWM1_B"),
+    ("GP4", "I2C0_SDA"),
+    ("GP5", "I2C0_SCL"),
+    ("GP6", "PWM3_A"),
+    ("GP7", "PWM3_B"),
+    ("GP8", "UART1_TX"),
+    ("GP9", "UART1_RX"),
+    ("GP16", "SPI0_RX"),
+    ("GP17", "SPI0_CSN"),
+    ("GP18", "SPI0_SCK"),
+    ("GP19", "SPI0_TX"),
+    ("GP25", "LED_O"),
+    ("GP26", "ADC0"),
+    ("GP27", "ADC1"),
+    ("GP28", "ADC2"),
+];
+
 
 #[cfg(test)]
 mod tests {
@@ -434,7 +461,7 @@ mod tests {
 
     #[test]
     fn all_twenty_boards_carry_tables() {
-        assert_eq!(PIN_BOARDS.len(), 20);
+        assert_eq!(PIN_BOARDS.len(), 22);
         for board in PIN_BOARDS {
             let table = pin_labels(board);
             assert!(table.is_some(), "{board} carries a table");
@@ -445,10 +472,17 @@ mod tests {
     #[test]
     fn serial_and_swd_pairs_agree_everywhere() {
         for board in PIN_BOARDS {
-            assert_eq!(function(board, "PA9"), Some("USART1_TX"), "{board}");
-            assert_eq!(function(board, "PA10"), Some("USART1_RX"), "{board}");
-            assert_eq!(function(board, "PA13"), Some("SWDIO"), "{board}");
-            assert_eq!(function(board, "PA14"), Some("SWCLK"), "{board}");
+            if board.starts_with("stm32") {
+                assert_eq!(function(board, "PA9"), Some("USART1_TX"), "{board}");
+                assert_eq!(function(board, "PA10"), Some("USART1_RX"), "{board}");
+                assert_eq!(function(board, "PA13"), Some("SWDIO"), "{board}");
+                assert_eq!(function(board, "PA14"), Some("SWCLK"), "{board}");
+            } else {
+                assert_eq!(function(board, "GP0"), Some("UART0_TX"), "{board}");
+                assert_eq!(function(board, "GP1"), Some("UART0_RX"), "{board}");
+                assert_eq!(function(board, "GP25"), Some("LED_O"), "{board}");
+                assert_eq!(function(board, "GP26"), Some("ADC0"), "{board}");
+            }
         }
     }
 

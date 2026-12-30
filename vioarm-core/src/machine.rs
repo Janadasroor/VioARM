@@ -183,6 +183,8 @@ impl<M: PeripheralBus> Machine<M> {
     pub fn load_image(&mut self, img: &LoadedImage) {
         const STM32_FLASH_BASE: u32 = 0x0800_0000;
         const STM32_FLASH_END: u32 = 0x0C00_0000;
+        const RP2040_FLASH_BASE: u32 = 0x1000_0000;
+        const RP2040_FLASH_END: u32 = 0x1020_0000;
         let has_boot_zero = img
             .segments
             .iter()
@@ -191,10 +193,15 @@ impl<M: PeripheralBus> Machine<M> {
             .segments
             .iter()
             .any(|(addr, bytes)| !bytes.is_empty() && *addr == STM32_FLASH_BASE);
+        let has_rp2040_boot = img
+            .segments
+            .iter()
+            .any(|(addr, bytes)| !bytes.is_empty() && (*addr == RP2040_FLASH_BASE || *addr == RP2040_FLASH_BASE + 0x100));
 
         let mem = self.core.mem();
         let boot_zero_empty = (0..8u32).all(|a| mem.read(a).unwrap_or(0) == 0);
         let mirror_stm32_boot = !has_boot_zero && has_stm32_boot && boot_zero_empty;
+        let mirror_rp2040_boot = !has_boot_zero && !has_stm32_boot && has_rp2040_boot && boot_zero_empty;
 
         mem.set_loader_unlock(true);
         for (addr, bytes) in &img.segments {
@@ -205,6 +212,40 @@ impl<M: PeripheralBus> Machine<M> {
                 let alias = addr - STM32_FLASH_BASE;
                 for (i, &b) in bytes.iter().enumerate() {
                     let _ = mem.write(alias.wrapping_add(i as u32), b);
+                }
+            }
+        }
+        if mirror_rp2040_boot {
+            // Detect whether vector table sits at 0x1000_0000 (bare-metal) or
+            // 0x1000_0100 (after 256-byte RP2040 boot2 stage) and mirror the
+            // 256-byte vector table to 0x0000_0000 so reset_from_vector_table()
+            // and NVIC exception entry work identically to BootROM handoff.
+            let read_u32 = |mem: &mut M, base: u32| -> u32 {
+                u32::from_le_bytes([
+                    mem.read(base).unwrap_or(0),
+                    mem.read(base + 1).unwrap_or(0),
+                    mem.read(base + 2).unwrap_or(0),
+                    mem.read(base + 3).unwrap_or(0),
+                ])
+            };
+            let is_valid_vt = |mem: &mut M, base: u32| -> bool {
+                let sp = read_u32(mem, base);
+                let pc = read_u32(mem, base + 4);
+                (0x2000_0000..=0x2004_2000).contains(&sp)
+                    && (RP2040_FLASH_BASE..RP2040_FLASH_END).contains(&(pc & !1))
+                    && (pc & 1) == 1
+            };
+            let vt_base = if is_valid_vt(mem, RP2040_FLASH_BASE) {
+                Some(RP2040_FLASH_BASE)
+            } else if is_valid_vt(mem, RP2040_FLASH_BASE + 0x100) {
+                Some(RP2040_FLASH_BASE + 0x100)
+            } else {
+                None
+            };
+            if let Some(vt) = vt_base {
+                for off in 0..0x100u32 {
+                    let b = mem.read(vt + off).unwrap_or(0);
+                    let _ = mem.write(off, b);
                 }
             }
         }
@@ -707,6 +748,8 @@ impl Machine<BoardMemory> {
     #[must_use]
     pub fn for_mem(name: &str, mem: BoardMemory) -> Self {
         if name == "virtual"
+            || name == "rp2040"
+            || name == "pico"
             || name.starts_with("stm32f0")
             || name.starts_with("stm32c0")
             || name.starts_with("stm32g0")

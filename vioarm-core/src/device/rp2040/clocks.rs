@@ -1,0 +1,527 @@
+//! RP2040 `RESETS`, `XOSC`, `ROSC`, `PLL_SYS`, `PLL_USB`, and `CLOCKS`.
+//!
+//! Together these model the standard Raspberry Pi Pico clock bring-up:
+//! 1. Release peripherals from reset via `RESETS.RESET` (normal or `_CLR`
+//!    atomic alias); `RESETS.RESET_DONE` immediately reflects `!RESET`.
+//! 2. Enable the 12 MHz crystal via `XOSC.CTRL` (`ENABLE = 0xFAB`);
+//!    `XOSC.STATUS` reports `STABLE | ENABLED`.
+//! 3. Configure `PLL_SYS` (`FBDIV_INT`, `PRIM`, `PWR`) — e.g. `12 MHz * 125 / (6 * 2) = 125 MHz`
+//!    — and observe `PLL_SYS.CS.LOCK`.
+//! 4. Switch `CLOCKS.CLK_SYS_CTRL` to aux (`SRC = 1, AUXSRC = 0`), updating
+//!    `CLOCKS.CLK_SYS_SELECTED` and the shared [`ClockState`] (`sysclk_hz`)
+//!    so `SysTick`, `TIMER`, and SPICE co-simulation run at the live PLL rate.
+
+use crate::device::rp2040::AtomicRegisterFile;
+use crate::device::stm32::rcc::ClockState;
+use crate::device::svd::{Behavior, Device, Registers};
+use crate::device::{InterruptSource, Peripheral};
+use crate::error::BusError;
+use crate::mem::bus::Region;
+use std::sync::{Arc, Mutex};
+
+/// Default Raspberry Pi Pico XOSC crystal frequency (12 MHz).
+pub const RP2040_XOSC_HZ: u32 = 12_000_000;
+/// Default RP2040 boot clock frequency before PLL bring-up (12 MHz nominal).
+pub const RP2040_BOOT_HZ: u32 = 12_000_000;
+
+/// Shared RP2040 clock tree state across `XOSC`, `PLL_SYS`, `PLL_USB`, and `CLOCKS`.
+#[derive(Debug)]
+pub struct Rp2040ClockTree {
+    /// Shared VioARM CPU clock handle.
+    pub clock: Arc<Mutex<ClockState>>,
+    /// External crystal oscillator rate (Hz).
+    pub xosc_hz: u32,
+    /// `PLL_SYS` locked output rate (Hz), `0` if powered down.
+    pub pll_sys_hz: u32,
+    /// `PLL_USB` locked output rate (Hz), `0` if powered down.
+    pub pll_usb_hz: u32,
+    /// `CLK_SYS_CTRL` value.
+    pub clk_sys_ctrl: u32,
+    /// `CLK_SYS_DIV` value (24.8 fixed point, reset `0x100` = 1.0).
+    pub clk_sys_div: u32,
+}
+
+impl Rp2040ClockTree {
+    /// Create a shared RP2040 clock tree linked to `clock`.
+    #[must_use]
+    pub fn shared(clock: Arc<Mutex<ClockState>>) -> Arc<Mutex<Self>> {
+        {
+            let mut c = clock.lock().unwrap();
+            c.sysclk_hz = RP2040_BOOT_HZ;
+            c.hse_hz = RP2040_XOSC_HZ;
+            c.hsi_hz = RP2040_BOOT_HZ;
+        }
+        Arc::new(Mutex::new(Self {
+            clock,
+            xosc_hz: RP2040_XOSC_HZ,
+            pll_sys_hz: 0,
+            pll_usb_hz: 0,
+            clk_sys_ctrl: 0,
+            clk_sys_div: 0x100,
+        }))
+    }
+
+    /// Recompute `sysclk_hz` from `CLK_SYS_CTRL`, `CLK_SYS_DIV`, and PLL rates.
+    pub fn recompute(&self) {
+        let src = self.clk_sys_ctrl & 1;
+        let auxsrc = (self.clk_sys_ctrl >> 5) & 7;
+        let base_hz = if src == 0 {
+            RP2040_BOOT_HZ
+        } else {
+            match auxsrc {
+                0 if self.pll_sys_hz > 0 => self.pll_sys_hz,
+                1 if self.pll_usb_hz > 0 => self.pll_usb_hz,
+                2 | 3 => self.xosc_hz,
+                _ => RP2040_BOOT_HZ,
+            }
+        };
+        let div_int = (self.clk_sys_div >> 8).max(1);
+        let hz = (base_hz / div_int).max(1);
+        self.clock.lock().unwrap().sysclk_hz = hz;
+    }
+
+    /// Reset to power-on 12 MHz boot state.
+    pub fn reset(&mut self) {
+        self.pll_sys_hz = 0;
+        self.pll_usb_hz = 0;
+        self.clk_sys_ctrl = 0;
+        self.clk_sys_div = 0x100;
+        self.recompute();
+    }
+}
+
+// ============================================================================
+// RESETS (0x4000_C000)
+// ============================================================================
+
+const RESETS_RESET: u32 = 0x00;
+const RESETS_RESET_DONE: u32 = 0x08;
+const RESETS_MASK: u32 = 0x01FF_FFFF;
+
+/// RP2040 `RESETS` peripheral (`0x4000_C000`).
+#[derive(Debug)]
+pub struct Resets {
+    inner: AtomicRegisterFile<ResetsBehavior>,
+}
+
+#[derive(Debug, Default)]
+struct ResetsBehavior;
+
+impl Behavior for ResetsBehavior {
+    fn needs_tick() -> bool {
+        false
+    }
+
+    fn on_read(&mut self, view: &mut Registers<&mut [u32]>, offset: u32, value: u32) -> u32 {
+        if offset == RESETS_RESET_DONE {
+            return (!view.get(RESETS_RESET)) & RESETS_MASK;
+        }
+        value
+    }
+}
+
+impl Resets {
+    /// Mount `RESETS` from device table `D`.
+    #[must_use]
+    pub fn for_device<D: Device>() -> Self {
+        let def = D::peripheral("RESETS").expect("RP2040 RESETS missing in SVD");
+        Self {
+            inner: AtomicRegisterFile::new(def, ResetsBehavior),
+        }
+    }
+}
+
+impl Peripheral for Resets {
+    fn ranges(&self) -> &[Region] {
+        self.inner.ranges()
+    }
+    fn read(&mut self, addr: u32) -> Result<u8, BusError> {
+        self.inner.read(addr)
+    }
+    fn write(&mut self, addr: u32, val: u8) -> Result<(), BusError> {
+        self.inner.write(addr, val)
+    }
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+    fn name(&self) -> &'static str {
+        "resets"
+    }
+}
+
+impl InterruptSource for Resets {}
+
+// ============================================================================
+// XOSC (0x4002_4000) & ROSC (0x4006_0000)
+// ============================================================================
+
+const XOSC_CTRL: u32 = 0x00;
+const XOSC_STATUS: u32 = 0x04;
+const XOSC_ENABLE_MAGIC: u32 = 0xFAB;
+const OSC_STATUS_STABLE: u32 = 1 << 31;
+const OSC_STATUS_ENABLED: u32 = 1 << 12;
+
+/// RP2040 `XOSC` crystal oscillator (`0x4002_4000`).
+#[derive(Debug)]
+pub struct Xosc {
+    inner: AtomicRegisterFile<XoscBehavior>,
+}
+
+#[derive(Debug, Default)]
+struct XoscBehavior {
+    enabled: bool,
+}
+
+impl Behavior for XoscBehavior {
+    fn needs_tick() -> bool {
+        false
+    }
+
+    fn on_write(
+        &mut self,
+        view: &mut Registers<&mut [u32]>,
+        offset: u32,
+        val: u8,
+        shift: u32,
+    ) -> u32 {
+        let next = view.merged(offset, val, shift);
+        if offset == XOSC_CTRL {
+            let en = (next >> 12) & 0xFFF;
+            if en == XOSC_ENABLE_MAGIC {
+                self.enabled = true;
+            } else if en == 0xD1E {
+                self.enabled = false;
+            }
+        }
+        next
+    }
+
+    fn on_read(&mut self, _view: &mut Registers<&mut [u32]>, offset: u32, value: u32) -> u32 {
+        if offset == XOSC_STATUS {
+            return if self.enabled {
+                OSC_STATUS_STABLE | OSC_STATUS_ENABLED
+            } else {
+                0
+            };
+        }
+        value
+    }
+
+    fn reset(&mut self) {
+        self.enabled = false;
+    }
+}
+
+impl Xosc {
+    /// Mount `XOSC` from device table `D`.
+    #[must_use]
+    pub fn for_device<D: Device>() -> Self {
+        let def = D::peripheral("XOSC").expect("RP2040 XOSC missing in SVD");
+        Self {
+            inner: AtomicRegisterFile::new(def, XoscBehavior::default()),
+        }
+    }
+}
+
+impl Peripheral for Xosc {
+    fn ranges(&self) -> &[Region] {
+        self.inner.ranges()
+    }
+    fn read(&mut self, addr: u32) -> Result<u8, BusError> {
+        self.inner.read(addr)
+    }
+    fn write(&mut self, addr: u32, val: u8) -> Result<(), BusError> {
+        self.inner.write(addr, val)
+    }
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+    fn name(&self) -> &'static str {
+        "xosc"
+    }
+}
+
+impl InterruptSource for Xosc {}
+
+const ROSC_STATUS: u32 = 0x18;
+
+/// RP2040 `ROSC` ring oscillator (`0x4006_0000`), stable on reset.
+#[derive(Debug)]
+pub struct Rosc {
+    inner: AtomicRegisterFile<RoscBehavior>,
+}
+
+#[derive(Debug, Default)]
+struct RoscBehavior;
+
+impl Behavior for RoscBehavior {
+    fn needs_tick() -> bool {
+        false
+    }
+
+    fn on_read(&mut self, _view: &mut Registers<&mut [u32]>, offset: u32, value: u32) -> u32 {
+        if offset == ROSC_STATUS {
+            return OSC_STATUS_STABLE | OSC_STATUS_ENABLED;
+        }
+        value
+    }
+}
+
+impl Rosc {
+    /// Mount `ROSC` from device table `D`.
+    #[must_use]
+    pub fn for_device<D: Device>() -> Self {
+        let def = D::peripheral("ROSC").expect("RP2040 ROSC missing in SVD");
+        Self {
+            inner: AtomicRegisterFile::new(def, RoscBehavior),
+        }
+    }
+}
+
+impl Peripheral for Rosc {
+    fn ranges(&self) -> &[Region] {
+        self.inner.ranges()
+    }
+    fn read(&mut self, addr: u32) -> Result<u8, BusError> {
+        self.inner.read(addr)
+    }
+    fn write(&mut self, addr: u32, val: u8) -> Result<(), BusError> {
+        self.inner.write(addr, val)
+    }
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+    fn name(&self) -> &'static str {
+        "rosc"
+    }
+}
+
+impl InterruptSource for Rosc {}
+
+// ============================================================================
+// PLL_SYS (0x4002_8000) & PLL_USB (0x4002_C000)
+// ============================================================================
+
+const PLL_CS: u32 = 0x00;
+const PLL_PWR: u32 = 0x04;
+const PLL_FBDIV_INT: u32 = 0x08;
+const PLL_PRIM: u32 = 0x0C;
+const PLL_CS_LOCK: u32 = 1 << 31;
+const PLL_PWR_PD: u32 = 1 << 0;
+const PLL_PWR_POSTDIVPD: u32 = 1 << 3;
+const PLL_PWR_VCOPD: u32 = 1 << 5;
+
+/// RP2040 PLL (`PLL_SYS` or `PLL_USB`).
+#[derive(Debug)]
+pub struct Pll {
+    inner: AtomicRegisterFile<PllBehavior>,
+    name: &'static str,
+}
+
+#[derive(Debug)]
+struct PllBehavior {
+    tree: Arc<Mutex<Rp2040ClockTree>>,
+    is_sys: bool,
+}
+
+impl PllBehavior {
+    fn update_tree(&self, view: &Registers<&mut [u32]>) {
+        let cs = view.get(PLL_CS);
+        let pwr = view.get(PLL_PWR);
+        let fbdiv = view.get(PLL_FBDIV_INT) & 0xFFF;
+        let prim = view.get(PLL_PRIM);
+        let refdiv = (cs & 0x3F).max(1);
+        let postdiv1 = ((prim >> 16) & 7).max(1);
+        let postdiv2 = ((prim >> 12) & 7).max(1);
+        let vco_on = (pwr & (PLL_PWR_PD | PLL_PWR_VCOPD)) == 0 && fbdiv > 0;
+        let post_on = (pwr & PLL_PWR_POSTDIVPD) == 0;
+        let mut tree = self.tree.lock().unwrap();
+        let hz = if vco_on && post_on {
+            let vco = (u64::from(tree.xosc_hz) / u64::from(refdiv)) * u64::from(fbdiv);
+            (vco / (u64::from(postdiv1) * u64::from(postdiv2))) as u32
+        } else {
+            0
+        };
+        if self.is_sys {
+            tree.pll_sys_hz = hz;
+        } else {
+            tree.pll_usb_hz = hz;
+        }
+        tree.recompute();
+    }
+}
+
+impl Behavior for PllBehavior {
+    fn needs_tick() -> bool {
+        false
+    }
+
+    fn on_write(
+        &mut self,
+        view: &mut Registers<&mut [u32]>,
+        offset: u32,
+        val: u8,
+        shift: u32,
+    ) -> u32 {
+        let next = view.merged(offset, val, shift);
+        view.set(offset, next);
+        self.update_tree(view);
+        next
+    }
+
+    fn on_read(&mut self, view: &mut Registers<&mut [u32]>, offset: u32, value: u32) -> u32 {
+        if offset == PLL_CS {
+            let pwr = view.get(PLL_PWR);
+            let fbdiv = view.get(PLL_FBDIV_INT) & 0xFFF;
+            let locked = (pwr & (PLL_PWR_PD | PLL_PWR_VCOPD)) == 0 && fbdiv > 0;
+            return if locked {
+                value | PLL_CS_LOCK
+            } else {
+                value & !PLL_CS_LOCK
+            };
+        }
+        value
+    }
+}
+
+impl Pll {
+    /// Mount `PLL_SYS` or `PLL_USB` from device table `D`.
+    #[must_use]
+    pub fn for_device<D: Device>(svd_name: &'static str, tree: Arc<Mutex<Rp2040ClockTree>>) -> Self {
+        let def = D::peripheral(svd_name).expect("RP2040 PLL missing in SVD");
+        let is_sys = svd_name == "PLL_SYS";
+        Self {
+            inner: AtomicRegisterFile::new(def, PllBehavior { tree, is_sys }),
+            name: if is_sys { "pll_sys" } else { "pll_usb" },
+        }
+    }
+}
+
+impl Peripheral for Pll {
+    fn ranges(&self) -> &[Region] {
+        self.inner.ranges()
+    }
+    fn read(&mut self, addr: u32) -> Result<u8, BusError> {
+        self.inner.read(addr)
+    }
+    fn write(&mut self, addr: u32, val: u8) -> Result<(), BusError> {
+        self.inner.write(addr, val)
+    }
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+    fn name(&self) -> &'static str {
+        self.name
+    }
+}
+
+impl InterruptSource for Pll {}
+
+// ============================================================================
+// CLOCKS (0x4000_8000, IRQ 17)
+// ============================================================================
+
+const CLK_REF_CTRL: u32 = 0x30;
+const CLK_REF_SELECTED: u32 = 0x38;
+const CLK_SYS_CTRL: u32 = 0x3C;
+const CLK_SYS_DIV: u32 = 0x40;
+const CLK_SYS_SELECTED: u32 = 0x44;
+const CLK_PERI_SELECTED: u32 = 0x50;
+const CLK_USB_SELECTED: u32 = 0x5C;
+const CLK_ADC_SELECTED: u32 = 0x68;
+const CLK_RTC_SELECTED: u32 = 0x74;
+
+/// RP2040 `CLOCKS` controller (`0x4000_8000`).
+#[derive(Debug)]
+pub struct Clocks {
+    inner: AtomicRegisterFile<ClocksBehavior>,
+}
+
+#[derive(Debug)]
+struct ClocksBehavior {
+    tree: Arc<Mutex<Rp2040ClockTree>>,
+}
+
+impl Behavior for ClocksBehavior {
+    fn needs_tick() -> bool {
+        false
+    }
+
+    fn on_write(
+        &mut self,
+        view: &mut Registers<&mut [u32]>,
+        offset: u32,
+        val: u8,
+        shift: u32,
+    ) -> u32 {
+        let next = view.merged(offset, val, shift);
+        match offset {
+            CLK_SYS_CTRL => {
+                let mut tree = self.tree.lock().unwrap();
+                tree.clk_sys_ctrl = next;
+                tree.recompute();
+            }
+            CLK_SYS_DIV => {
+                let mut tree = self.tree.lock().unwrap();
+                tree.clk_sys_div = next;
+                tree.recompute();
+            }
+            _ => {}
+        }
+        next
+    }
+
+    fn on_read(&mut self, view: &mut Registers<&mut [u32]>, offset: u32, value: u32) -> u32 {
+        match offset {
+            CLK_REF_SELECTED => 1u32 << (view.get(CLK_REF_CTRL) & 3),
+            CLK_SYS_SELECTED => 1u32 << (view.get(CLK_SYS_CTRL) & 1),
+            CLK_PERI_SELECTED | CLK_USB_SELECTED | CLK_ADC_SELECTED | CLK_RTC_SELECTED => 1,
+            _ => value,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.tree.lock().unwrap().reset();
+    }
+}
+
+impl Clocks {
+    /// Mount `CLOCKS` from device table `D`.
+    #[must_use]
+    pub fn for_device<D: Device>(tree: Arc<Mutex<Rp2040ClockTree>>) -> Self {
+        let def = D::peripheral("CLOCKS").expect("RP2040 CLOCKS missing in SVD");
+        Self {
+            inner: AtomicRegisterFile::new(def, ClocksBehavior { tree }),
+        }
+    }
+}
+
+impl Peripheral for Clocks {
+    fn ranges(&self) -> &[Region] {
+        self.inner.ranges()
+    }
+    fn read(&mut self, addr: u32) -> Result<u8, BusError> {
+        self.inner.read(addr)
+    }
+    fn write(&mut self, addr: u32, val: u8) -> Result<(), BusError> {
+        self.inner.write(addr, val)
+    }
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+    fn name(&self) -> &'static str {
+        "clocks"
+    }
+}
+
+impl InterruptSource for Clocks {
+    fn exception_number(&self) -> Option<u8> {
+        self.inner.exception_number()
+    }
+    fn pending(&self) -> u32 {
+        self.inner.pending()
+    }
+    fn acknowledge(&mut self, lines: u32) {
+        self.inner.acknowledge(lines);
+    }
+}

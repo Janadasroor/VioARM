@@ -1,0 +1,364 @@
+//! Integration tests for Raspberry Pi Pico (`rp2040` / `pico`) support.
+
+use vioarm_core::board;
+use vioarm_core::device::GpioPinMode;
+use vioarm_core::loader::load_flat;
+use vioarm_core::machine::Machine;
+use vioarm_core::mem::bus::Bus;
+use vioarm_core::mem::PeripheralBus;
+
+// RP2040 peripheral base addresses
+const RESETS_BASE: u32 = 0x4000_C000;
+const CLOCKS_BASE: u32 = 0x4000_8000;
+const IO_BANK0_BASE: u32 = 0x4001_4000;
+const PADS_BANK0_BASE: u32 = 0x4001_C000;
+const XOSC_BASE: u32 = 0x4002_4000;
+const PLL_SYS_BASE: u32 = 0x4002_8000;
+const UART0_BASE: u32 = 0x4003_4000;
+const ADC_BASE: u32 = 0x4004_C000;
+const PWM_BASE: u32 = 0x4005_0000;
+const TIMER_BASE: u32 = 0x4005_4000;
+const ROSC_BASE: u32 = 0x4006_0000;
+const SIO_BASE: u32 = 0xD000_0000;
+
+const ATOMIC_XOR: u32 = 0x1000;
+const ATOMIC_SET: u32 = 0x2000;
+const ATOMIC_CLR: u32 = 0x3000;
+
+fn write32(mem: &mut board::BoardMemory, addr: u32, val: u32) {
+    for (i, b) in val.to_le_bytes().into_iter().enumerate() {
+        mem.write(addr + i as u32, b)
+            .unwrap_or_else(|e| panic!("write32(0x{addr:08x}) failed: {e:?}"));
+    }
+}
+
+fn read32(mem: &mut board::BoardMemory, addr: u32) -> u32 {
+    let mut bytes = [0u8; 4];
+    for (i, b) in bytes.iter_mut().enumerate() {
+        *b = mem
+            .read(addr + i as u32)
+            .unwrap_or_else(|e| panic!("read32(0x{addr:08x}) failed: {e:?}"));
+    }
+    u32::from_le_bytes(bytes)
+}
+
+#[test]
+fn rp2040_clocks_resets_xosc_pll_125mhz_and_atomic_aliases() {
+    let mut mem = board::rp2040();
+
+    // Boot clock starts at 12 MHz; ROSC is stable on reset.
+    assert_eq!(mem.cpu_hz(), 12_000_000);
+    assert_ne!(read32(&mut mem, ROSC_BASE + 0x18) & (1 << 31), 0);
+
+    // RESETS starts with all peripherals held in reset; atomic CLR releases IO_BANK0 (bit 5) + PLL_SYS (bit 12).
+    assert_eq!(read32(&mut mem, RESETS_BASE + 0x08), 0);
+    write32(&mut mem, RESETS_BASE + ATOMIC_CLR, (1 << 5) | (1 << 12));
+    assert_eq!(
+        read32(&mut mem, RESETS_BASE + 0x08) & ((1 << 5) | (1 << 12)),
+        (1 << 5) | (1 << 12)
+    );
+    // Atomic SET re-asserts bit 5, atomic XOR toggles bit 12.
+    write32(&mut mem, RESETS_BASE + ATOMIC_SET, 1 << 5);
+    assert_eq!(read32(&mut mem, RESETS_BASE + 0x08) & (1 << 5), 0);
+    write32(&mut mem, RESETS_BASE + ATOMIC_XOR, 1 << 5);
+    assert_ne!(read32(&mut mem, RESETS_BASE + 0x08) & (1 << 5), 0);
+
+    // Enable XOSC (0xFAB in bits 23:12) -> STATUS.STABLE (bit 31) sets.
+    assert_eq!(read32(&mut mem, XOSC_BASE + 0x04) & (1 << 31), 0);
+    write32(&mut mem, XOSC_BASE, 0x00FA_B000);
+    assert_ne!(read32(&mut mem, XOSC_BASE + 0x04) & (1 << 31), 0);
+
+    // Configure PLL_SYS: 12 MHz * 125 / (6 * 2) = 125 MHz.
+    write32(&mut mem, PLL_SYS_BASE + 0x00, 1); // REFDIV = 1
+    write32(&mut mem, PLL_SYS_BASE + 0x08, 125); // FBDIV_INT = 125
+    write32(&mut mem, PLL_SYS_BASE + 0x0C, (6 << 16) | (2 << 12)); // POSTDIV1=6, POSTDIV2=2
+    write32(&mut mem, PLL_SYS_BASE + 0x04, 0); // Clear PD, VCOPD, POSTDIVPD
+    assert_ne!(read32(&mut mem, PLL_SYS_BASE + 0x00) & (1 << 31), 0); // LOCK
+
+    // Switch CLK_SYS to aux (SRC=1, AUXSRC=0 = PLL_SYS).
+    write32(&mut mem, CLOCKS_BASE + 0x3C, 1);
+    assert_eq!(read32(&mut mem, CLOCKS_BASE + 0x44), 1 << 1); // CLK_SYS_SELECTED
+    assert_eq!(mem.cpu_hz(), 125_000_000);
+}
+
+#[test]
+fn rp2040_sio_io_bank0_pads_divider_spinlocks_and_cosim_pins() {
+    let mut m = Machine::for_mem("pico", board::pico());
+    let mem = m.core.mem();
+
+    // CPUID == 0
+    assert_eq!(read32(mem, SIO_BASE), 0);
+
+    // Hardware unsigned divider: 123456 / 789 = 156 rem 372
+    write32(mem, SIO_BASE + 0x60, 123_456);
+    write32(mem, SIO_BASE + 0x64, 789);
+    assert_ne!(read32(mem, SIO_BASE + 0x78) & 1, 0); // READY
+    assert_eq!(read32(mem, SIO_BASE + 0x74), 372);
+    assert_eq!(read32(mem, SIO_BASE + 0x70), 156);
+
+    // Hardware spinlock 3: first read locks & returns (1<<3), second read returns 0, write unlocks.
+    assert_eq!(read32(mem, SIO_BASE + 0x100 + 3 * 4), 1 << 3);
+    assert_eq!(read32(mem, SIO_BASE + 0x100 + 3 * 4), 0);
+    write32(mem, SIO_BASE + 0x100 + 3 * 4, 0);
+    assert_eq!(read32(mem, SIO_BASE + 0x100 + 3 * 4), 1 << 3);
+
+    // Configure GP25 (Pico onboard LED = co-sim port B pin 9) as SIO output and set high.
+    write32(mem, IO_BANK0_BASE + 25 * 8 + 4, 5); // FUNCSEL = SIO
+    write32(mem, SIO_BASE + 0x24, 1 << 25); // GPIO_OE_SET
+    write32(mem, SIO_BASE + 0x14, 1 << 25); // GPIO_OUT_SET
+    assert_eq!(m.gpio_pin(1, 9), Some((GpioPinMode::OutputPushPull, true)));
+
+    // Toggle via GPIO_OUT_XOR -> low.
+    write32(m.core.mem(), SIO_BASE + 0x1C, 1 << 25);
+    assert_eq!(m.gpio_pin(1, 9), Some((GpioPinMode::OutputPushPull, false)));
+
+    // Configure GP2 as SIO input with pull-up, enable EDGE_HIGH IRQ on PROC0_INTE0.
+    write32(m.core.mem(), IO_BANK0_BASE + 2 * 8 + 4, 5);
+    write32(m.core.mem(), PADS_BANK0_BASE + 0x04 + 2 * 4, (1 << 6) | (1 << 3)); // IE | PUE
+    write32(m.core.mem(), IO_BANK0_BASE + 0x100, 1 << (2 * 4 + 3)); // GP2 EDGE_HIGH
+    assert_eq!(m.gpio_pin(0, 2), Some((GpioPinMode::InputPullUp, false)));
+
+    // Host drives GP2 high -> SIO.GPIO_IN reflects bit 2 and IO_BANK0 PROC0_INTS0 fires!
+    assert!(m.gpio_drive(0, 1 << 2));
+    assert_ne!(read32(m.core.mem(), SIO_BASE + 0x04) & (1 << 2), 0);
+    assert_ne!(read32(m.core.mem(), IO_BANK0_BASE + 0x120) & (1 << (2 * 4 + 3)), 0);
+    // W1C clears EDGE_HIGH in INTR0.
+    write32(m.core.mem(), IO_BANK0_BASE + 0x0F0, 1 << (2 * 4 + 3));
+    assert_eq!(read32(m.core.mem(), IO_BANK0_BASE + 0x120), 0);
+}
+
+#[test]
+fn rp2040_uart0_pl011_tx_rx_and_irq() {
+    let mut mem = board::rp2040();
+
+    // TXFE and RXFE set at reset.
+    assert_eq!(read32(&mut mem, UART0_BASE + 0x18) & 0x90, 0x90);
+
+    // Enable RXIM (bit 4) and write "Pico" to UARTDR.
+    write32(&mut mem, UART0_BASE + 0x38, 1 << 4);
+    for &b in b"Pico" {
+        write32(&mut mem, UART0_BASE, u32::from(b));
+    }
+    let uart0 = mem
+        .devices_mut()
+        .iter_mut()
+        .find(|d| d.name() == "uart0")
+        .expect("uart0 attached");
+    assert_eq!(uart0.drain_output(), b"Pico");
+
+    // Inject RX byte 'K' -> RXFE clears, UARTMIS bit 4 sets, read pops 'K'.
+    uart0.drive_inputs(u32::from(b'K'));
+    assert_eq!(read32(&mut mem, UART0_BASE + 0x18) & (1 << 4), 0);
+    assert_ne!(read32(&mut mem, UART0_BASE + 0x40) & (1 << 4), 0);
+    assert_eq!(read32(&mut mem, UART0_BASE) & 0xFF, u32::from(b'K'));
+    assert_ne!(read32(&mut mem, UART0_BASE + 0x18) & (1 << 4), 0);
+}
+
+#[test]
+fn rp2040_timer_64bit_and_alarm0() {
+    let mut mem = board::rp2040();
+
+    // Enable ALARM0 IRQ and arm at 100 us (at 12 MHz boot clock -> 1200 cycles).
+    write32(&mut mem, TIMER_BASE + 0x38, 1); // INTE bit 0
+    write32(&mut mem, TIMER_BASE + 0x10, 100); // ALARM0 = 100 us
+    assert_eq!(read32(&mut mem, TIMER_BASE + 0x20), 1); // ARMED
+
+    mem.tick_by(1_200);
+    assert_eq!(read32(&mut mem, TIMER_BASE + 0x28), 100); // TIMERAWL == 100 us
+    assert_eq!(read32(&mut mem, TIMER_BASE + 0x20), 0); // disarmed
+    assert_eq!(read32(&mut mem, TIMER_BASE + 0x40), 1); // INTS bit 0 pending
+
+    // W1C clears INTR bit 0.
+    write32(&mut mem, TIMER_BASE + 0x34, 1);
+    assert_eq!(read32(&mut mem, TIMER_BASE + 0x40), 0);
+}
+
+#[test]
+fn rp2040_pwm_slice0_drives_gp0_and_wrap_irq() {
+    let mut m = Machine::for_mem("rp2040", board::rp2040());
+
+    // Route GP0 to PWM0A (FUNCSEL = 4).
+    write32(m.core.mem(), IO_BANK0_BASE + 4, 4);
+    // Slice 0: DIV = 1.0 (0x10), TOP = 99 (period 100), CC_A = 25 (25% duty), INTE bit 0, EN = 1.
+    write32(m.core.mem(), PWM_BASE + 0x04, 0x10);
+    write32(m.core.mem(), PWM_BASE + 0x10, 99);
+    write32(m.core.mem(), PWM_BASE + 0x0C, 25);
+    write32(m.core.mem(), PWM_BASE + 0xA8, 1);
+    write32(m.core.mem(), PWM_BASE + 0x00, 1);
+
+    // At CTR=0 (< 25), GP0 (PA0) is driven high!
+    assert_eq!(m.gpio_pin(0, 0), Some((GpioPinMode::AlternatePushPull, true)));
+
+    // Advance 30 cycles -> CTR=30 (>= 25), GP0 goes low.
+    m.core.mem().tick_by(30);
+    assert_eq!(m.gpio_pin(0, 0), Some((GpioPinMode::AlternatePushPull, false)));
+
+    // Advance 70 more cycles -> wraps at 100 -> CTR=0, GP0 high, wrap INTS bit 0 set!
+    m.core.mem().tick_by(70);
+    assert_eq!(m.gpio_pin(0, 0), Some((GpioPinMode::AlternatePushPull, true)));
+    assert_eq!(read32(m.core.mem(), PWM_BASE + 0xB0), 1);
+}
+
+#[test]
+fn rp2040_adc_single_fifo_and_cosim_injection() {
+    let mut m = Machine::for_mem("pico", board::pico());
+
+    // Inject 1650 mV (half of 3300 mV) on ADC0 (GP26).
+    assert!(m.adc_inject_mv(0, 1650));
+
+    // Enable ADC + FIFO (THRESH=1) + INTE, trigger START_ONCE on AINSEL=0.
+    write32(m.core.mem(), ADC_BASE + 0x08, (1 << 24) | 1); // FCS: THRESH=1, EN=1
+    write32(m.core.mem(), ADC_BASE + 0x18, 1); // INTE=1
+    write32(m.core.mem(), ADC_BASE + 0x00, (1 << 2) | 1); // START_ONCE | EN
+
+    let result = read32(m.core.mem(), ADC_BASE + 0x04);
+    assert!((2040..=2055).contains(&result), "expected ~2047, got {result}");
+    assert_eq!(read32(m.core.mem(), ADC_BASE + 0x20), 1); // INTS=1 (level >= thresh)
+    assert_eq!(read32(m.core.mem(), ADC_BASE + 0x0C), result); // FIFO pop
+    assert_eq!(read32(m.core.mem(), ADC_BASE + 0x20), 0); // FIFO now empty
+}
+
+#[test]
+fn rp2040_boots_cortex_m0plus_image_from_xip_flash_0x1000_0000() {
+    // Minimal ARMv6-M (Cortex-M0+) image at 0x1000_0000:
+    //   0x1000_0000: SP = 0x2004_2000
+    //   0x1000_0004: Reset_Handler = 0x1000_0011 (Thumb)
+    //   0x1000_0010: MOVS R0, #42 (0x202A); BKPT #0 (0xBE00)
+    let mut img_bytes = vec![0u8; 0x20];
+    img_bytes[0..4].copy_from_slice(&0x2004_2000u32.to_le_bytes());
+    img_bytes[4..8].copy_from_slice(&0x1000_0011u32.to_le_bytes());
+    img_bytes[0x10..0x12].copy_from_slice(&0x202Au16.to_le_bytes());
+    img_bytes[0x12..0x14].copy_from_slice(&0xBE00u16.to_le_bytes());
+
+    let loaded = load_flat(0x1000_0000, &img_bytes);
+    let mut m = Machine::for_name("pico", &loaded).expect("pico boots from 0x1000_0000");
+    let _ = m.run(16);
+    assert_eq!(m.core.regs.r[0], 42);
+}
+
+const SPI0_BASE: u32 = 0x4003_C000;
+const I2C0_BASE: u32 = 0x4004_4000;
+const DMA_BASE: u32 = 0x5000_0000;
+
+#[test]
+fn rp2040_spi0_pl022_loopback_and_host_exchange() {
+    let mut mem = board::rp2040();
+
+    // 8-bit mode (DSS=7), enable SSE (bit 1) + LBM loopback (bit 0).
+    write32(&mut mem, SPI0_BASE + 0x00, 0x07);
+    write32(&mut mem, SPI0_BASE + 0x04, 0x03);
+    write32(&mut mem, SPI0_BASE + 0x14, 1 << 2); // RXIM
+
+    // Loopback TX 0xA5 -> immediately readable in SSPDR with RNE and RXMIS set.
+    write32(&mut mem, SPI0_BASE + 0x08, 0xA5);
+    assert_ne!(read32(&mut mem, SPI0_BASE + 0x0C) & (1 << 2), 0); // RNE
+    assert_ne!(read32(&mut mem, SPI0_BASE + 0x1C) & (1 << 2), 0); // RXMIS
+    assert_eq!(read32(&mut mem, SPI0_BASE + 0x08) & 0xFF, 0xA5);
+    assert_eq!(read32(&mut mem, SPI0_BASE + 0x0C) & (1 << 2), 0); // RX empty
+
+    // Disable loopback, switch to 16-bit mode (DSS=15), inject host MISO 0xCAFE.
+    write32(&mut mem, SPI0_BASE + 0x00, 0x0F);
+    write32(&mut mem, SPI0_BASE + 0x04, 0x02);
+    let spi0 = mem
+        .devices_mut()
+        .iter_mut()
+        .find(|d| d.name() == "spi0")
+        .expect("spi0 attached");
+    assert_eq!(spi0.drain_output(), vec![0xA5]);
+    spi0.drive_inputs(0xCAFE);
+
+    write32(&mut mem, SPI0_BASE + 0x08, 0x1234);
+    assert_eq!(read32(&mut mem, SPI0_BASE + 0x08) & 0xFFFF, 0xCAFE);
+    let spi0 = mem
+        .devices_mut()
+        .iter_mut()
+        .find(|d| d.name() == "spi0")
+        .expect("spi0 attached");
+    assert_eq!(spi0.drain_output(), vec![0x34, 0x12]);
+}
+
+#[test]
+fn rp2040_i2c0_dw_master_tx_rx_and_clr_intr() {
+    let mut mem = board::rp2040();
+
+    // Set target address 0x48 and enable I2C0.
+    write32(&mut mem, I2C0_BASE + 0x04, 0x48);
+    write32(&mut mem, I2C0_BASE + 0x6C, 1);
+    assert_eq!(read32(&mut mem, I2C0_BASE + 0x9C), 1); // IC_ENABLE_STATUS
+
+    // Master write 2 bytes with STOP on the second byte.
+    write32(&mut mem, I2C0_BASE + 0x10, 0x01);
+    write32(&mut mem, I2C0_BASE + 0x10, 0x55 | (1 << 9)); // STOP
+    assert_ne!(read32(&mut mem, I2C0_BASE + 0x34) & (1 << 9), 0); // STOP_DET
+    let _ = read32(&mut mem, I2C0_BASE + 0x60); // IC_CLR_STOP_DET
+    assert_eq!(read32(&mut mem, I2C0_BASE + 0x34) & (1 << 9), 0);
+
+    let i2c0 = mem
+        .devices_mut()
+        .iter_mut()
+        .find(|d| d.name() == "i2c0")
+        .expect("i2c0 attached");
+    assert_eq!(i2c0.drain_output(), vec![0x01, 0x55]);
+
+    // Queue 2 slave response bytes and issue 2 master READ commands.
+    i2c0.drive_inputs(0xDE);
+    i2c0.drive_inputs(0xAD);
+    write32(&mut mem, I2C0_BASE + 0x10, 1 << 8); // CMD=READ
+    write32(&mut mem, I2C0_BASE + 0x10, (1 << 8) | (1 << 9)); // CMD=READ | STOP
+    assert_eq!(read32(&mut mem, I2C0_BASE + 0x78), 2); // IC_RXFLR == 2
+    assert_ne!(read32(&mut mem, I2C0_BASE + 0x70) & (1 << 3), 0); // RFNE
+    assert_eq!(read32(&mut mem, I2C0_BASE + 0x10) & 0xFF, 0xDE);
+    assert_eq!(read32(&mut mem, I2C0_BASE + 0x10) & 0xFF, 0xAD);
+    assert_eq!(read32(&mut mem, I2C0_BASE + 0x78), 0);
+}
+
+#[test]
+fn rp2040_dma_mem_copy_chaining_ring_and_dual_irqs() {
+    let mut mem = board::rp2040();
+
+    assert_eq!(read32(&mut mem, DMA_BASE + 0x448), 12); // N_CHANNELS == 12
+
+    // Populate 4 x 32-bit words in SRAM at 0x2000_0100.
+    let src = 0x2000_0100u32;
+    let mid = 0x2000_0200u32;
+    let dst = 0x2000_0300u32;
+    for i in 0..4u32 {
+        write32(&mut mem, src + i * 4, 0x1122_3300 + i);
+    }
+
+    // Enable DMA_IRQ_0 for CH0 (bit 0) and DMA_IRQ_1 for CH1 (bit 1).
+    write32(&mut mem, DMA_BASE + 0x404, 1 << 0); // INTE0
+    write32(&mut mem, DMA_BASE + 0x414, 1 << 1); // INTE1
+
+    // Configure CH1 (not triggered yet): copy 4 words from `mid` -> `dst`, chain to self (1).
+    let ch1 = DMA_BASE + 0x40;
+    write32(&mut mem, ch1 + 0x00, mid);
+    write32(&mut mem, ch1 + 0x04, dst);
+    write32(&mut mem, ch1 + 0x08, 4);
+    let ch1_ctrl = (1 << 0) | (2 << 2) | (1 << 4) | (1 << 5) | (1 << 11); // EN | 32-bit | INCR_R | INCR_W | CHAIN_TO=1
+    write32(&mut mem, ch1 + 0x10, ch1_ctrl); // AL1_CTRL (no trigger)
+
+    // Configure CH0: copy 4 words from `src` -> `mid`, CHAIN_TO = 1, trigger via CTRL_TRIG!
+    write32(&mut mem, DMA_BASE + 0x00, src);
+    write32(&mut mem, DMA_BASE + 0x04, mid);
+    write32(&mut mem, DMA_BASE + 0x08, 4);
+    let ch0_ctrl = (1 << 0) | (2 << 2) | (1 << 4) | (1 << 5) | (1 << 11); // EN | 32-bit | INCR_R | INCR_W | CHAIN_TO=1
+    write32(&mut mem, DMA_BASE + 0x0C, ch0_ctrl); // CTRL_TRIG
+
+    // Tick bus: CH0 copies src->mid and chains CH1, then next tick CH1 copies mid->dst.
+    mem.tick_by(16);
+    mem.tick_by(16);
+
+    for i in 0..4u32 {
+        assert_eq!(read32(&mut mem, mid + i * 4), 0x1122_3300 + i);
+        assert_eq!(read32(&mut mem, dst + i * 4), 0x1122_3300 + i);
+    }
+    assert_eq!(read32(&mut mem, DMA_BASE + 0x40C), 1 << 0); // INTS0 (CH0)
+    assert_eq!(read32(&mut mem, DMA_BASE + 0x41C), 1 << 1); // INTS1 (CH1)
+
+    // W1C clears INTS0 and INTS1.
+    write32(&mut mem, DMA_BASE + 0x40C, 1 << 0);
+    write32(&mut mem, DMA_BASE + 0x41C, 1 << 1);
+    assert_eq!(read32(&mut mem, DMA_BASE + 0x40C), 0);
+    assert_eq!(read32(&mut mem, DMA_BASE + 0x41C), 0);
+}

@@ -14907,8 +14907,114 @@ pub fn all_chip_tables() -> Vec<(&'static str, &'static [crate::device::svd::Per
         ("tm4c123gh6zrb", svd::tm4c123gh6zrb::PERIPHERALS),
         ("tm4c1294ncpdt", svd::tm4c1294ncpdt::PERIPHERALS),
         ("tm4c129xnczad", svd::tm4c129xnczad::PERIPHERALS),
+        ("rp2040", svd::rp2040::PERIPHERALS),
     ]
 }
+/// RP2040 BootROM length (16 KiB at `0x0000_0000`).
+pub const RP2040_BOOTROM_LEN: u32 = 0x0000_4000;
+/// RP2040 XIP flash base address (`0x1000_0000`).
+pub const RP2040_FLASH_BASE: u32 = 0x1000_0000;
+/// Raspberry Pi Pico XIP flash length (2 MiB at `0x1000_0000`).
+pub const RP2040_FLASH_LEN: u32 = 0x0020_0000;
+/// RP2040 SRAM length (264 KiB at `0x2000_0000`).
+pub const RP2040_RAM_LEN: u32 = 0x0004_2000;
+
+/// Construct the Raspberry Pi Pico (`rp2040`, Cortex-M0+) board memory:
+/// 16 KiB BootROM at `0x0000_0000`, 2 MiB XIP flash at `0x1000_0000`,
+/// 264 KiB SRAM at `0x2000_0000`, and RP2040 behavioral peripherals
+/// (`SIO`, `IO_BANK0`, `PADS_BANK0`, `RESETS`, `XOSC`, `ROSC`, `PLL_SYS`,
+/// `PLL_USB`, `CLOCKS`, `UART0`, `UART1`, `TIMER`, `PWM`, `ADC`) plus
+/// atomic-aliased SVD latches for remaining APB/AHB peripherals.
+#[must_use]
+pub fn rp2040() -> BoardMemory {
+    use crate::device::rp2040::{
+        adc::Rp2040Adc,
+        clocks::{Clocks, Pll, Resets, Rosc, Rp2040ClockTree, Xosc},
+        dma::Rp2040Dma,
+        gpio::{IoBank0, PadsBank0, Rp2040GpioState, Sio},
+        i2c::DwI2c,
+        pwm::Rp2040Pwm,
+        spi::Pl022Spi,
+        timer::Rp2040Timer,
+        uart::Pl011Uart,
+        AtomicRegisterFile,
+    };
+    use crate::device::svd::rp2040::{Rp2040, PERIPHERALS};
+    use crate::device::svd::NoBehavior;
+
+    let backing = FlatMemory::with_layout(
+        &[0x0000_0000, RP2040_FLASH_BASE, RAM],
+        &[RP2040_BOOTROM_LEN, RP2040_FLASH_LEN, RP2040_RAM_LEN],
+    );
+    let mut mem = SystemMemory::new(backing);
+    let clock = ClockState::shared();
+    mem.set_clock(clock.clone());
+    let clock_tree = Rp2040ClockTree::shared(clock.clone());
+    let gpio_state = Rp2040GpioState::shared();
+
+    mem.attach(Box::new(Resets::for_device::<Rp2040>()));
+    mem.attach(Box::new(Xosc::for_device::<Rp2040>()));
+    mem.attach(Box::new(Rosc::for_device::<Rp2040>()));
+    mem.attach(Box::new(Pll::for_device::<Rp2040>("PLL_SYS", clock_tree.clone())));
+    mem.attach(Box::new(Pll::for_device::<Rp2040>("PLL_USB", clock_tree.clone())));
+    mem.attach(Box::new(Clocks::for_device::<Rp2040>(clock_tree)));
+    mem.attach(Box::new(Sio::for_device::<Rp2040>(gpio_state.clone())));
+    mem.attach(Box::new(IoBank0::for_device::<Rp2040>(gpio_state.clone())));
+    mem.attach(Box::new(PadsBank0::for_device::<Rp2040>(gpio_state.clone())));
+    mem.attach(Box::new(Pl011Uart::for_device::<Rp2040>("UART0")));
+    mem.attach(Box::new(Pl011Uart::for_device::<Rp2040>("UART1")));
+    mem.attach(Box::new(Pl022Spi::for_device::<Rp2040>("SPI0")));
+    mem.attach(Box::new(Pl022Spi::for_device::<Rp2040>("SPI1")));
+    mem.attach(Box::new(DwI2c::for_device::<Rp2040>("I2C0")));
+    mem.attach(Box::new(DwI2c::for_device::<Rp2040>("I2C1")));
+    mem.attach(Box::new(Rp2040Timer::for_device::<Rp2040>(clock.clone())));
+    mem.attach(Box::new(Rp2040Pwm::for_device::<Rp2040>(gpio_state)));
+    mem.attach(Box::new(Rp2040Adc::for_device::<Rp2040>()));
+    let dma_mailbox: Arc<Mutex<Vec<crate::device::stm32::dma::DmaUnit>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    mem.set_dma_mailbox(dma_mailbox.clone());
+    mem.attach(Box::new(Rp2040Dma::for_device::<Rp2040>(dma_mailbox)));
+
+    const MODELED: &[&str] = &[
+        "RESETS",
+        "XOSC",
+        "ROSC",
+        "PLL_SYS",
+        "PLL_USB",
+        "CLOCKS",
+        "SIO",
+        "IO_BANK0",
+        "PADS_BANK0",
+        "UART0",
+        "UART1",
+        "SPI0",
+        "SPI1",
+        "I2C0",
+        "I2C1",
+        "TIMER",
+        "PWM",
+        "ADC",
+        "DMA",
+        "PPB",
+        "VIRTUAL",
+    ];
+    for p in PERIPHERALS {
+        if p.base >= 0xE000_0000 || p.base == 0 || MODELED.contains(&p.name) {
+            continue;
+        }
+        mem.attach(Box::new(AtomicRegisterFile::<NoBehavior>::new(p, NoBehavior)));
+    }
+    mem.attach(Box::new(Dwt::new()));
+    mem.attach(Box::new(SysTick::new().with_clock(clock)));
+    mem
+}
+
+/// Friendly alias for the Raspberry Pi Pico (`rp2040`).
+#[must_use]
+pub fn pico() -> BoardMemory {
+    rp2040()
+}
+
 
 /// Build a core-only board from any generated table: flash + RAM + every
 /// peripheral window mounted as a `NoBehavior` register file (pure latch),
@@ -15479,6 +15585,8 @@ pub fn all_boards() -> Vec<BoardEntry> {
         ("tm4c123gh6zrb", tm4c123gh6zrb),
         ("tm4c1294ncpdt", tm4c1294ncpdt),
         ("tm4c129xnczad", tm4c129xnczad),
+        ("rp2040", rp2040),
+        ("pico", pico),
     ]
 }
 

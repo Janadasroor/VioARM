@@ -142,6 +142,14 @@ PACKS: dict[str, dict[str, str]] = {
         "url": "https://www.keil.com/pack/",
         "sha256": "127dcaf64e1b64674ae902239b6afa612701d8a73031492d65205f9aee2a5e8e",
     },
+    "RP2040": {
+        "vendor": "RaspberryPi",
+        "name": "RP2040_DFP",
+        "version": "2.2.0",
+        "url": "https://raw.githubusercontent.com/raspberrypi/pico-sdk/2.2.0/src/rp2040/hardware_regs/RP2040.svd",
+        "svd_file": "RP2040.svd",
+        "sha256": "49f53398e0496b6de0849faf17a9f4e58565af311b98b727e4ebeee964619bc6",
+    },
 }
 
 
@@ -164,13 +172,19 @@ def download(url: str, dest: Path, want_hash: str | None = None) -> None:
     for attempt in range(1, 6):
         try:
             resume_from = part.stat().st_size if part.exists() else 0
-            req = urllib.request.Request(url)
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)"})
             if resume_from:
                 req.add_header("Range", f"bytes={resume_from}-")
             with urllib.request.urlopen(req, timeout=120) as resp:
                 mode = "ab" if resume_from and resp.status == 206 else "wb"
+                expected = resp.headers.get("Content-Length")
+                start_sz = resume_from if mode == "ab" else 0
                 with open(part, mode) as f:
                     shutil.copyfileobj(resp, f)
+                if expected is not None:
+                    got_sz = part.stat().st_size - start_sz
+                    if got_sz < int(expected):
+                        raise IOError(f"truncated download: {got_sz} < {expected} bytes")
             break
         except Exception as e:
             print(f"attempt {attempt}/5 failed: {e}")
@@ -193,11 +207,30 @@ def fetch(name: str, force: bool = False) -> Path:
         sys.exit(1)
 
     pack = PACKS[name]
+    extract_dir = PACKS_DIR / f"{pack['vendor']}.{pack['name']}"
+    want_hash = pack.get("sha256")
+
+    if "svd_file" in pack:
+        svd_dir = extract_dir / "SVD"
+        dest = svd_dir / pack["svd_file"]
+        svd_dir.mkdir(parents=True, exist_ok=True)
+        if dest.exists() and not force:
+            if want_hash:
+                got = sha256_of(dest)
+                if got != want_hash:
+                    print(f"hash mismatch on cached {dest.name}: got {got}, want {want_hash}")
+                    print("refetch with --force")
+                    sys.exit(1)
+            print(f"already present: {dest.relative_to(ROOT)} (use --force to refetch)")
+            return dest
+        print(f"fetching {pack['url']}")
+        download(pack["url"], dest, want_hash)
+        print(f"done: {dest.relative_to(ROOT)}")
+        return dest
+
     filename = f"{pack['vendor']}.{pack['name']}.{pack['version']}.pack"
     url = pack["url"] + filename
     dest = PACKS_DIR / filename
-    extract_dir = PACKS_DIR / f"{pack['vendor']}.{pack['name']}"
-    want_hash = pack.get("sha256")
 
     PACKS_DIR.mkdir(parents=True, exist_ok=True)
 
