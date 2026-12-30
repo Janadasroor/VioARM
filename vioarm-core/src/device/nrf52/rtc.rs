@@ -118,7 +118,7 @@ impl Peripheral for Nrf52Rtc {
             EVTEN => self.evten = merge_byte(self.evten, val, shift),
             EVTENSET => self.evten |= lane,
             EVTENCLR => self.evten &= !lane,
-            PRESCALER => self.prescaler = merge_byte(self.prescaler, val, shift) & 0x0FFF,
+            PRESCALER if !self.running => self.prescaler = merge_byte(self.prescaler, val, shift) & 0x0FFF,
             r if (CC_BASE..CC_BASE + 16).contains(&r) => {
                 let idx = ((r - CC_BASE) / 4) as usize;
                 self.cc[idx] = merge_byte(self.cc[idx], val, shift) & COUNTER_MASK;

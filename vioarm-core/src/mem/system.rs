@@ -660,16 +660,33 @@ impl<M: Bus> SystemMemory<M> {
     }
 
     fn drain_dma_units(&mut self) {
-        let Some(mailbox) = &self.dma_mailbox else {
+        let Some(mailbox) = self.dma_mailbox.clone() else {
             return;
         };
-        let units = core::mem::take(&mut *mailbox.lock().unwrap_or_else(|e| e.into_inner()));
-        for (src, dst, len) in units {
-            for i in 0..len {
-                let Some(byte) = self.read(src.wrapping_add(u32::from(i))).ok() else {
-                    continue;
-                };
-                let _ = self.write(dst.wrapping_add(u32::from(i)), byte);
+        // Bounded re-drain so chained PPI TEP/FORK units queued during drain fire in the same tick.
+        for _ in 0..4 {
+            let units = core::mem::take(&mut *mailbox.lock().unwrap_or_else(|e| e.into_inner()));
+            if units.is_empty() {
+                break;
+            }
+            for (src, dst, len) in units {
+                if len == 4 && (src & 3) == 0 && (dst & 3) == 0 {
+                    if let Ok(word) = self.read_word(src) {
+                        let _ = self.write_word(dst, word);
+                        continue;
+                    }
+                } else if len == 2 && (src & 1) == 0 && (dst & 1) == 0 {
+                    if let Ok(half) = self.read_half(src) {
+                        let _ = self.write_half(dst, half);
+                        continue;
+                    }
+                }
+                for i in 0..len {
+                    let Some(byte) = self.read(src.wrapping_add(u32::from(i))).ok() else {
+                        continue;
+                    };
+                    let _ = self.write(dst.wrapping_add(u32::from(i)), byte);
+                }
             }
         }
     }
@@ -1390,7 +1407,10 @@ impl<M: Bus> Bus for SystemMemory<M> {
             }
         }
         if let Some(i) = self.route_device(addr) {
-            if self.route_device(addr.wrapping_add(3)) == Some(i) {
+            if self.route_device(addr.wrapping_add(1)) == Some(i)
+                && self.route_device(addr.wrapping_add(2)) == Some(i)
+                && self.route_device(addr.wrapping_add(3)) == Some(i)
+            {
                 let value = self.devices[i].read_u32(addr)?;
                 if self.hooks.has_read() || self.hooks.has_prd() {
                     let name = self.devices[i].name();
@@ -1430,7 +1450,10 @@ impl<M: Bus> Bus for SystemMemory<M> {
             }
         }
         if let Some(i) = self.route_device(addr) {
-            if self.route_device(addr.wrapping_add(3)) == Some(i) {
+            if self.route_device(addr.wrapping_add(1)) == Some(i)
+                && self.route_device(addr.wrapping_add(2)) == Some(i)
+                && self.route_device(addr.wrapping_add(3)) == Some(i)
+            {
                 self.devices[i].write_u32(addr, val)?;
                 self.write_epoch = self.write_epoch.wrapping_add(1);
                 if self.hooks.has_write() || self.hooks.has_pwr() {

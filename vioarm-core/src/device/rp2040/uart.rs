@@ -147,7 +147,7 @@ impl Pl011Uart {
             "uart1"
         };
         Self {
-            inner: AtomicRegisterFile::new(def, Pl011Behavior::default()),
+            inner: AtomicRegisterFile::new(def, Pl011Behavior::default()).with_w1c_offsets(&[UARTICR]),
             name,
         }
     }

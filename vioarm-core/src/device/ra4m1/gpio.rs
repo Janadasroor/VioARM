@@ -65,6 +65,9 @@ impl Ra4m1GpioState {
         pfs[1][9] = 0x0001_0000;
         pfs[1][10] = 0x0001_0010;
         pfs[2][1] = 0x0000_0010;
+        pfs[3][0] = 0x0001_0010; // SWCLK (R7FA4M1AB.svd)
+        pfs[9][14] = 0x0001_0000;
+        pfs[9][15] = 0x0001_0000;
         Self {
             pdr: [0; 10],
             podr: [0; 10],
@@ -173,6 +176,7 @@ impl Peripheral for Ra4m1Port {
         let word = match reg {
             0x00 => u32::from(st.pdr[self.port]) | (u32::from(st.podr[self.port]) << 16),
             0x04 => u32::from(st.pidr(self.port)) | (u32::from(st.eodr[self.port]) << 16),
+            0x0C if matches!(self.port, 1..=4) => u32::from(st.eodr[self.port]),
             _ => 0,
         };
         Ok(((word >> shift) & 0xFF) as u8)
@@ -247,6 +251,7 @@ impl Peripheral for Ra4m1Port {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.pdr[self.port] = 0;
         st.podr[self.port] = 0;
+        st.eodr[self.port] = 0;
         st.periph_oe[self.port] = 0;
         st.periph_out[self.port] = 0;
     }
@@ -430,14 +435,14 @@ impl Peripheral for Ra4m1Pfs {
         if (st.pwpr & (1 << 6)) == 0 {
             return Ok(());
         }
-        // Per R7FA4M1AB.svd: 16-bit PmnPFS_HA at +0x02 writes bits [15:0].
-        let next = if lane == 2 {
+        // Per R7FA4M1AB.svd: 16-bit PmnPFS_HA at +0x02 (and LE lane 0) writes bits [15:0].
+        let next = if lane == 2 || lane == 0 {
             (st.pfs[port][pin] & 0xFFFF_0000) | u32::from(val)
         } else {
             (st.pfs[port][pin] & 0x0000_FFFF) | (u32::from(val) << 16)
         };
         st.pfs[port][pin] = next;
-        if lane == 2 {
+        if lane == 2 || lane == 0 {
             let bit = 1u16 << pin;
             if (next & (1 << 0)) != 0 {
                 st.podr[port] |= bit;

@@ -201,8 +201,11 @@ impl Peripheral for Ra4m1System {
     }
 
     fn reset(&mut self) {
+        let prcr = self.prcr.clone();
+        prcr.store(0x0000, Ordering::Relaxed);
         let clk = self.clock.clone();
         *self = Self::new(clk);
+        self.prcr = prcr;
     }
 
     fn name(&self) -> &'static str {
@@ -284,7 +287,9 @@ impl Peripheral for Ra4m1Mstp {
     }
 
     fn reset(&mut self) {
+        let prcr = self.prcr.take();
         *self = Self::new();
+        self.prcr = prcr;
     }
 
     fn name(&self) -> &'static str {

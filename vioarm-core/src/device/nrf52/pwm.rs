@@ -119,7 +119,11 @@ impl Nrf52Pwm {
     fn update_pins(&self) {
         let mut g = self.gpio.lock().unwrap();
         let active = (self.enable & 1) != 0 && self.running;
+        let waveform = (self.decoder & 3) == 3;
         for ch in 0..4 {
+            if waveform && ch == 3 {
+                continue;
+            }
             let psel = self.psel_out[ch];
             if (psel & (1 << 31)) != 0 {
                 continue; // disconnected
@@ -347,6 +351,16 @@ impl Peripheral for Nrf52Pwm {
     }
 
     fn reset(&mut self) {
+        {
+            let mut g = self.gpio.lock().unwrap();
+            for &psel in &self.psel_out {
+                if (psel & 0x8000_0000) == 0 {
+                    let pin = (psel & 0x1F) as usize;
+                    let port = ((psel >> 5) & 1) as usize;
+                    g.set_pwm_pin(port * 32 + pin, false, false);
+                }
+            }
+        }
         self.enable = 0;
         self.mode = 0;
         self.countertop = 0x03FF;

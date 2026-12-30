@@ -263,9 +263,12 @@ static int parse_one_pin(const char *tok, PinSpec *out) {
     if (!tok || !*tok) return -1;
     if ((tok[0] == 'P' || tok[0] == 'p') && isalpha((unsigned char)tok[1])) {
         int port = toupper((unsigned char)tok[1]) - 'A';
+        if (!isdigit((unsigned char)tok[2])) {
+            return -1;
+        }
         char *end = NULL;
         long pin = strtol(tok + 2, &end, 10);
-        if (end == tok + 2 || *end != '\0' || port < 0 || pin < 0 || pin > 31) {
+        if (end == tok + 2 || *end != '\0' || port < 0 || port >= 16 || pin < 0 || pin > 31) {
             return -1;
         }
         out->port = (uint32_t)port;
@@ -274,10 +277,13 @@ static int parse_one_pin(const char *tok, PinSpec *out) {
     }
     const char *colon = strchr(tok, ':');
     if (colon) {
+        if (!isdigit((unsigned char)tok[0]) || !isdigit((unsigned char)colon[1])) {
+            return -1;
+        }
         char *end1 = NULL, *end2 = NULL;
         long port = strtol(tok, &end1, 10);
         long pin = strtol(colon + 1, &end2, 10);
-        if (end1 != colon || end2 == colon + 1 || *end2 != '\0' || port < 0 || pin < 0 || pin > 31) {
+        if (end1 != colon || end2 == colon + 1 || *end2 != '\0' || port < 0 || port >= 16 || pin < 0 || pin > 31) {
             return -1;
         }
         out->port = (uint32_t)port;

@@ -417,3 +417,62 @@ fn ra4m1_deep_audit_p0_p1_regressions() {
     assert_eq!(m.core.mem().read(RTC + 0x0C).unwrap(), 0x03); // March!
     assert_eq!(m.core.mem().read(RTC + 0x0A).unwrap(), 0x01); // Day 1!
 }
+
+#[test]
+fn ra4m1_patch83_p0_p1_regressions() {
+    const SYS: u32 = 0x4001_E000;
+    const MSTP: u32 = 0x4004_7000;
+    const RTC: u32 = 0x4004_4000;
+    const WDT: u32 = 0x4004_4200;
+    const DMAC0: u32 = 0x4000_5000;
+    const DMA: u32 = 0x4000_5200;
+    let mut m = Machine::for_mem("uno_r4_minima", board::uno_r4_minima());
+
+    // 1. P0: SYSTEM::reset() and MSTP::reset() preserve shared PRCR coupling!
+    write16(m.core.mem(), SYS + 0x3FE, 0xA503); // unlock PRC0|PRC1
+    write32(m.core.mem(), MSTP, 0xFFFF_FFFE);
+    assert_eq!(read32(m.core.mem(), MSTP), 0xFFFF_FFFE);
+    m.core.mem().reset_devices();
+    assert_eq!(read32(m.core.mem(), MSTP), 0xFFFF_FFFF);
+    // Locked again after reset -> write must be ignored!
+    write32(m.core.mem(), MSTP, 0xFFFF_FFFE);
+    assert_eq!(read32(m.core.mem(), MSTP), 0xFFFF_FFFF);
+    // Unlock again after reset -> write must succeed!
+    write16(m.core.mem(), SYS + 0x3FE, 0xA502);
+    write32(m.core.mem(), MSTP, 0xFFFF_FFFE);
+    assert_eq!(read32(m.core.mem(), MSTP), 0xFFFF_FFFE);
+
+    // 2. P0 + P1: RTC 12-hour AM/PM rollover (11:59 PM -> 12:00 AM + day++) & PM bit write mask
+    m.core.mem().write(RTC + 0x24, 0x00).unwrap(); // RCR2: HR24=0 (12-hour), START=0
+    m.core.mem().write(RTC + 0x0A, 0x05).unwrap(); // Day 5
+    m.core.mem().write(RTC + 0x06, 0x51).unwrap(); // 11 PM (PM=0x40 | 0x11)
+    assert_eq!(m.core.mem().read(RTC + 0x06).unwrap(), 0x51);
+    m.core.mem().write(RTC + 0x04, 0x59).unwrap(); // 59 min
+    m.core.mem().write(RTC + 0x02, 0x59).unwrap(); // 59 sec
+    m.core.mem().write(RTC + 0x24, 0x01).unwrap(); // START=1
+    m.core.mem().tick_by(48_000_000);
+    assert_eq!(m.core.mem().read(RTC + 0x06).unwrap(), 0x12); // 12:00 AM (PM cleared!)
+    assert_eq!(m.core.mem().read(RTC + 0x0A).unwrap(), 0x06); // Day incremented to 6!
+
+    // 3. P1: WDT allows WDTCR -> WDTRCR -> refresh sequence before locking
+    write16(m.core.mem(), WDT + 0x02, 0x3300); // WDTCR
+    m.core.mem().write(WDT + 0x06, 0x00).unwrap(); // WDTRCR = 0 (must not be dropped!)
+    assert_eq!(m.core.mem().read(WDT + 0x06).unwrap(), 0x00);
+
+    // 4. P1: DMAC0 DMREQ.CLRS=1 preserves SWREQ & DMAMD offset addition (DMOFR)
+    write32(m.core.mem(), 0x2000_4000, 0x1111_1111);
+    write32(m.core.mem(), 0x2000_4008, 0x2222_2222);
+    m.core.mem().write(DMA, 1).unwrap(); // DMAST.DMST=1
+    write32(m.core.mem(), DMAC0 + 0x00, 0x2000_4000); // DMSAR
+    write32(m.core.mem(), DMAC0 + 0x04, 0x2000_4100); // DMDAR
+    write32(m.core.mem(), DMAC0 + 0x08, 2);           // DMCRA = 2 words
+    write16(m.core.mem(), DMAC0 + 0x10, 0x0200);      // DMTMD: 32-bit, Normal
+    write16(m.core.mem(), DMAC0 + 0x14, 0x4080);      // DMAMD: SM=1 (offset), DM=2 (inc)
+    write32(m.core.mem(), DMAC0 + 0x18, 8);           // DMOFR = +8 bytes
+    m.core.mem().write(DMAC0 + 0x1C, 1).unwrap();     // DMCNT.DTE=1
+    m.core.mem().write(DMAC0 + 0x1D, 0x11).unwrap();  // DMREQ: CLRS=1 | SWREQ=1
+    m.core.mem().tick_by(4);
+    assert_eq!(read32(m.core.mem(), 0x2000_4100), 0x1111_1111);
+    assert_eq!(read32(m.core.mem(), 0x2000_4104), 0x2222_2222);
+    assert_ne!(m.core.mem().read(DMAC0 + 0x1D).unwrap() & 1, 0); // SWREQ preserved because CLRS=1!
+}

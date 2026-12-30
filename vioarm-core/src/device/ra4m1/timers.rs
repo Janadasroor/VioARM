@@ -180,18 +180,28 @@ impl Peripheral for Ra4m1Agt {
         let tcmea = (self.agtcmsr & 0x01) != 0;
         let tcmeb = (self.agtcmsr & 0x10) != 0;
         if ticks > rem {
-            if tcmea && self.counter > self.agtcma {
+            let after = (ticks - rem - 1) % period;
+            let next = self.reload.saturating_sub(after as u16);
+            let full_wrap = ticks - rem > period;
+            if tcmea
+                && (full_wrap
+                    || self.counter > self.agtcma
+                    || (self.reload >= self.agtcma && next <= self.agtcma))
+            {
                 self.agtcr |= 1 << 6; // TCMAF
                 self.raise_agt(1);
             }
-            if tcmeb && self.counter > self.agtcmb {
+            if tcmeb
+                && (full_wrap
+                    || self.counter > self.agtcmb
+                    || (self.reload >= self.agtcmb && next <= self.agtcmb))
+            {
                 self.agtcr |= 1 << 7; // TCMBF
                 self.raise_agt(2);
             }
             self.agtcr |= 1 << 5; // TUNDF
             self.raise_agt(0);
-            let after = (ticks - rem - 1) % period;
-            self.counter = self.reload.saturating_sub(after as u16);
+            self.counter = next;
         } else {
             let next = (rem - ticks) as u16;
             if tcmea && next <= self.agtcma && self.counter > self.agtcma {
@@ -431,7 +441,25 @@ impl Peripheral for Ra4m1Gpt {
                     self.gtst &= u32::from(val) | !0x00FF;
                 }
             }
-            0x40 => self.gtber = merge_byte(self.gtber, val, shift),
+            0x40 => {
+                self.gtber = merge_byte(self.gtber, val, shift);
+                if (self.gtber & (1 << 22)) != 0 {
+                    // CCRSWT (WO): force buffer transfer immediately
+                    self.gtber &= !(1 << 22);
+                    if (self.gtber & 1) == 0 {
+                        let ccra = (self.gtber >> 16) & 3;
+                        if ccra != 0 {
+                            self.gtccr[0] = self.gtccr[2];
+                            if ccra >= 2 { self.gtccr[2] = self.gtccr[4]; }
+                        }
+                        let ccrb = (self.gtber >> 18) & 3;
+                        if ccrb != 0 {
+                            self.gtccr[1] = self.gtccr[3];
+                            if ccrb >= 2 { self.gtccr[3] = self.gtccr[5]; }
+                        }
+                    }
+                }
+            }
             0x48 => self.gtcnt = merge_byte(self.gtcnt, val, shift) & mask,
             0x4C => self.gtccr[0] = merge_byte(self.gtccr[0], val, shift) & mask,
             0x50 => self.gtccr[1] = merge_byte(self.gtccr[1], val, shift) & mask,
@@ -468,11 +496,21 @@ impl Peripheral for Ra4m1Gpt {
             if (self.gtber & 2) == 0 && ((self.gtber >> 20) & 3) != 0 {
                 self.gtpr = self.gtpbr;
             }
-            if (self.gtber & 1) == 0 && ((self.gtber >> 16) & 3) != 0 {
-                self.gtccr[0] = self.gtccr[2]; // GTCCRC -> GTCCRA
-            }
-            if (self.gtber & 1) == 0 && ((self.gtber >> 18) & 3) != 0 {
-                self.gtccr[1] = self.gtccr[3]; // GTCCRE -> GTCCRB
+            if (self.gtber & 1) == 0 {
+                let ccra = (self.gtber >> 16) & 3;
+                if ccra != 0 {
+                    self.gtccr[0] = self.gtccr[2]; // GTCCRC -> GTCCRA
+                    if ccra >= 2 {
+                        self.gtccr[2] = self.gtccr[4]; // GTCCRD -> GTCCRC (double buffer)
+                    }
+                }
+                let ccrb = (self.gtber >> 18) & 3;
+                if ccrb != 0 {
+                    self.gtccr[1] = self.gtccr[3]; // GTCCRE -> GTCCRB
+                    if ccrb >= 2 {
+                        self.gtccr[3] = self.gtccr[5]; // GTCCRF -> GTCCRE (double buffer)
+                    }
+                }
             }
             if let Some(ref icu) = self.icu {
                 icu.lock()

@@ -13,6 +13,7 @@ echo "[2/3] Building libvioarm_xspice_shim.so..."
 mkdir -p "${DIST}/bin" "${DIST}/lib" "${DIST}/include"
 cp "${ROOT}/target/release/vioarm-cli" "${DIST}/bin/"
 cp "${ROOT}/target/release/libvioarm_cosim.so" "${DIST}/lib/"
+ln -sf libvioarm_cosim.so "${DIST}/lib/libvioarm_cosim.so.1"
 cp "${ROOT}/vioarm-cosim/include/vioarm_cosim.h" "${DIST}/include/"
 
 if [[ -d "${VIOMATRIXC_ROOT}/src/include" ]]; then
@@ -20,7 +21,7 @@ if [[ -d "${VIOMATRIXC_ROOT}/src/include" ]]; then
     -I"${ROOT}/vioarm-cosim/include" \
     -I"${VIOMATRIXC_ROOT}/src/include" \
     "${ROOT}/vioarm-cosim/shim/vioarm_xspice_shim.c" \
-    -L"${DIST}/lib" -lvioarm_cosim "-Wl,-rpath,$ORIGIN:${ROOT}/target/release" \
+    -L"${DIST}/lib" -lvioarm_cosim '-Wl,-rpath,$ORIGIN' \
     -o "${DIST}/lib/libvioarm_xspice_shim.so"
   cp "${DIST}/lib/libvioarm_xspice_shim.so" "${ROOT}/vioarm-cosim/shim/libvioarm_xspice_shim.so"
 else

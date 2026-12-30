@@ -224,6 +224,9 @@ impl Behavior for PwmBehavior {
         self.frac16 = [0; NUM_SLICES];
         self.counting_down = [false; NUM_SLICES];
         self.intr = 0;
+        if let Ok(mut g) = self.gpio.lock() {
+            g.pwm_out = 0;
+        }
     }
 }
 
@@ -233,7 +236,7 @@ impl Rp2040Pwm {
     pub fn for_device<D: Device>(gpio: Arc<Mutex<Rp2040GpioState>>) -> Self {
         let def = D::peripheral("PWM").expect("RP2040 PWM missing in SVD");
         Self {
-            inner: AtomicRegisterFile::new(def, PwmBehavior::new(gpio)),
+            inner: AtomicRegisterFile::new(def, PwmBehavior::new(gpio)).with_w1c_offsets(&[PWM_INTR]),
         }
     }
 }

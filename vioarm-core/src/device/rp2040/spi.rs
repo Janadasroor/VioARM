@@ -182,7 +182,7 @@ impl Pl022Spi {
         let def = D::peripheral(svd_name).expect("RP2040 SPI missing in SVD");
         let name = if svd_name == "SPI0" { "spi0" } else { "spi1" };
         Self {
-            inner: AtomicRegisterFile::new(def, Pl022Behavior::default()),
+            inner: AtomicRegisterFile::new(def, Pl022Behavior::default()).with_w1c_offsets(&[SSPICR]),
             name,
             latched_dr: 0,
         }

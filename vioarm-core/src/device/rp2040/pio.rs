@@ -333,7 +333,7 @@ impl Rp2040Pio {
                     }
                     2 => {
                         let bit = if (idx & 0x10) != 0 {
-                            ((idx & 3) + (sm_idx as u32)) & 3
+                            (idx & 0x04) | (((idx & 3) + (sm_idx as u32)) & 3)
                         } else {
                             idx & 7
                         };
@@ -536,7 +536,7 @@ impl Rp2040Pio {
                 let wait = ((instr >> 5) & 1) != 0;
                 let idx = (instr & 0x1F) as u32;
                 let bit = if (idx & 0x10) != 0 {
-                    ((idx & 3) + (sm_idx as u32)) & 3
+                    (idx & 0x04) | (((idx & 3) + (sm_idx as u32)) & 3)
                 } else {
                     idx & 7
                 };
@@ -586,7 +586,9 @@ impl Rp2040Pio {
                     sm.pc = (sm.pc + 1) & 0x1F;
                 }
             }
-            sm.delay = delay_val;
+            if sm.pending_exec.is_none() {
+                sm.delay = delay_val;
+            }
         }
 
         self.pad_out = pad_out;
@@ -689,7 +691,15 @@ impl Rp2040Pio {
                 match (r - 0x0C8) % 0x18 {
                     0x00 => self.sm[sm].clkdiv = apply(self.sm[sm].clkdiv) & 0xFFFF_FF00,
                     0x04 => self.sm[sm].execctrl = apply(self.sm[sm].execctrl),
-                    0x08 => self.sm[sm].shiftctrl = apply(self.sm[sm].shiftctrl),
+                    0x08 => {
+                        let prev = self.sm[sm].shiftctrl;
+                        let next = apply(prev);
+                        self.sm[sm].shiftctrl = next;
+                        if ((prev ^ next) & (0x3 << 30)) != 0 {
+                            self.sm[sm].tx_fifo.clear();
+                            self.sm[sm].rx_fifo.clear();
+                        }
+                    }
                     0x10 => self.exec_instr(sm, (val & 0xFFFF) as u16, false),
                     0x14 => self.sm[sm].pinctrl = apply(self.sm[sm].pinctrl),
                     _ => {}
@@ -784,6 +794,7 @@ impl Peripheral for Rp2040Pio {
     fn reset(&mut self) {
         let g = self.gpio.clone();
         *self = Self::new(self.idx, g);
+        self.sync_gpio();
     }
 
     fn name(&self) -> &'static str {

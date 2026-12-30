@@ -135,7 +135,8 @@ impl Peripheral for Ra4m1Spi {
             0x03 => self.spsr,
             0x04..=0x07 => {
                 let shift = (off - 0x04) * 8;
-                let b = ((self.spdr_rx >> shift) & 0xFF) as u8;
+                let src = if (self.spdcr & (1 << 4)) != 0 { self.spdr_tx } else { self.spdr_rx };
+                let b = ((src >> shift) & 0xFF) as u8;
                 if off == 0x04 {
                     self.spsr &= !(1 << 7); // reading SPDR clears SPRF
                 }

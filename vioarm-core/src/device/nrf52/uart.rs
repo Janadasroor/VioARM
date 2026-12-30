@@ -191,7 +191,7 @@ impl Peripheral for Nrf52Uart {
                     self.ev_endtx = 1;
                 }
             }
-            TASKS_STOPTX if shift == 0 && (val & 1) != 0 => {
+            TASKS_STOPTX if shift == 0 && (val & 1) != 0 && self.enable != 0 => {
                 self.ev_txstopped = 1;
             }
             TASKS_STARTRX if shift == 0 && (val & 1) != 0 => {
@@ -230,9 +230,9 @@ impl Peripheral for Nrf52Uart {
             ENABLE => self.enable = merge_byte(self.enable, val, shift),
             BAUDRATE => self.baudrate = merge_byte(self.baudrate, val, shift),
             RXD_PTR => self.rxd_ptr = merge_byte(self.rxd_ptr, val, shift),
-            RXD_MAXCNT => self.rxd_maxcnt = merge_byte(self.rxd_maxcnt, val, shift),
+            RXD_MAXCNT => self.rxd_maxcnt = merge_byte(self.rxd_maxcnt, val, shift) & 0xFFFF,
             TXD_PTR => self.txd_ptr = merge_byte(self.txd_ptr, val, shift),
-            TXD_MAXCNT => self.txd_maxcnt = merge_byte(self.txd_maxcnt, val, shift),
+            TXD_MAXCNT => self.txd_maxcnt = merge_byte(self.txd_maxcnt, val, shift) & 0xFFFF,
             CONFIG => self.config = merge_byte(self.config, val, shift),
             _ => {}
         }

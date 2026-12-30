@@ -394,13 +394,13 @@ pub extern "C" fn vioarm_cosim_destroy(handle: *mut VioArmHandle) {
             set_error("reentrant destroy from a host event callback".to_owned());
             return;
         }
-        let _boxed = unsafe { Box::from_raw(handle) };
         let _ = ACTIVE_HANDLE.compare_exchange(
             handle,
             ptr::null_mut(),
             Ordering::SeqCst,
             Ordering::SeqCst,
         );
+        let _boxed = unsafe { Box::from_raw(handle) };
     }));
 }
 

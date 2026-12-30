@@ -140,12 +140,22 @@ impl<B: Behavior> Peripheral for AtomicRegisterFile<B> {
         match alias {
             0 => self.inner.write(norm_addr, val),
             1 => {
-                let cur = self.read_raw_byte(norm_addr)?;
-                self.inner.write(norm_addr, cur ^ val)
+                let reg_off = norm_addr.wrapping_sub(self.base) & !3;
+                if self.w1c_offsets.contains(&reg_off) {
+                    self.inner.write(norm_addr, val)
+                } else {
+                    let cur = self.read_raw_byte(norm_addr)?;
+                    self.inner.write(norm_addr, cur ^ val)
+                }
             }
             2 => {
-                let cur = self.read_raw_byte(norm_addr)?;
-                self.inner.write(norm_addr, cur | val)
+                let reg_off = norm_addr.wrapping_sub(self.base) & !3;
+                if self.w1c_offsets.contains(&reg_off) {
+                    self.inner.write(norm_addr, val)
+                } else {
+                    let cur = self.read_raw_byte(norm_addr)?;
+                    self.inner.write(norm_addr, cur | val)
+                }
             }
             3 => {
                 let reg_off = norm_addr.wrapping_sub(self.base) & !3;

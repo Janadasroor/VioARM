@@ -15327,6 +15327,8 @@ pub fn rp2040() -> BoardMemory {
         "PWM",
         "ADC",
         "DMA",
+        "PIO0",
+        "PIO1",
         "PPB",
         "VIRTUAL",
     ];

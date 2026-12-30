@@ -361,7 +361,7 @@ impl Peripheral for Nrf52Qspi {
             DPMDUR => self.dpmdur = merge_byte(self.dpmdur, val, shift),
             ADDRCONF => self.addrconf = merge_byte(self.addrconf, val, shift),
             CINSTRCONF => {
-                self.cinstrconf = merge_byte(self.cinstrconf, val, shift) & 0xFFFF;
+                self.cinstrconf = merge_byte(self.cinstrconf, val, shift) & 0x0003_FFFF;
                 if shift == 24 {
                     self.execute_cinstr();
                 }
@@ -376,7 +376,7 @@ impl Peripheral for Nrf52Qspi {
 
     fn write_u32(&mut self, addr: u32, val: u32) -> Result<(), BusError> {
         if addr == REG_BASE + CINSTRCONF {
-            self.cinstrconf = val & 0xFFFF;
+            self.cinstrconf = val & 0x0003_FFFF;
             self.execute_cinstr();
             return Ok(());
         }

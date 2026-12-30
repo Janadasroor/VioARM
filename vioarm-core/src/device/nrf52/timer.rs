@@ -140,7 +140,7 @@ impl Peripheral for Nrf52Timer {
                 self.counter = 0;
                 self.frac_cycles = 0;
             }
-            TASKS_COUNT if shift == 0 && (val & 1) != 0 && (self.mode & 3) != 0 => {
+            TASKS_COUNT if shift == 0 && (val & 1) != 0 && self.running && matches!(self.mode & 3, 1 | 2) => {
                 self.advance_ticks(1);
             }
             r if (TASKS_CAPTURE_BASE..TASKS_CAPTURE_BASE + 24).contains(&r)
@@ -159,7 +159,7 @@ impl Peripheral for Nrf52Timer {
             INTENCLR => self.inten &= !lane,
             MODE => self.mode = merge_byte(self.mode, val, shift) & 3,
             BITMODE => self.bitmode = merge_byte(self.bitmode, val, shift) & 3,
-            PRESCALER => self.prescaler = merge_byte(self.prescaler, val, shift) & 0xF,
+            PRESCALER if !self.running => self.prescaler = merge_byte(self.prescaler, val, shift) & 0xF,
             r if (CC_BASE..CC_BASE + 24).contains(&r) => {
                 let idx = ((r - CC_BASE) / 4) as usize;
                 self.cc[idx] = merge_byte(self.cc[idx], val, shift);

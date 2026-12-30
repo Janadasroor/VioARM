@@ -133,7 +133,6 @@ impl Peripheral for Ra4m1Wdt {
             0x02 => if !self.cfg_locked { self.wdtcr = (self.wdtcr & 0xFF00) | u16::from(val); },
             0x03 => if !self.cfg_locked {
                 self.wdtcr = (self.wdtcr & 0x00FF) | (u16::from(val) << 8);
-                self.cfg_locked = true;
             },
             0x05 => {
                 // Writing 0 clears UNDFF (bit 14) / REFEF (bit 15)
@@ -267,7 +266,7 @@ impl Peripheral for Ra4m1Rtc {
         match off {
             0x02 => self.rseccnt = val & 0x7F,
             0x04 => self.rmincnt = val & 0x7F,
-            0x06 => self.rhrcnt = val & 0x3F,
+            0x06 => self.rhrcnt = val & 0x7F,
             0x08 => self.rwkcnt = val & 0x07,
             0x0A => self.rdaycnt = val & 0x3F,
             0x0C => self.rmoncnt = val & 0x1F,
@@ -308,12 +307,14 @@ impl Peripheral for Ra4m1Rtc {
                         let (h, c) = if (self.rcr2 & (1 << 6)) != 0 {
                             bcd_inc(self.rhrcnt & 0x3F, 23, 0)
                         } else {
-                            // 12-hour mode: bit 6 = PM, bits [5:0] = 01..12
+                            // 12-hour mode: bit 6 = PM; 11->12 toggles PM and fires day carry on PM->AM
                             let pm = (self.rhrcnt & 0x40) != 0;
-                            let (nh, wrap12) = bcd_inc(self.rhrcnt & 0x1F, 12, 1);
-                            if wrap12 {
-                                (if pm { nh } else { nh | 0x40 }, pm)
+                            let hr = self.rhrcnt & 0x1F;
+                            if hr == 0x11 {
+                                let new_pm = !pm;
+                                (if new_pm { 0x52 } else { 0x12 }, pm)
                             } else {
+                                let (nh, _) = bcd_inc(hr, 12, 1);
                                 (if pm { nh | 0x40 } else { nh }, false)
                             }
                         };

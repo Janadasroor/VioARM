@@ -55,7 +55,7 @@ pub fn load_elf(bytes: &[u8]) -> Result<LoadedImage, ImageError> {
     if &bytes[0..4] != b"\x7fELF" {
         return Err(ImageError::BadMagic);
     }
-    if bytes[4] != 1 {
+    if bytes[4] != 1 || bytes[5] != 1 {
         return Err(ImageError::UnsupportedElfClass);
     }
     // Machine 40 == EM_ARM
@@ -68,10 +68,17 @@ pub fn load_elf(bytes: &[u8]) -> Result<LoadedImage, ImageError> {
     let phentsize = u16::from_le_bytes(bytes[42..44].try_into().unwrap()) as usize;
     let phnum = u16::from_le_bytes(bytes[44..46].try_into().unwrap()) as usize;
 
+    if phnum > 0 && phentsize < 32 {
+        return Err(ImageError::Truncated);
+    }
+    const MAX_SEGMENT_MEMSZ: usize = 64 * 1024 * 1024;
     let mut segments = Vec::new();
     for i in 0..phnum {
-        let off = phoff + i * phentsize;
-        let end = off.saturating_add(32);
+        let off = i
+            .checked_mul(phentsize)
+            .and_then(|d| phoff.checked_add(d))
+            .ok_or(ImageError::Truncated)?;
+        let end = off.checked_add(32).ok_or(ImageError::Truncated)?;
         if end > bytes.len() {
             return Err(ImageError::Truncated);
         }
@@ -84,10 +91,10 @@ pub fn load_elf(bytes: &[u8]) -> Result<LoadedImage, ImageError> {
         let p_paddr = u32::from_le_bytes(bytes[off + 12..off + 16].try_into().unwrap());
         let p_filesz = u32::from_le_bytes(bytes[off + 16..off + 20].try_into().unwrap()) as usize;
         let p_memsz = u32::from_le_bytes(bytes[off + 20..off + 24].try_into().unwrap()) as usize;
-        if p_filesz > p_memsz {
+        if p_filesz > p_memsz || p_memsz > MAX_SEGMENT_MEMSZ {
             return Err(ImageError::UnsupportedBss);
         }
-        let data_end = p_offset.saturating_add(p_filesz);
+        let data_end = p_offset.checked_add(p_filesz).ok_or(ImageError::Truncated)?;
         if data_end > bytes.len() {
             return Err(ImageError::Truncated);
         }
@@ -250,8 +257,18 @@ pub fn load_hex(bytes: &[u8]) -> Result<LoadedImage, ImageError> {
                 push_segment(&mut segments, addr, &data);
             }
             1 => break, // end-of-file record
-            2 => upper = (u32::from(data[0]) << 8 | u32::from(data[1])) << 4,
-            4 => upper = (u32::from(data[0]) << 8 | u32::from(data[1])) << 16,
+            2 => {
+                if data.len() != 2 {
+                    return Err(ImageError::HexSyntax);
+                }
+                upper = (u32::from(data[0]) << 8 | u32::from(data[1])) << 4;
+            }
+            4 => {
+                if data.len() != 2 {
+                    return Err(ImageError::HexSyntax);
+                }
+                upper = (u32::from(data[0]) << 8 | u32::from(data[1])) << 16;
+            }
             3 => {
                 if data.len() != 4 {
                     return Err(ImageError::HexSyntax);
@@ -261,6 +278,9 @@ pub fn load_hex(bytes: &[u8]) -> Result<LoadedImage, ImageError> {
                 entry = Some((cs << 4).wrapping_add(ip));
             }
             5 => {
+                if data.len() != 4 {
+                    return Err(ImageError::HexSyntax);
+                }
                 entry = Some(
                     u32::from(data[0]) << 24
                         | u32::from(data[1]) << 16

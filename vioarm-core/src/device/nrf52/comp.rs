@@ -111,7 +111,7 @@ impl Nrf52Comp {
             // LPCOMP mode
             let vref = match self.refsel & 0xF {
                 r @ 0..=6 => (r + 1) * VDD_MV / 8,
-                7 => self.ain_mv(self.extrefsel),
+                7 => self.ain_mv(self.extrefsel & 1),
                 r => (2 * (r - 8) + 1) * VDD_MV / 16,
             };
             if (self.hyst & 1) != 0 {

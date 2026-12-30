@@ -594,3 +594,32 @@ fn nrf52840_deep_audit_p0_p1_regressions() {
     // 5. P1: PPI internal CONST_ONE_OFF (0xFFC) returns 0 on arbitrary CPU reads
     assert_eq!(read32(m.core.mem(), PPI + 0xFFC), 0);
 }
+
+#[test]
+fn nrf52840_patch83_p0_p1_regressions() {
+    const USBD: u32 = 0x4002_7000;
+    const QSPI: u32 = 0x4002_9000;
+    const SAADC: u32 = 0x4000_7000;
+    let mut m = Machine::for_mem("nrf52840", board::nrf52840());
+
+    // 1. P0: USBD EPSTALL is WO, atomic via write32, and TASKS_EP0STALL stalls EP0 IN/OUT
+    assert_eq!(read32(m.core.mem(), USBD + 0x50C), 0x0000_0100); // DTOGGLE reset = Data0
+    write32(m.core.mem(), USBD + 0x518, 0x181); // stall EP1 IN
+    assert_eq!(read32(m.core.mem(), USBD + 0x518), 0); // WO reads as 0
+    assert_eq!(read32(m.core.mem(), USBD + 0x424), 1); // HALTED.EPIN[1] == 1
+    write32(m.core.mem(), USBD + 0x054, 1); // TASKS_EP0STALL
+    assert_eq!(read32(m.core.mem(), USBD + 0x420), 1); // HALTED.EPIN[0] == 1
+    assert_eq!(read32(m.core.mem(), USBD + 0x444), 1); // HALTED.EPOUT[0] == 1
+
+    // 2. P1: QSPI CINSTRCONF preserves 18-bit LFEN[16] & LFSTOP[17]
+    write32(m.core.mem(), QSPI + 0x634, 0x0003_819F);
+    assert_eq!(read32(m.core.mem(), QSPI + 0x634), 0x0003_819F);
+
+    // 3. P1: SAADC TASKS_START ignored when ENABLE == 0
+    write32(m.core.mem(), SAADC + 0x000, 1);
+    assert_eq!(read32(m.core.mem(), SAADC + 0x100), 0); // EVENTS_STARTED stays 0
+
+    // 4. P0: Intel HEX loader rejects truncated type 04/05 records cleanly without panic
+    assert!(vioarm_core::loader::load_hex(b":00000004FC\n:00000001FF\n").is_err());
+    assert!(vioarm_core::loader::load_hex(b":020000051234B3\n:00000001FF\n").is_err());
+}

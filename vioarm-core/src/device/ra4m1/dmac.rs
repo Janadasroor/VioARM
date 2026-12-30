@@ -70,7 +70,14 @@ impl Ra4m1Dmac {
             _ => 4,
         };
         let md = (c.dmtmd >> 14) & 3; // 0=Normal, 1=Repeat, 2=Block
-        let block_len = (c.dmcra & 0xFFFF).min(4096);
+        let dmcral = c.dmcra & 0xFFFF;
+        let dmcrah = (c.dmcra >> 16) & 0x3FF;
+        let block_len = if md != 0 && dmcral == 0 && dmcrah > 0 {
+            dmcrah
+        } else {
+            dmcral
+        }
+        .min(4096);
         let repeats = if md == 0 {
             1u32
         } else {
@@ -80,17 +87,19 @@ impl Ra4m1Dmac {
         let dst_mode = (c.dmamd >> 6) & 3;
         let src_orig = c.dmsar;
         let dst_orig = c.dmdar;
-        let dts = (c.dmtmd >> 12) & 3; // 0=dst repeat/block, 1=src repeat/block
+        let dts = (c.dmtmd >> 12) & 3; // 0=dst repeat/block, 1=src repeat/block, 2=no repeat/block area
         let mut mb = self.mailbox.lock().unwrap_or_else(|e| e.into_inner());
         for _ in 0..repeats {
             for _ in 0..block_len {
                 mb.push((c.dmsar, c.dmdar, width as u8));
                 match src_mode {
+                    1 => c.dmsar = c.dmsar.wrapping_add(c.dmofr),
                     2 => c.dmsar = c.dmsar.wrapping_add(width),
                     3 => c.dmsar = c.dmsar.wrapping_sub(width),
                     _ => {}
                 }
                 match dst_mode {
+                    1 => c.dmdar = c.dmdar.wrapping_add(c.dmofr),
                     2 => c.dmdar = c.dmdar.wrapping_add(width),
                     3 => c.dmdar = c.dmdar.wrapping_sub(width),
                     _ => {}
@@ -99,7 +108,7 @@ impl Ra4m1Dmac {
             if md != 0 {
                 if dts == 1 {
                     c.dmsar = src_orig;
-                } else {
+                } else if dts == 0 {
                     c.dmdar = dst_orig;
                 }
             }
@@ -107,9 +116,14 @@ impl Ra4m1Dmac {
         drop(mb);
         c.dmcra &= !0xFFFF;
         if md != 0 {
+            if dmcrah > 0 {
+                c.dmcra |= dmcrah;
+            }
             c.dmcrb = 0;
         }
-        c.dmreq &= !1;
+        if (c.dmreq & (1 << 4)) == 0 {
+            c.dmreq &= !1; // CLRS == 0: auto-clear SWREQ
+        }
         c.dmcnt &= !1;
         c.dmsts |= 1 << 4; // DTIF
         if (c.dmint & (1 << 4)) != 0 {

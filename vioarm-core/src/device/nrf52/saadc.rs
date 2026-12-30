@@ -116,7 +116,7 @@ impl Nrf52Saadc {
     }
 
     fn scale_code12(&self, code12: u16) -> u16 {
-        match self.resolution & 3 {
+        match self.resolution & 7 {
             0 => code12 >> 4, // 8-bit
             1 => code12 >> 2, // 10-bit
             2 => code12,      // 12-bit
@@ -255,7 +255,7 @@ impl Peripheral for Nrf52Saadc {
         let shift = (off & 3) * 8;
         let lane = u32::from(val) << shift;
         match reg {
-            TASKS_START if shift == 0 && (val & 1) != 0 => {
+            TASKS_START if shift == 0 && (val & 1) != 0 && (self.enable & 1) != 0 => {
                 self.started = true;
                 self.result_amount = 0;
                 self.ev_started = 1;
@@ -263,11 +263,11 @@ impl Peripheral for Nrf52Saadc {
             TASKS_SAMPLE if shift == 0 && (val & 1) != 0 => {
                 self.sample_enabled_channels();
             }
-            TASKS_STOP if shift == 0 && (val & 1) != 0 => {
+            TASKS_STOP if shift == 0 && (val & 1) != 0 && (self.enable & 1) != 0 => {
                 self.started = false;
                 self.ev_stopped = 1;
             }
-            TASKS_CALIBRATEOFFSET if shift == 0 && (val & 1) != 0 => {
+            TASKS_CALIBRATEOFFSET if shift == 0 && (val & 1) != 0 && (self.enable & 1) != 0 => {
                 self.ev_calibratedone = 1;
             }
             EVENTS_STARTED => self.ev_started = merge_byte(self.ev_started, val, shift) & 1,
