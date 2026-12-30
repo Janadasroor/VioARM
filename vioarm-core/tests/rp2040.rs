@@ -362,3 +362,72 @@ fn rp2040_dma_mem_copy_chaining_ring_and_dual_irqs() {
     assert_eq!(read32(&mut mem, DMA_BASE + 0x40C), 0);
     assert_eq!(read32(&mut mem, DMA_BASE + 0x41C), 0);
 }
+
+#[test]
+fn rp2040_datasheet_audit_regressions() {
+    let mut m = Machine::for_mem("rp2040", board::rp2040());
+
+    // 1. CLOCKS: ENABLED0/1 mirror WAKE_EN0/1; CLK_REF_DIV divides CLK_SYS when SRC=0; PLL BYPASS.
+    assert_eq!(read32(m.core.mem(), CLOCKS_BASE + 0xB0), 0xFFFF_FFFF);
+    assert_eq!(read32(m.core.mem(), CLOCKS_BASE + 0xB4), 0x0000_7FFF);
+    write32(m.core.mem(), CLOCKS_BASE + 0x34, 2 << 8); // CLK_REF_DIV INT=2 -> 6 MHz
+    assert_eq!(m.core.mem().cpu_hz(), 6_000_000);
+    write32(m.core.mem(), PLL_SYS_BASE + 0x00, (1 << 8) | 2); // BYPASS=1, REFDIV=2 -> 6 MHz
+    write32(m.core.mem(), CLOCKS_BASE + 0x3C, 1); // CLK_SYS -> PLL_SYS
+    assert_eq!(m.core.mem().cpu_hz(), 6_000_000);
+
+    // 2. IO_BANK0: OUTOVER=force-high (3), OEOVER=enable (3), INOVER=invert (1).
+    write32(m.core.mem(), IO_BANK0_BASE + 4 * 8 + 4, (1 << 16) | (3 << 12) | (3 << 8) | 5);
+    assert_eq!(m.gpio_pin(0, 4), Some((GpioPinMode::OutputPushPull, true)));
+    // Pad is high, INOVER=invert -> SIO.GPIO_IN bit 4 reads 0!
+    assert_eq!(read32(m.core.mem(), SIO_BASE + 0x04) & (1 << 4), 0);
+
+    // 3. PWM PH_CORRECT mode: TOP=10 -> full period = 20 cycles (up 0..10, down 10..0).
+    write32(m.core.mem(), PWM_BASE + 0x10, 10); // CH0_TOP = 10
+    write32(m.core.mem(), PWM_BASE + 0x04, 0x10); // DIV = 1.0
+    write32(m.core.mem(), PWM_BASE + 0x00, (1 << 1) | 1); // PH_CORRECT | EN
+    m.core.mem().tick_by(12); // 0->10 (10 steps) + 2 steps down -> CTR == 8
+    assert_eq!(read32(m.core.mem(), PWM_BASE + 0x08), 8);
+    assert_eq!(read32(m.core.mem(), PWM_BASE + 0xA4) & 1, 0); // not wrapped yet
+    m.core.mem().tick_by(8); // reaches 0 -> wraps & sets INTR bit 0
+    assert_eq!(read32(m.core.mem(), PWM_BASE + 0x08), 0);
+    assert_eq!(read32(m.core.mem(), PWM_BASE + 0xA4) & 1, 1);
+
+    // 4. DMA DBG_TCR reload on re-trigger (ping-pong) + INTR1 alias.
+    let src = 0x2000_0400u32;
+    let dst = 0x2000_0500u32;
+    write32(m.core.mem(), src, 0xABCD_1234);
+    write32(m.core.mem(), DMA_BASE + 0x00, src);
+    write32(m.core.mem(), DMA_BASE + 0x04, dst);
+    write32(m.core.mem(), DMA_BASE + 0x08, 1);
+    assert_eq!(read32(m.core.mem(), DMA_BASE + 0x804), 1); // CH0_DBG_TCR == 1
+    let ctrl = (1 << 0) | (2 << 2); // EN | 32-bit, no increment
+    write32(m.core.mem(), DMA_BASE + 0x0C, ctrl);
+    m.core.mem().tick_by(4);
+    assert_eq!(read32(m.core.mem(), dst), 0xABCD_1234);
+    // Update src and re-trigger WITHOUT rewriting TRANS_COUNT -> auto-reloads from DBG_TCR!
+    write32(m.core.mem(), src, 0x5678_9ABC);
+    write32(m.core.mem(), DMA_BASE + 0x410, 1); // clear via INTR1 alias
+    assert_eq!(read32(m.core.mem(), DMA_BASE + 0x400) & 1, 0);
+    write32(m.core.mem(), DMA_BASE + 0x430, 1); // MULTI_CHAN_TRIGGER CH0
+    m.core.mem().tick_by(4);
+    assert_eq!(read32(m.core.mem(), dst), 0x5678_9ABC);
+
+    // 5. UART0 LBE loopback (UARTCR bit 7).
+    write32(m.core.mem(), UART0_BASE + 0x30, (1 << 9) | (1 << 8) | (1 << 7) | 1);
+    write32(m.core.mem(), UART0_BASE + 0x00, u32::from(b'Z'));
+    assert_eq!(read32(m.core.mem(), UART0_BASE + 0x00) & 0xFF, u32::from(b'Z'));
+
+    // 6. I2C0 RESTART_DET (bit 12) + IC_CLR_RESTART_DET (0xA8).
+    write32(m.core.mem(), I2C0_BASE + 0x6C, 1);
+    write32(m.core.mem(), I2C0_BASE + 0x10, 0x42 | (1 << 10)); // RESTART
+    assert_ne!(read32(m.core.mem(), I2C0_BASE + 0x34) & (1 << 12), 0);
+    let _ = read32(m.core.mem(), I2C0_BASE + 0xA8);
+    assert_eq!(read32(m.core.mem(), I2C0_BASE + 0x34) & (1 << 12), 0);
+
+    // 7. ADC TS_EN gates temperature sensor channel 4.
+    write32(m.core.mem(), ADC_BASE + 0x00, (4 << 12) | (1 << 2) | 1); // TS_EN=0
+    assert_eq!(read32(m.core.mem(), ADC_BASE + 0x04), 0);
+    write32(m.core.mem(), ADC_BASE + 0x00, (4 << 12) | (1 << 2) | (1 << 1) | 1); // TS_EN=1
+    assert!(read32(m.core.mem(), ADC_BASE + 0x04) > 800);
+}

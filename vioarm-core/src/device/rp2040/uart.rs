@@ -18,6 +18,7 @@ use std::collections::VecDeque;
 const UARTDR: u32 = 0x00;
 const UARTRSR: u32 = 0x04;
 const UARTFR: u32 = 0x18;
+const UARTCR: u32 = 0x30;
 const UARTIMSC: u32 = 0x38;
 const UARTRIS: u32 = 0x3C;
 const UARTMIS: u32 = 0x40;
@@ -72,6 +73,11 @@ impl Behavior for Pl011Behavior {
                 if shift == 0 {
                     self.tx_buf.push(val);
                     self.ris |= INT_TX;
+                    // PL011 UARTCR.LBE (bit 7): internal loopback into RX FIFO.
+                    if (view.get(UARTCR) & (1 << 7)) != 0 && self.rx_fifo.len() < RX_FIFO_CAP {
+                        self.rx_fifo.push_back(val);
+                        self.update_rx_ris();
+                    }
                 }
                 u32::from(val)
             }

@@ -27,7 +27,9 @@ const ADC_INTF: u32 = 0x1C;
 const ADC_INTS: u32 = 0x20;
 
 const CS_EN: u32 = 1 << 0;
+const CS_TS_EN: u32 = 1 << 1;
 const CS_START_ONCE: u32 = 1 << 2;
+const CS_ERR_STICKY: u32 = 1 << 10;
 const CS_START_MANY: u32 = 1 << 3;
 const CS_READY: u32 = 1 << 8;
 
@@ -75,7 +77,13 @@ impl AdcBehavior {
     fn convert_once(&mut self, view: &mut Registers<&mut [u32]>) {
         let cs = view.get(ADC_CS);
         let ainsel = ((cs >> 12) & 7) as usize;
-        let sample = if ainsel < self.channels.len() {
+        let sample = if ainsel == 4 {
+            if (cs & CS_TS_EN) != 0 {
+                self.channels[4] & 0x0FFF
+            } else {
+                0
+            }
+        } else if ainsel < 4 {
             self.channels[ainsel] & 0x0FFF
         } else {
             0
@@ -137,7 +145,10 @@ impl Behavior for AdcBehavior {
             ADC_CS => {
                 // START_ONCE is self-clearing after triggering a conversion.
                 let start_once = (lane & CS_START_ONCE) != 0;
-                let stored = next & !CS_START_ONCE;
+                let mut stored = next & !CS_START_ONCE;
+                if (lane & CS_ERR_STICKY) != 0 {
+                    stored &= !CS_ERR_STICKY;
+                }
                 view.set(ADC_CS, stored);
                 if start_once && (stored & CS_EN) != 0 {
                     self.convert_once(view);

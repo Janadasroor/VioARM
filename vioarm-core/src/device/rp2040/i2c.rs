@@ -38,9 +38,11 @@ const IC_STATUS: u32 = 0x70;
 const IC_TXFLR: u32 = 0x74;
 const IC_RXFLR: u32 = 0x78;
 const IC_ENABLE_STATUS: u32 = 0x9C;
+const IC_CLR_RESTART_DET: u32 = 0xA8;
 
 const CMD_READ: u32 = 1 << 8;
 const CMD_STOP: u32 = 1 << 9;
+const CMD_RESTART: u32 = 1 << 10;
 
 const ST_TFNF: u32 = 1 << 1;
 const ST_TFE: u32 = 1 << 2;
@@ -59,6 +61,7 @@ const INT_ACTIVITY: u32 = 1 << 8;
 const INT_STOP_DET: u32 = 1 << 9;
 const INT_START_DET: u32 = 1 << 10;
 const INT_GEN_CALL: u32 = 1 << 11;
+const INT_RESTART_DET: u32 = 1 << 12;
 
 const FIFO_CAP: usize = 16;
 
@@ -120,6 +123,9 @@ impl Behavior for DwI2cBehavior {
                     }
                 } else {
                     self.tx_buf.push(self.pending_cmd_lo);
+                }
+                if (cmd & CMD_RESTART) != 0 {
+                    self.latched_ris |= INT_RESTART_DET;
                 }
                 if (cmd & CMD_STOP) != 0 {
                     self.latched_ris |= INT_STOP_DET;
@@ -188,6 +194,10 @@ impl Behavior for DwI2cBehavior {
             }
             IC_CLR_GEN_CALL => {
                 self.latched_ris &= !INT_GEN_CALL;
+                0
+            }
+            IC_CLR_RESTART_DET => {
+                self.latched_ris &= !INT_RESTART_DET;
                 0
             }
             IC_STATUS => {

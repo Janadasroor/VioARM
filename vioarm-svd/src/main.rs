@@ -249,6 +249,10 @@ mod tests {
                 "packs/Keil.TM4C_DFP/SVD/TM4C129/TM4C129XNCZAD.svd",
                 "vioarm-svd-tables/src/tm4c129xnczad.rs",
             ),
+            (
+                "packs/RaspberryPi.RP2040_DFP/SVD/RP2040.svd",
+                "vioarm-svd-tables/src/rp2040.rs",
+            ),
         ];
         // Strict mode (`VIOARM_REQUIRE_PACKS`, set by `cargo xtask packs
         // --verify`) turns a missing pack from a skip into a failure, so the

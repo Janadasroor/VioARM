@@ -98,6 +98,17 @@ impl<B: Behavior> AtomicRegisterFile<B> {
         let off = rel & 0x0FFF;
         (alias, self.base.wrapping_add(off))
     }
+
+    fn read_raw_byte(&mut self, norm_addr: u32) -> Result<u8, BusError> {
+        let off = norm_addr.wrapping_sub(self.base);
+        let reg_off = off & !3;
+        let shift = (off & 3) * 8;
+        let word = self.inner.with_view(|view, _| view.try_get(reg_off));
+        match word {
+            Some(w) => Ok(((w >> shift) & 0xFF) as u8),
+            None => Err(BusError::Reserved),
+        }
+    }
 }
 
 impl<B: Behavior> Peripheral for AtomicRegisterFile<B> {
@@ -115,18 +126,15 @@ impl<B: Behavior> Peripheral for AtomicRegisterFile<B> {
         match alias {
             0 => self.inner.write(norm_addr, val),
             1 => {
-                // Atomic XOR: read current stored byte without side effects if possible.
-                let cur = self.inner.read(norm_addr)?;
+                let cur = self.read_raw_byte(norm_addr)?;
                 self.inner.write(norm_addr, cur ^ val)
             }
             2 => {
-                // Atomic SET: read current byte, OR with val.
-                let cur = self.inner.read(norm_addr)?;
+                let cur = self.read_raw_byte(norm_addr)?;
                 self.inner.write(norm_addr, cur | val)
             }
             3 => {
-                // Atomic CLR: read current byte, AND with !val.
-                let cur = self.inner.read(norm_addr)?;
+                let cur = self.read_raw_byte(norm_addr)?;
                 self.inner.write(norm_addr, cur & !val)
             }
             _ => Err(BusError::Reserved),

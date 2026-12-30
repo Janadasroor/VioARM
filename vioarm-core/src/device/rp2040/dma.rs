@@ -30,6 +30,7 @@ const DMA_INTR: u32 = 0x400;
 const DMA_INTE0: u32 = 0x404;
 const DMA_INTF0: u32 = 0x408;
 const DMA_INTS0: u32 = 0x40C;
+const DMA_INTR1: u32 = 0x410;
 const DMA_INTE1: u32 = 0x414;
 const DMA_INTF1: u32 = 0x418;
 const DMA_INTS1: u32 = 0x41C;
@@ -49,6 +50,7 @@ struct ChannelState {
     read_addr: u32,
     write_addr: u32,
     trans_count: u32,
+    reload_count: u32,
     ctrl: u32,
     active: bool,
 }
@@ -108,6 +110,10 @@ impl DmaBehavior {
             return;
         }
         let c = &mut self.ch[idx];
+        // RP2040 Datasheet §2.5.2.2: re-triggering reloads TRANS_COUNT from DBG_TCR.
+        if c.trans_count == 0 && c.reload_count > 0 {
+            c.trans_count = c.reload_count;
+        }
         if (c.ctrl & CTRL_EN) != 0 && c.trans_count > 0 {
             c.active = true;
         }
@@ -171,7 +177,9 @@ impl Behavior for DmaBehavior {
                     _ => &mut self.ch[idx].ctrl,
                 };
                 *target = (*target & !lane_mask) | lane;
-                if kind == 3 {
+                if kind == 2 {
+                    self.ch[idx].reload_count = *target;
+                } else if kind == 3 {
                     // BUSY (bit 24) is read-only.
                     *target &= !CTRL_BUSY;
                 }
@@ -186,7 +194,7 @@ impl Behavior for DmaBehavior {
 
         let next = view.merged(offset, val, shift);
         match offset {
-            DMA_INTR | DMA_INTS0 | DMA_INTS1 => {
+            DMA_INTR | DMA_INTR1 | DMA_INTS0 | DMA_INTS1 => {
                 self.intr &= !(lane & 0x0FFF);
                 self.intr
             }
@@ -242,8 +250,14 @@ impl Behavior for DmaBehavior {
             }
             return value;
         }
+        if (0x800..0x800 + (NUM_CHANNELS as u32) * 0x40).contains(&offset) {
+            let idx = ((offset - 0x800) / 0x40) as usize;
+            if (offset - 0x800) % 0x40 == 0x04 {
+                return self.ch[idx].reload_count; // CH{n}_DBG_TCR
+            }
+        }
         match offset {
-            DMA_INTR => self.intr & 0x0FFF,
+            DMA_INTR | DMA_INTR1 => self.intr & 0x0FFF,
             DMA_INTE0 => self.inte0,
             DMA_INTF0 => self.intf0,
             DMA_INTS0 => self.ints0(),

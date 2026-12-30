@@ -52,6 +52,12 @@ pub struct Rp2040GpioState {
     pub pwm_out: u32,
     /// Per-pin `IO_BANK0.GPIO{n}_CTRL[4:0]` (`FUNCSEL`), reset to `31` (NULL).
     pub funcsel: [u8; NUM_GPIOS],
+    /// Per-pin `OUTOVER` (`GPIO{n}_CTRL[9:8]`): 0=norm, 1=inv, 2=low, 3=high.
+    pub outover: [u8; NUM_GPIOS],
+    /// Per-pin `OEOVER` (`GPIO{n}_CTRL[13:12]`): 0=norm, 1=inv, 2=disable, 3=enable.
+    pub oeover: [u8; NUM_GPIOS],
+    /// Per-pin `INOVER` (`GPIO{n}_CTRL[17:16]`): 0=norm, 1=inv, 2=low, 3=high.
+    pub inover: [u8; NUM_GPIOS],
     /// Per-pin `PADS_BANK0.GPIO{n}` control word, reset to `0x56`.
     pub pad_ctrl: [u32; NUM_GPIOS],
     /// Raw interrupt latches (`INTR0..3`), 4 bits per GPIO:
@@ -81,6 +87,9 @@ impl Rp2040GpioState {
             host_in: 0,
             pwm_out: 0,
             funcsel: [FUNCSEL_NULL; NUM_GPIOS],
+            outover: [0; NUM_GPIOS],
+            oeover: [0; NUM_GPIOS],
+            inover: [0; NUM_GPIOS],
             pad_ctrl: [PAD_RESET; NUM_GPIOS],
             intr: [0; 4],
             inte: [0; 4],
@@ -100,6 +109,41 @@ impl Rp2040GpioState {
         *self = Self::new();
     }
 
+    fn apply_override(val: bool, over: u8) -> bool {
+        match over & 3 {
+            1 => !val,
+            2 => false,
+            3 => true,
+            _ => val,
+        }
+    }
+
+    /// Effective output-enable (`OETOPAD`) after `OEOVER` and pad `OD`.
+    fn effective_oe(&self, pin: usize) -> bool {
+        let pad = self.pad_ctrl[pin];
+        if (pad & PAD_OD) != 0 {
+            return false;
+        }
+        let bit = 1u32 << pin;
+        let oe_from_peri = match self.funcsel[pin] {
+            FUNCSEL_PWM | FUNCSEL_UART => true,
+            FUNCSEL_SIO => (self.gpio_oe & bit) != 0,
+            _ => false,
+        };
+        Self::apply_override(oe_from_peri, self.oeover[pin])
+    }
+
+    /// Effective output level (`OUTTOPAD`) after `OUTOVER`.
+    fn effective_out(&self, pin: usize) -> bool {
+        let bit = 1u32 << pin;
+        let out_from_peri = match self.funcsel[pin] {
+            FUNCSEL_PWM => (self.pwm_out & bit) != 0,
+            FUNCSEL_SIO => (self.gpio_out & bit) != 0,
+            _ => false,
+        };
+        Self::apply_override(out_from_peri, self.outover[pin])
+    }
+
     /// Effective mode of `GP{pin}` (`0..30`).
     #[must_use]
     pub fn pin_mode(&self, pin: usize) -> Option<GpioPinMode> {
@@ -107,50 +151,27 @@ impl Rp2040GpioState {
             return None;
         }
         let pad = self.pad_ctrl[pin];
-        let od = (pad & PAD_OD) != 0;
         let ie = (pad & PAD_IE) != 0;
         let func = self.funcsel[pin];
-        let bit = 1u32 << pin;
-        Some(match func {
-            FUNCSEL_PWM => {
-                if od {
-                    GpioPinMode::InputFloating
-                } else {
-                    GpioPinMode::AlternatePushPull
-                }
-            }
-            FUNCSEL_UART => {
-                if od {
-                    GpioPinMode::InputFloating
-                } else {
-                    GpioPinMode::AlternatePushPull
-                }
-            }
-            FUNCSEL_SIO => {
-                if !od && (self.gpio_oe & bit) != 0 {
-                    GpioPinMode::OutputPushPull
-                } else if (pad & PAD_PUE) != 0 {
-                    GpioPinMode::InputPullUp
-                } else if (pad & PAD_PDE) != 0 {
-                    GpioPinMode::InputPullDown
-                } else {
-                    GpioPinMode::InputFloating
-                }
-            }
-            FUNCSEL_NULL if !ie => GpioPinMode::Analog,
-            _ => {
-                if (pad & PAD_PUE) != 0 {
-                    GpioPinMode::InputPullUp
-                } else if (pad & PAD_PDE) != 0 {
-                    GpioPinMode::InputPullDown
-                } else {
-                    GpioPinMode::InputFloating
-                }
-            }
+        if self.effective_oe(pin) {
+            return Some(match func {
+                FUNCSEL_PWM | FUNCSEL_UART => GpioPinMode::AlternatePushPull,
+                _ => GpioPinMode::OutputPushPull,
+            });
+        }
+        if func == FUNCSEL_NULL && !ie {
+            return Some(GpioPinMode::Analog);
+        }
+        Some(if (pad & PAD_PUE) != 0 {
+            GpioPinMode::InputPullUp
+        } else if (pad & PAD_PDE) != 0 {
+            GpioPinMode::InputPullDown
+        } else {
+            GpioPinMode::InputFloating
         })
     }
 
-    /// Effective logic level of `GP{pin}` (`0..30`).
+    /// Effective logic level of `GP{pin}` (`0..30`) as seen on the pad.
     #[must_use]
     pub fn pin_level(&self, pin: usize) -> Option<bool> {
         if pin >= NUM_GPIOS {
@@ -158,27 +179,29 @@ impl Rp2040GpioState {
         }
         let bit = 1u32 << pin;
         let pad = self.pad_ctrl[pin];
-        let od = (pad & PAD_OD) != 0;
-        let func = self.funcsel[pin];
-        if !od && func == FUNCSEL_PWM {
-            return Some((self.pwm_out & bit) != 0);
-        }
-        if !od && func == FUNCSEL_SIO && (self.gpio_oe & bit) != 0 {
-            return Some((self.gpio_out & bit) != 0);
-        }
-        if (pad & PAD_IE) != 0 {
-            Some((self.host_in & bit) != 0)
+        let pad_val = if self.effective_oe(pin) {
+            self.effective_out(pin)
+        } else if (pad & PAD_IE) != 0 {
+            (self.host_in & bit) != 0
         } else {
-            Some(false)
-        }
+            false
+        };
+        Some(pad_val)
     }
 
-    /// Full 30-bit `SIO.GPIO_IN` word.
+    /// Effective input seen by peripherals (`INTOPERI`) after `INOVER`.
+    #[must_use]
+    pub fn pin_in_to_peri(&self, pin: usize) -> bool {
+        let pad_val = self.pin_level(pin).unwrap_or(false);
+        Self::apply_override(pad_val, self.inover[pin])
+    }
+
+    /// Full 30-bit `SIO.GPIO_IN` word (reflecting `INOVER`).
     #[must_use]
     pub fn gpio_in_word(&self) -> u32 {
         let mut word = 0u32;
         for pin in 0..NUM_GPIOS {
-            if self.pin_level(pin).unwrap_or(false) {
+            if self.pin_in_to_peri(pin) {
                 word |= 1u32 << pin;
             }
         }
@@ -625,10 +648,13 @@ impl Behavior for IoBank0Behavior {
         let lane = u32::from(val) << shift;
         let next = view.merged(offset, val, shift);
         if offset < (NUM_GPIOS as u32) * 8 && (offset & 7) == 4 {
-            // GPIO{n}_CTRL
+            // GPIO{n}_CTRL: FUNCSEL[4:0], OUTOVER[9:8], OEOVER[13:12], INOVER[17:16]
             let pin = (offset / 8) as usize;
             let mut st = self.state.lock().unwrap();
             st.funcsel[pin] = (next & 0x1F) as u8;
+            st.outover[pin] = ((next >> 8) & 3) as u8;
+            st.oeover[pin] = ((next >> 12) & 3) as u8;
+            st.inover[pin] = ((next >> 16) & 3) as u8;
             st.update_edges();
             return next;
         }
@@ -654,14 +680,22 @@ impl Behavior for IoBank0Behavior {
 
     fn on_read(&mut self, _view: &mut Registers<&mut [u32]>, offset: u32, value: u32) -> u32 {
         if offset < (NUM_GPIOS as u32) * 8 && (offset & 7) == 0 {
-            // GPIO{n}_STATUS: OUTTOPAD (bit 9), OETOPAD (bit 13), INFROMPAD (bit 17), INTOPERI (bit 19)
+            // GPIO{n}_STATUS: OUTFROMPERI(8), OUTTOPAD(9), OEFROMPERI(12), OETOPAD(13), INFROMPAD(17), INTOPERI(19)
             let pin = (offset / 8) as usize;
             let st = self.state.lock().unwrap();
             let bit = 1u32 << pin;
-            let level = u32::from(st.pin_level(pin).unwrap_or(false));
-            let oe = u32::from(st.pin_mode(pin).is_some_and(GpioPinMode::is_driven));
-            let out = u32::from((st.gpio_out & bit) != 0);
-            return (out << 9) | (oe << 13) | (level << 17) | (level << 19);
+            let in_pad = u32::from(st.pin_level(pin).unwrap_or(false));
+            let in_peri = u32::from(st.pin_in_to_peri(pin));
+            let oe_pad = u32::from(st.effective_oe(pin));
+            let out_pad = u32::from(st.effective_out(pin));
+            let out_peri = u32::from((st.gpio_out & bit) != 0);
+            let oe_peri = u32::from((st.gpio_oe & bit) != 0);
+            return (out_peri << 8)
+                | (out_pad << 9)
+                | (oe_peri << 12)
+                | (oe_pad << 13)
+                | (in_pad << 17)
+                | (in_peri << 19);
         }
         if (IO_INTR0..IO_INTR0 + 16).contains(&offset) {
             let reg = ((offset - IO_INTR0) / 4) as usize;

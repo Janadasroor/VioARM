@@ -34,6 +34,7 @@ const PWM_INTF: u32 = 0xAC;
 const PWM_INTS: u32 = 0xB0;
 
 const CSR_EN: u32 = 1 << 0;
+const CSR_PH_CORRECT: u32 = 1 << 1;
 const CSR_A_INV: u32 = 1 << 2;
 const CSR_B_INV: u32 = 1 << 3;
 
@@ -48,6 +49,8 @@ struct PwmBehavior {
     gpio: Arc<Mutex<Rp2040GpioState>>,
     /// Fractional cycle accumulators (in 1/16th cycles, matching 8.4 `DIV`).
     frac16: [u64; NUM_SLICES],
+    /// Direction flag for `PH_CORRECT` mode (`false` = counting up, `true` = counting down).
+    counting_down: [bool; NUM_SLICES],
     intr: u32,
 }
 
@@ -56,6 +59,7 @@ impl PwmBehavior {
         Self {
             gpio,
             frac16: [0; NUM_SLICES],
+            counting_down: [false; NUM_SLICES],
             intr: 0,
         }
     }
@@ -164,9 +168,13 @@ impl Behavior for PwmBehavior {
             if (csr & CSR_EN) == 0 {
                 continue;
             }
-            // DIV is 8.4 fixed-point: 0x010 = 1.0 -> 16 ticks per count.
+            // DIV is 8.4 fixed-point: 0x010 = 1.0; INT=0 means 256 per RP2040 datasheet §4.5.2.1.
             let div_raw = view.get(base + OFF_DIV) & 0xFFF;
-            let div16 = if div_raw < 16 { 16u64 } else { u64::from(div_raw) };
+            let div16 = if (div_raw >> 4) == 0 {
+                (256u64 << 4) | u64::from(div_raw & 0xF)
+            } else {
+                u64::from(div_raw)
+            };
             let total = self.frac16[s].saturating_add(delta.saturating_mul(16));
             let steps = total / div16;
             self.frac16[s] = total % div16;
@@ -174,13 +182,35 @@ impl Behavior for PwmBehavior {
                 continue;
             }
             let top = u64::from(view.get(base + OFF_TOP) & 0xFFFF);
-            let period = top + 1;
             let old_ctr = u64::from(view.get(base + OFF_CTR) & 0xFFFF);
-            let sum = old_ctr.saturating_add(steps);
-            if sum >= period {
-                self.intr |= 1u32 << s;
-            }
-            let new_ctr = (sum % period) as u32;
+            let new_ctr = if (csr & CSR_PH_CORRECT) != 0 && top > 0 {
+                let full_period = 2 * top;
+                let phase = if self.counting_down[s] {
+                    full_period.saturating_sub(old_ctr.min(top))
+                } else {
+                    old_ctr.min(top)
+                };
+                let next_phase = phase.saturating_add(steps);
+                if next_phase >= full_period {
+                    self.intr |= 1u32 << s;
+                }
+                let rem = next_phase % full_period;
+                if rem <= top {
+                    self.counting_down[s] = false;
+                    rem as u32
+                } else {
+                    self.counting_down[s] = true;
+                    (full_period - rem) as u32
+                }
+            } else {
+                self.counting_down[s] = false;
+                let period = top + 1;
+                let sum = old_ctr.saturating_add(steps);
+                if sum >= period {
+                    self.intr |= 1u32 << s;
+                }
+                (sum % period) as u32
+            };
             view.set(base + OFF_CTR, new_ctr);
             self.update_slice_pins(view, s);
         }
@@ -192,6 +222,7 @@ impl Behavior for PwmBehavior {
 
     fn reset(&mut self) {
         self.frac16 = [0; NUM_SLICES];
+        self.counting_down = [false; NUM_SLICES];
         self.intr = 0;
     }
 }

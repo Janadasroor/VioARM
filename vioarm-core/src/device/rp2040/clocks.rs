@@ -35,6 +35,10 @@ pub struct Rp2040ClockTree {
     pub pll_sys_hz: u32,
     /// `PLL_USB` locked output rate (Hz), `0` if powered down.
     pub pll_usb_hz: u32,
+    /// `CLK_REF_CTRL` value (`SRC` bits 1:0).
+    pub clk_ref_ctrl: u32,
+    /// `CLK_REF_DIV` value (`INT` bits 9:8, reset `0x100` = 1).
+    pub clk_ref_div: u32,
     /// `CLK_SYS_CTRL` value.
     pub clk_sys_ctrl: u32,
     /// `CLK_SYS_DIV` value (24.8 fixed point, reset `0x100` = 1.0).
@@ -56,17 +60,28 @@ impl Rp2040ClockTree {
             xosc_hz: RP2040_XOSC_HZ,
             pll_sys_hz: 0,
             pll_usb_hz: 0,
+            clk_ref_ctrl: 0,
+            clk_ref_div: 0x100,
             clk_sys_ctrl: 0,
             clk_sys_div: 0x100,
         }))
     }
 
-    /// Recompute `sysclk_hz` from `CLK_SYS_CTRL`, `CLK_SYS_DIV`, and PLL rates.
+    /// Recompute `sysclk_hz` from `CLK_REF`, `CLK_SYS_CTRL`, `CLK_SYS_DIV`, and PLL rates.
     pub fn recompute(&self) {
+        let ref_src = self.clk_ref_ctrl & 3;
+        let ref_base = match ref_src {
+            2 => self.xosc_hz,
+            1 if self.pll_usb_hz > 0 => self.pll_usb_hz,
+            _ => RP2040_BOOT_HZ,
+        };
+        let ref_div = ((self.clk_ref_div >> 8) & 3).max(1);
+        let clk_ref_hz = (ref_base / ref_div).max(1);
+
         let src = self.clk_sys_ctrl & 1;
         let auxsrc = (self.clk_sys_ctrl >> 5) & 7;
         let base_hz = if src == 0 {
-            RP2040_BOOT_HZ
+            clk_ref_hz
         } else {
             match auxsrc {
                 0 if self.pll_sys_hz > 0 => self.pll_sys_hz,
@@ -84,6 +99,8 @@ impl Rp2040ClockTree {
     pub fn reset(&mut self) {
         self.pll_sys_hz = 0;
         self.pll_usb_hz = 0;
+        self.clk_ref_ctrl = 0;
+        self.clk_ref_div = 0x100;
         self.clk_sys_ctrl = 0;
         self.clk_sys_div = 0x100;
         self.recompute();
@@ -335,8 +352,11 @@ impl PllBehavior {
         let postdiv2 = ((prim >> 12) & 7).max(1);
         let vco_on = (pwr & (PLL_PWR_PD | PLL_PWR_VCOPD)) == 0 && fbdiv > 0;
         let post_on = (pwr & PLL_PWR_POSTDIVPD) == 0;
+        let bypass = (cs & (1 << 8)) != 0;
         let mut tree = self.tree.lock().unwrap();
-        let hz = if vco_on && post_on {
+        let hz = if bypass {
+            (tree.xosc_hz / refdiv).max(1)
+        } else if vco_on && post_on {
             let vco = (u64::from(tree.xosc_hz) / u64::from(refdiv)) * u64::from(fbdiv);
             (vco / (u64::from(postdiv1) * u64::from(postdiv2))) as u32
         } else {
@@ -422,6 +442,7 @@ impl InterruptSource for Pll {}
 // ============================================================================
 
 const CLK_REF_CTRL: u32 = 0x30;
+const CLK_REF_DIV: u32 = 0x34;
 const CLK_REF_SELECTED: u32 = 0x38;
 const CLK_SYS_CTRL: u32 = 0x3C;
 const CLK_SYS_DIV: u32 = 0x40;
@@ -430,6 +451,10 @@ const CLK_PERI_SELECTED: u32 = 0x50;
 const CLK_USB_SELECTED: u32 = 0x5C;
 const CLK_ADC_SELECTED: u32 = 0x68;
 const CLK_RTC_SELECTED: u32 = 0x74;
+const WAKE_EN0: u32 = 0xA0;
+const WAKE_EN1: u32 = 0xA4;
+const ENABLED0: u32 = 0xB0;
+const ENABLED1: u32 = 0xB4;
 
 /// RP2040 `CLOCKS` controller (`0x4000_8000`).
 #[derive(Debug)]
@@ -456,6 +481,16 @@ impl Behavior for ClocksBehavior {
     ) -> u32 {
         let next = view.merged(offset, val, shift);
         match offset {
+            CLK_REF_CTRL => {
+                let mut tree = self.tree.lock().unwrap();
+                tree.clk_ref_ctrl = next;
+                tree.recompute();
+            }
+            CLK_REF_DIV => {
+                let mut tree = self.tree.lock().unwrap();
+                tree.clk_ref_div = next;
+                tree.recompute();
+            }
             CLK_SYS_CTRL => {
                 let mut tree = self.tree.lock().unwrap();
                 tree.clk_sys_ctrl = next;
@@ -476,6 +511,8 @@ impl Behavior for ClocksBehavior {
             CLK_REF_SELECTED => 1u32 << (view.get(CLK_REF_CTRL) & 3),
             CLK_SYS_SELECTED => 1u32 << (view.get(CLK_SYS_CTRL) & 1),
             CLK_PERI_SELECTED | CLK_USB_SELECTED | CLK_ADC_SELECTED | CLK_RTC_SELECTED => 1,
+            ENABLED0 => view.get(WAKE_EN0),
+            ENABLED1 => view.get(WAKE_EN1),
             _ => value,
         }
     }
