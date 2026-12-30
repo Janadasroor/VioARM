@@ -118,7 +118,9 @@ impl Default for PioSm {
 pub struct Rp2040Pio {
     ranges: [Region; 1],
     base: u32,
-    idx: u8, // 0 = PIO0, 1 = PIO1
+    idx: u8, // 0 = PIO0, 1 = PIO1, 2 = PIO2 (RP2350)
+    is_rp2350: bool,
+    intr_base: u32,
     irq0: u8,
     name: &'static str,
     gpio: Arc<Mutex<Rp2040GpioState>>,
@@ -152,6 +154,8 @@ impl Rp2040Pio {
             ranges: [Region::new(base, PIO_WINDOW)],
             base,
             idx,
+            is_rp2350: false,
+            intr_base: 0x128,
             irq0,
             name,
             gpio,
@@ -173,14 +177,40 @@ impl Rp2040Pio {
         }
     }
 
+    /// Mount RP2350 `PIO0` (`0x5020_0000`, IRQ 15/16), `PIO1` (`0x5030_0000`, IRQ 17/18),
+    /// or `PIO2` (`0x5040_0000`, IRQ 19/20) with RP2350 `INTR` offsets (`0x16C..0x184`).
+    #[must_use]
+    pub fn new_rp2350(idx: u8, gpio: Arc<Mutex<Rp2040GpioState>>) -> Self {
+        let (base, irq0, name) = match idx {
+            0 => (0x5020_0000u32, 15u8, "pio0"),
+            1 => (0x5030_0000u32, 17u8, "pio1"),
+            _ => (0x5040_0000u32, 19u8, "pio2"),
+        };
+        let mut p = Self::new(idx, gpio);
+        p.ranges = [Region::new(base, PIO_WINDOW)];
+        p.base = base;
+        p.is_rp2350 = true;
+        p.intr_base = 0x16C;
+        p.irq0 = irq0;
+        p.name = name;
+        p
+    }
+
     fn sync_gpio(&self) {
         let mut g = self.gpio.lock().unwrap_or_else(|e| e.into_inner());
-        if self.idx == 0 {
-            g.pio0_out = self.pad_out & 0x3FFF_FFFF;
-            g.pio0_oe = self.pad_oe & 0x3FFF_FFFF;
-        } else {
-            g.pio1_out = self.pad_out & 0x3FFF_FFFF;
-            g.pio1_oe = self.pad_oe & 0x3FFF_FFFF;
+        match self.idx {
+            0 => {
+                g.pio0_out = self.pad_out & 0x3FFF_FFFF;
+                g.pio0_oe = self.pad_oe & 0x3FFF_FFFF;
+            }
+            1 => {
+                g.pio1_out = self.pad_out & 0x3FFF_FFFF;
+                g.pio1_oe = self.pad_oe & 0x3FFF_FFFF;
+            }
+            _ => {
+                g.pio2_out = self.pad_out & 0x3FFF_FFFF;
+                g.pio2_oe = self.pad_oe & 0x3FFF_FFFF;
+            }
         }
     }
 
@@ -631,13 +661,13 @@ impl Rp2040Pio {
                     _ => 0,
                 }
             }
-            0x128 => self.intr(),
-            0x12C => self.irq0_inte,
-            0x130 => self.irq0_intf,
-            0x134 => (self.intr() & self.irq0_inte) | self.irq0_intf,
-            0x138 => self.irq1_inte,
-            0x13C => self.irq1_intf,
-            0x140 => (self.intr() & self.irq1_inte) | self.irq1_intf,
+            r if r == self.intr_base => self.intr(),
+            r if r == self.intr_base + 0x04 => self.irq0_inte,
+            r if r == self.intr_base + 0x08 => self.irq0_intf,
+            r if r == self.intr_base + 0x0C => (self.intr() & self.irq0_inte) | self.irq0_intf,
+            r if r == self.intr_base + 0x10 => self.irq1_inte,
+            r if r == self.intr_base + 0x14 => self.irq1_intf,
+            r if r == self.intr_base + 0x18 => (self.intr() & self.irq1_inte) | self.irq1_intf,
             _ => 0,
         }
     }
@@ -705,10 +735,10 @@ impl Rp2040Pio {
                     _ => {}
                 }
             }
-            0x12C => self.irq0_inte = apply(self.irq0_inte) & 0xFFF,
-            0x130 => self.irq0_intf = apply(self.irq0_intf) & 0xFFF,
-            0x138 => self.irq1_inte = apply(self.irq1_inte) & 0xFFF,
-            0x13C => self.irq1_intf = apply(self.irq1_intf) & 0xFFF,
+            r if r == self.intr_base + 0x04 => self.irq0_inte = apply(self.irq0_inte) & 0xFFF,
+            r if r == self.intr_base + 0x08 => self.irq0_intf = apply(self.irq0_intf) & 0xFFF,
+            r if r == self.intr_base + 0x10 => self.irq1_inte = apply(self.irq1_inte) & 0xFFF,
+            r if r == self.intr_base + 0x14 => self.irq1_intf = apply(self.irq1_intf) & 0xFFF,
             _ => {}
         }
     }
@@ -793,7 +823,11 @@ impl Peripheral for Rp2040Pio {
 
     fn reset(&mut self) {
         let g = self.gpio.clone();
-        *self = Self::new(self.idx, g);
+        *self = if self.is_rp2350 {
+            Self::new_rp2350(self.idx, g)
+        } else {
+            Self::new(self.idx, g)
+        };
         self.sync_gpio();
     }
 

@@ -19,7 +19,7 @@ use crate::error::BusError;
 use crate::mem::bus::Region;
 use std::sync::{Arc, Mutex};
 
-const NUM_SLICES: usize = 8;
+const MAX_SLICES: usize = 12;
 const SLICE_STRIDE: u32 = 0x14;
 const OFF_CSR: u32 = 0x00;
 const OFF_DIV: u32 = 0x04;
@@ -47,21 +47,38 @@ pub struct Rp2040Pwm {
 #[derive(Debug)]
 struct PwmBehavior {
     gpio: Arc<Mutex<Rp2040GpioState>>,
+    num_slices: usize,
+    en_off: u32,
+    intr_off: u32,
+    inte_off: u32,
+    intf_off: u32,
+    ints_off: u32,
     /// Fractional cycle accumulators (in 1/16th cycles, matching 8.4 `DIV`).
-    frac16: [u64; NUM_SLICES],
+    frac16: [u64; MAX_SLICES],
     /// Direction flag for `PH_CORRECT` mode (`false` = counting up, `true` = counting down).
-    counting_down: [bool; NUM_SLICES],
+    counting_down: [bool; MAX_SLICES],
     intr: u32,
 }
 
 impl PwmBehavior {
-    fn new(gpio: Arc<Mutex<Rp2040GpioState>>) -> Self {
+    fn new(gpio: Arc<Mutex<Rp2040GpioState>>, num_slices: usize, en_off: u32) -> Self {
         Self {
             gpio,
-            frac16: [0; NUM_SLICES],
-            counting_down: [false; NUM_SLICES],
+            num_slices,
+            en_off,
+            intr_off: en_off + 4,
+            inte_off: en_off + 8,
+            intf_off: en_off + 12,
+            ints_off: en_off + 16,
+            frac16: [0; MAX_SLICES],
+            counting_down: [false; MAX_SLICES],
             intr: 0,
         }
+    }
+
+    #[inline]
+    fn slice_mask(&self) -> u32 {
+        (1u32 << self.num_slices) - 1
     }
 
     fn update_slice_pins(&self, view: &Registers<&mut [u32]>, s: usize) {
@@ -99,10 +116,11 @@ impl Behavior for PwmBehavior {
         shift: u32,
     ) -> u32 {
         let next = view.merged(offset, val, shift);
+        let mask = self.slice_mask();
         match offset {
-            PWM_EN => {
+            off if off == self.en_off => {
                 // Mirror global EN bits into each slice's CH{s}_CSR.EN.
-                for s in 0..NUM_SLICES {
+                for s in 0..self.num_slices {
                     let csr_off = (s as u32) * SLICE_STRIDE + OFF_CSR;
                     let mut csr = view.get(csr_off);
                     if (next & (1u32 << s)) != 0 {
@@ -112,25 +130,25 @@ impl Behavior for PwmBehavior {
                     }
                     view.set(csr_off, csr);
                 }
-                next & 0xFF
+                next & mask
             }
-            PWM_INTR => {
+            off if off == self.intr_off => {
                 let clear = u32::from(val) << shift;
                 self.intr &= !clear;
-                self.intr & 0xFF
+                self.intr & mask
             }
-            off if off < (NUM_SLICES as u32) * SLICE_STRIDE => {
+            off if off < (self.num_slices as u32) * SLICE_STRIDE => {
                 let s = (off / SLICE_STRIDE) as usize;
                 let reg = off % SLICE_STRIDE;
                 view.set(off, next);
                 if reg == OFF_CSR {
-                    let mut en = view.get(PWM_EN);
+                    let mut en = view.get(self.en_off);
                     if (next & CSR_EN) != 0 {
                         en |= 1u32 << s;
                     } else {
                         en &= !(1u32 << s);
                     }
-                    view.set(PWM_EN, en);
+                    view.set(self.en_off, en);
                 }
                 if matches!(reg, OFF_CSR | OFF_CTR | OFF_CC | OFF_TOP) {
                     self.update_slice_pins(view, s);
@@ -142,18 +160,21 @@ impl Behavior for PwmBehavior {
     }
 
     fn on_read(&mut self, view: &mut Registers<&mut [u32]>, offset: u32, value: u32) -> u32 {
+        let mask = self.slice_mask();
         match offset {
-            PWM_EN => {
+            off if off == self.en_off => {
                 let mut en = 0u32;
-                for s in 0..NUM_SLICES {
+                for s in 0..self.num_slices {
                     if (view.get((s as u32) * SLICE_STRIDE + OFF_CSR) & CSR_EN) != 0 {
                         en |= 1u32 << s;
                     }
                 }
                 en
             }
-            PWM_INTR => self.intr & 0xFF,
-            PWM_INTS => ((self.intr & view.get(PWM_INTE)) | view.get(PWM_INTF)) & 0xFF,
+            off if off == self.intr_off => self.intr & mask,
+            off if off == self.ints_off => {
+                ((self.intr & view.get(self.inte_off)) | view.get(self.intf_off)) & mask
+            }
             _ => value,
         }
     }
@@ -162,7 +183,7 @@ impl Behavior for PwmBehavior {
         if delta == 0 {
             return;
         }
-        for s in 0..NUM_SLICES {
+        for s in 0..self.num_slices {
             let base = (s as u32) * SLICE_STRIDE;
             let csr = view.get(base + OFF_CSR);
             if (csr & CSR_EN) == 0 {
@@ -217,12 +238,15 @@ impl Behavior for PwmBehavior {
     }
 
     fn pending(&self, view: &Registers<&[u32]>) -> u32 {
-        u32::from((((self.intr & view.get(PWM_INTE)) | view.get(PWM_INTF)) & 0xFF) != 0)
+        u32::from(
+            (((self.intr & view.get(self.inte_off)) | view.get(self.intf_off)) & self.slice_mask())
+                != 0,
+        )
     }
 
     fn reset(&mut self) {
-        self.frac16 = [0; NUM_SLICES];
-        self.counting_down = [false; NUM_SLICES];
+        self.frac16 = [0; MAX_SLICES];
+        self.counting_down = [false; MAX_SLICES];
         self.intr = 0;
         if let Ok(mut g) = self.gpio.lock() {
             g.pwm_out = 0;
@@ -235,8 +259,13 @@ impl Rp2040Pwm {
     #[must_use]
     pub fn for_device<D: Device>(gpio: Arc<Mutex<Rp2040GpioState>>) -> Self {
         let def = D::peripheral("PWM").expect("RP2040 PWM missing in SVD");
+        let is_rp2350 = def.registers.iter().any(|r| r.name == "CH8_CSR");
+        let num_slices = if is_rp2350 { 12 } else { 8 };
+        let en_off = if is_rp2350 { 0xF0 } else { PWM_EN };
+        let w1c = if is_rp2350 { &[0xF4u32][..] } else { &[PWM_INTR][..] };
         Self {
-            inner: AtomicRegisterFile::new(def, PwmBehavior::new(gpio)).with_w1c_offsets(&[PWM_INTR]),
+            inner: AtomicRegisterFile::new(def, PwmBehavior::new(gpio, num_slices, en_off))
+                .with_w1c_offsets(w1c),
         }
     }
 }

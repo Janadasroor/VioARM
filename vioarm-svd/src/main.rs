@@ -254,6 +254,10 @@ mod tests {
                 "vioarm-svd-tables/src/rp2040.rs",
             ),
             (
+                "packs/RaspberryPi.RP2350_DFP/SVD/RP2350.svd",
+                "vioarm-svd-tables/src/rp2350.rs",
+            ),
+            (
                 "packs/NordicSemiconductor.nRF52840_DFP/SVD/nrf52840.svd",
                 "vioarm-svd-tables/src/nrf52840.rs",
             ),

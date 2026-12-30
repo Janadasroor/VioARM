@@ -231,8 +231,8 @@ impl<M: PeripheralBus> Machine<M> {
             let is_valid_vt = |mem: &mut M, base: u32| -> bool {
                 let sp = read_u32(mem, base);
                 let pc = read_u32(mem, base + 4);
-                (0x2000_0000..=0x2004_2000).contains(&sp)
-                    && (RP2040_FLASH_BASE..RP2040_FLASH_END).contains(&(pc & !1))
+                (0x2000_0000..=0x2008_2000).contains(&sp)
+                    && (RP2040_FLASH_BASE..0x1100_0000).contains(&(pc & !1))
                     && (pc & 1) == 1
             };
             let vt_base = if is_valid_vt(mem, RP2040_FLASH_BASE) {
@@ -772,6 +772,8 @@ impl Machine<BoardMemory> {
             || name.starts_with("stm32h5")
             || name.starts_with("stm32wba")
             || name.starts_with("stm32l5")
+            || name == "rp2350"
+            || name == "pico2"
         {
             Self::armv8m_mainline(mem)
         } else {

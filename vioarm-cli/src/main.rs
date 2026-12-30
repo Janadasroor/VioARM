@@ -542,6 +542,8 @@ enum Board {
     Tm4c129xnczad,
     Rp2040,
     Pico,
+    Rp2350,
+    Pico2,
     Nrf52840,
     Nano33ble,
     FeatherNrf52840,
@@ -1069,6 +1071,8 @@ impl Board {
             Board::Tm4c129xnczad => board::tm4c129xnczad(),
             Board::Rp2040 => board::rp2040(),
             Board::Pico => board::pico(),
+            Board::Rp2350 => board::rp2350(),
+            Board::Pico2 => board::pico2(),
             Board::Nrf52840 => board::nrf52840(),
             Board::Nano33ble => board::nano33ble(),
             Board::FeatherNrf52840 => board::feather_nrf52840(),
@@ -1595,6 +1599,8 @@ impl Board {
             Board::Tm4c129xnczad => "tm4c129xnczad",
             Board::Rp2040 => "rp2040",
             Board::Pico => "pico",
+            Board::Rp2350 => "rp2350",
+            Board::Pico2 => "pico2",
             Board::Nrf52840 => "nrf52840",
             Board::Nano33ble => "nano33ble",
             Board::FeatherNrf52840 => "feather_nrf52840",
@@ -2852,6 +2858,7 @@ const DOC_TOPICS: &[&str] = &[
     "fmc",
     "h7",
     "rp2040",
+    "rp2350",
     "nrf52840",
     "ra4m1",
     "run",
@@ -2885,6 +2892,7 @@ fn docs_text(topic: &str) -> Option<String> {
         "ra4m1" | "uno_r4" | "uno_r4_minima" | "uno_r4_wifi" => Some(format!("{}", "RA4M1 — Arduino UNO R4 (Renesas Cortex-M4F @ 48 MHz, 256 KiB Code Flash @ 0x0, 8 KiB Data Flash @ 0x4010_0000, 32 KiB SRAM @ 0x2000_0000; aliases: uno_r4, uno_r4_minima, uno_r4_wifi; SYSTEM/MSTP, ICU/IELSR0..31, PORT0..9/PFS/PMISC, SCI0/1/2/9 UART, SPI0..1, IIC0..1, AGT0..1, GPT320..321/GPT162..167 PWM, ADC140 14-bit SAR, DAC12 12-bit, WDT, RTC; co-sim PA=PORT0, PB=PORT1 [PB11=D13 LED], PC=PORT3, PD=PORT4, dac0=DAC12 A0)".bright_green())),
         "nrf52840" | "nano33ble" | "feather_nrf52840" | "nrf52840_dk" => Some(format!("{}", "nRF52840 — Nordic Cortex-M4F @ 64 MHz (1 MiB flash @ 0x0, 256 KiB SRAM @ 0x2000_0000; aliases: nano33ble, feather_nrf52840, nrf52840_dk; CLOCK/POWER, P0/P1/GPIOTE, UART0/UARTE0/1, SPIM0..3/TWIM0..1, QSPI (2 MiB XIP @ 0x1200_0000), COMP/LPCOMP, TEMP, PPI, WDT, FICR, EasyDMA SAADC, TIMER0..4, EasyDMA PWM0..3, RTC0..2, RNG, NVMC; co-sim PA0..15=P0.0..15, PB0..15=P0.16..31, PC0..15=P1.0..15)".bright_green())),
         "rp2040" | "pico" => Some(format!("{}", "RP2040 — Raspberry Pi Pico (Cortex-M0+, 2 MiB XIP flash @ 0x1000_0000, 264 KiB SRAM @ 0x2000_0000; SIO/IO_BANK0/PADS_BANK0, RESETS/XOSC/ROSC/PLL_SYS 125 MHz/CLOCKS, PL011 UART0/1, PL022 SPI0/1, DW I2C0/1, 12-ch DMA, 64-bit TIMER + 4 alarms, WATCHDOG, calendar RTC, SIO INTERP0/1, 8-slice PWM, 12-bit 5-ch ADC; atomic +0x1000/+0x2000/+0x3000 aliases; co-sim PA0..15=GP0..15, PB0..13=GP16..29)".bright_green())),
+        "rp2350" | "pico2" => Some(format!("{}", "RP2350 — Raspberry Pi Pico 2 (ARM Cortex-M33 + FPU @ 150 MHz, 4 MiB XIP flash @ 0x1000_0000, 520 KiB SRAM @ 0x2000_0000; SIO/IO_BANK0/PADS_BANK0, RESETS/XOSC/ROSC/PLL_SYS 150 MHz/CLOCKS, PL011 UART0/1, PL022 SPI0/1, DW I2C0/1, 16-ch DMA, dual 64-bit TIMER0/1, WATCHDOG, PIO0/1/2, 12-slice PWM, 12-bit ADC, POWMAN/SHA256/TRNG/QMI; co-sim PA0..15=GP0..15, PB0..13=GP16..29)".bright_green())),
         "h7" => Some(format!("{}", "H7 — stm32h743 2M flash/512K RAM (DTCM+AXI), FDCAN1 full M_CAN, LPTIM1-5, PLL1 + TIMPRE x4 timer ratios, FMC/QSPI (docs/src/boards.md)".bright_green())),
         "run" => Some(format!("{}", "Run — .bin/.elf/.hex auto-detected; --board (family core) --base --budget (default 1M) --semihost --fast K/--jit --pin-log c13 --pin-sample N; reruns byte-identical".bright_green())),
         "trace" => Some(format!("{}", "Trace — text per-cycle snapshot, jsonl per-retire stream, vcd waveform (32-bit pc + --pin-log pins, board-clock #ns, change-only, fixed $date); --output file, stdout stays text/jsonl".bright_green())),
@@ -2922,7 +2930,7 @@ fn docs_topic(topic: Option<String>) {
             );
             println!("  {} — C ABI version/snapshots/introspection/memory/catalog (see docs/src/embedding.md)", "embedding".bright_green());
             println!("  {} — VioMATRIXC XSPICE shim (ADC0..15, DAC0..1, VDD BOR), 300 examples + Projects 1-13 + RP2040/nRF52840/RA4M1 (see docs/src/cosim.md)", "cosim".bright_green());
-            println!("  {} — Raspberry Pi Pico (rp2040/pico), Nordic nRF52840 (nano33ble/feather_nrf52840/nrf52840_dk), Arduino UNO R4 (ra4m1/uno_r4_minima/uno_r4_wifi)", "non-stm32".bright_green());
+            println!("  {} — Raspberry Pi Pico (rp2040/pico), Raspberry Pi Pico 2 (rp2350/pico2, Cortex-M33), Nordic nRF52840 (nano33ble/feather_nrf52840/nrf52840_dk), Arduino UNO R4 (ra4m1/uno_r4_minima/uno_r4_wifi)", "non-stm32".bright_green());
             println!(
                 "  {} — run `vioarm boards` for 29 full board tables (48 SVD donors → 577 Dnames, 521 boards), `vioarm run <hex> --board stm32h743`",
                 "quick".bright_yellow()

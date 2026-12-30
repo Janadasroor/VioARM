@@ -38,6 +38,10 @@ pub struct Rp2040Timer {
 #[derive(Debug)]
 struct TimerBehavior {
     clock: Arc<Mutex<ClockState>>,
+    intr_off: u32,
+    inte_off: u32,
+    intf_off: u32,
+    ints_off: u32,
     time_us: u64,
     frac_cycles: u64,
     latched_high: u32,
@@ -48,9 +52,13 @@ struct TimerBehavior {
 }
 
 impl TimerBehavior {
-    fn new(clock: Arc<Mutex<ClockState>>) -> Self {
+    fn new(clock: Arc<Mutex<ClockState>>, intr_off: u32) -> Self {
         Self {
             clock,
+            intr_off,
+            inte_off: intr_off + 4,
+            intf_off: intr_off + 8,
+            ints_off: intr_off + 12,
             time_us: 0,
             frac_cycles: 0,
             latched_high: 0,
@@ -95,7 +103,7 @@ impl Behavior for TimerBehavior {
                 self.armed &= !clear;
                 self.armed
             }
-            INTR => {
+            off if off == self.intr_off => {
                 let clear = u32::from(val) << shift;
                 self.intr &= !clear;
                 self.intr
@@ -114,8 +122,8 @@ impl Behavior for TimerBehavior {
             TIMERAWL => self.time_us as u32,
             TIMERAWH => (self.time_us >> 32) as u32,
             ARMED => self.armed & 0x0F,
-            INTR => self.intr & 0x0F,
-            INTS => ((self.intr & view.get(INTE)) | view.get(INTF)) & 0x0F,
+            off if off == self.intr_off => self.intr & 0x0F,
+            off if off == self.ints_off => ((self.intr & view.get(self.inte_off)) | view.get(self.intf_off)) & 0x0F,
             _ => value,
         }
     }
@@ -154,7 +162,7 @@ impl Behavior for TimerBehavior {
     }
 
     fn pending(&self, view: &Registers<&[u32]>) -> u32 {
-        ((self.intr & view.get(INTE)) | view.get(INTF)) & 0x0F
+        ((self.intr & view.get(self.inte_off)) | view.get(self.intf_off)) & 0x0F
     }
 
     fn lines(&self) -> u32 {
@@ -176,10 +184,28 @@ impl Rp2040Timer {
     /// Mount `TIMER` from device table `D`.
     #[must_use]
     pub fn for_device<D: Device>(clock: Arc<Mutex<ClockState>>) -> Self {
-        let def = D::peripheral("TIMER").expect("RP2040 TIMER missing in SVD");
+        Self::for_device_named::<D>("TIMER", clock)
+    }
+
+    /// Mount a named RP2040/RP2350 timer (`"TIMER"`, `"TIMER0"`, `"TIMER1"`) from `D`.
+    #[must_use]
+    pub fn for_device_named<D: Device>(name: &str, clock: Arc<Mutex<ClockState>>) -> Self {
+        let def = D::peripheral(name).unwrap_or_else(|| panic!("{name} missing in SVD"));
+        let intr_off = def
+            .registers
+            .iter()
+            .find(|r| r.name == "INTR")
+            .map_or(INTR, |r| r.offset);
+        let w1c = if intr_off == 0x3C {
+            &[0x20u32, 0x3C][..]
+        } else {
+            &[0x20u32, 0x34][..]
+        };
+        let exc = def.irqs.first().map_or(Some(16), |irq| Some(16 + irq.number));
         Self {
-            inner: AtomicRegisterFile::new(def, TimerBehavior::new(clock)).with_w1c_offsets(&[0x20, 0x34])
-                .with_exception(Some(16)), // TIMER_IRQ_0..3 = exceptions 16..19
+            inner: AtomicRegisterFile::new(def, TimerBehavior::new(clock, intr_off))
+                .with_w1c_offsets(w1c)
+                .with_exception(exc),
         }
     }
 }

@@ -40,6 +40,8 @@ pub const PIN_BOARDS: &[&str] = &[
     "stm32l552",
     "rp2040",
     "pico",
+    "rp2350",
+    "pico2",
     "nrf52840",
     "nano33ble",
     "feather_nrf52840",
@@ -427,7 +429,7 @@ pub fn pin_labels(board: &str) -> Option<&'static [(&'static str, &'static str)]
         b"stm32u575" => Some(STM32U575_PINS),
         b"stm32wba55" => Some(STM32WBA55_PINS),
         b"stm32l552" => Some(STM32L552_PINS),
-        b"rp2040" | b"pico" => Some(RP2040_PINS),
+        b"rp2040" | b"pico" | b"rp2350" | b"pico2" => Some(RP2040_PINS),
         b"nrf52840" | b"nano33ble" | b"feather_nrf52840" | b"nrf52840_dk" => Some(NRF52840_PINS),
         b"ra4m1" | b"uno_r4" | b"uno_r4_minima" | b"uno_r4_wifi" => Some(RA4M1_PINS),
         _ => None,
@@ -509,7 +511,7 @@ mod tests {
 
     #[test]
     fn all_twenty_boards_carry_tables() {
-        assert_eq!(PIN_BOARDS.len(), 26);
+        assert_eq!(PIN_BOARDS.len(), 32);
         for board in PIN_BOARDS {
             let table = pin_labels(board);
             assert!(table.is_some(), "{board} carries a table");
@@ -525,11 +527,16 @@ mod tests {
                 assert_eq!(function(board, "PA10"), Some("USART1_RX"), "{board}");
                 assert_eq!(function(board, "PA13"), Some("SWDIO"), "{board}");
                 assert_eq!(function(board, "PA14"), Some("SWCLK"), "{board}");
-            } else if *board == "rp2040" || *board == "pico" {
+            } else if matches!(*board, "rp2040" | "pico" | "rp2350" | "pico2") {
                 assert_eq!(function(board, "GP0"), Some("UART0_TX"), "{board}");
                 assert_eq!(function(board, "GP1"), Some("UART0_RX"), "{board}");
                 assert_eq!(function(board, "GP25"), Some("LED_O"), "{board}");
                 assert_eq!(function(board, "GP26"), Some("ADC0"), "{board}");
+            } else if matches!(*board, "ra4m1" | "uno_r4" | "uno_r4_minima" | "uno_r4_wifi") {
+                assert_eq!(function(board, "P301"), Some("D0_SCI2_RX"), "{board}");
+                assert_eq!(function(board, "P302"), Some("D1_SCI2_TX"), "{board}");
+                assert_eq!(function(board, "P111"), Some("D13_LED"), "{board}");
+                assert_eq!(function(board, "P000"), Some("AN000"), "{board}");
             } else {
                 assert_eq!(function(board, "P0.06"), Some("UART0_TX"), "{board}");
                 assert_eq!(function(board, "P0.08"), Some("UART0_RX"), "{board}");

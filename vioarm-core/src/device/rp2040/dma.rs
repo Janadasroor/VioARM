@@ -22,9 +22,8 @@ use crate::error::BusError;
 use crate::mem::bus::Region;
 use std::sync::{Arc, Mutex};
 
-const NUM_CHANNELS: usize = 12;
+const MAX_CHANNELS: usize = 16;
 const CH_STRIDE: u32 = 0x40;
-const CH_END: u32 = (NUM_CHANNELS as u32) * CH_STRIDE; // 0x300
 
 const DMA_INTR: u32 = 0x400;
 const DMA_INTE0: u32 = 0x404;
@@ -84,7 +83,11 @@ pub struct Rp2040Dma {
 #[derive(Debug)]
 struct DmaBehavior {
     mailbox: Arc<Mutex<Vec<DmaUnit>>>,
-    ch: [ChannelState; NUM_CHANNELS],
+    num_channels: usize,
+    multi_trig_off: u32,
+    chan_abort_off: u32,
+    n_channels_off: u32,
+    ch: [ChannelState; MAX_CHANNELS],
     intr: u32,
     inte0: u32,
     intf0: u32,
@@ -93,10 +96,15 @@ struct DmaBehavior {
 }
 
 impl DmaBehavior {
-    fn new(mailbox: Arc<Mutex<Vec<DmaUnit>>>) -> Self {
+    fn new(mailbox: Arc<Mutex<Vec<DmaUnit>>>, num_channels: usize) -> Self {
+        let is_rp2350 = num_channels == 16;
         Self {
             mailbox,
-            ch: [ChannelState::default(); NUM_CHANNELS],
+            num_channels,
+            multi_trig_off: if is_rp2350 { 0x450 } else { DMA_MULTI_CHAN_TRIGGER },
+            chan_abort_off: if is_rp2350 { 0x464 } else { DMA_CHAN_ABORT },
+            n_channels_off: if is_rp2350 { 0x468 } else { DMA_N_CHANNELS },
+            ch: [ChannelState::default(); MAX_CHANNELS],
             intr: 0,
             inte0: 0,
             intf0: 0,
@@ -105,8 +113,13 @@ impl DmaBehavior {
         }
     }
 
+    #[inline]
+    fn ch_mask(&self) -> u32 {
+        (1u32 << self.num_channels) - 1
+    }
+
     fn trigger_channel(&mut self, idx: usize) {
-        if idx >= NUM_CHANNELS {
+        if idx >= self.num_channels {
             return;
         }
         let c = &mut self.ch[idx];
@@ -120,11 +133,11 @@ impl DmaBehavior {
     }
 
     fn ints0(&self) -> u32 {
-        ((self.intr & self.inte0) | self.intf0) & 0x0FFF
+        ((self.intr & self.inte0) | self.intf0) & self.ch_mask()
     }
 
     fn ints1(&self) -> u32 {
-        ((self.intr & self.inte1) | self.intf1) & 0x0FFF
+        ((self.intr & self.inte1) | self.intf1) & self.ch_mask()
     }
 }
 
@@ -166,7 +179,7 @@ impl Behavior for DmaBehavior {
     ) -> u32 {
         let lane = u32::from(val) << shift;
         let lane_mask = 0xFFu32 << shift;
-        if offset < CH_END {
+        if offset < (self.num_channels as u32) * CH_STRIDE {
             let idx = (offset / CH_STRIDE) as usize;
             let reg = offset % CH_STRIDE;
             if let Some((kind, trig)) = decode_channel_reg(reg) {
@@ -193,37 +206,38 @@ impl Behavior for DmaBehavior {
         }
 
         let next = view.merged(offset, val, shift);
+        let mask = self.ch_mask();
         match offset {
             DMA_INTR | DMA_INTR1 | DMA_INTS0 | DMA_INTS1 => {
-                self.intr &= !(lane & 0x0FFF);
+                self.intr &= !(lane & mask);
                 self.intr
             }
             DMA_INTE0 => {
-                self.inte0 = next & 0x0FFF;
+                self.inte0 = next & mask;
                 self.inte0
             }
             DMA_INTF0 => {
-                self.intf0 = next & 0x0FFF;
+                self.intf0 = next & mask;
                 self.intf0
             }
             DMA_INTE1 => {
-                self.inte1 = next & 0x0FFF;
+                self.inte1 = next & mask;
                 self.inte1
             }
             DMA_INTF1 => {
-                self.intf1 = next & 0x0FFF;
+                self.intf1 = next & mask;
                 self.intf1
             }
-            DMA_MULTI_CHAN_TRIGGER => {
-                for ch in 0..NUM_CHANNELS {
+            off if off == self.multi_trig_off => {
+                for ch in 0..self.num_channels {
                     if (lane & (1u32 << ch)) != 0 {
                         self.trigger_channel(ch);
                     }
                 }
                 0
             }
-            DMA_CHAN_ABORT => {
-                for ch in 0..NUM_CHANNELS {
+            off if off == self.chan_abort_off => {
+                for ch in 0..self.num_channels {
                     if (lane & (1u32 << ch)) != 0 {
                         self.ch[ch].active = false;
                         self.ch[ch].trans_count = 0;
@@ -236,7 +250,7 @@ impl Behavior for DmaBehavior {
     }
 
     fn on_read(&mut self, _view: &mut Registers<&mut [u32]>, offset: u32, value: u32) -> u32 {
-        if offset < CH_END {
+        if offset < (self.num_channels as u32) * CH_STRIDE {
             let idx = (offset / CH_STRIDE) as usize;
             let reg = offset % CH_STRIDE;
             if let Some((kind, _)) = decode_channel_reg(reg) {
@@ -250,22 +264,22 @@ impl Behavior for DmaBehavior {
             }
             return value;
         }
-        if (0x800..0x800 + (NUM_CHANNELS as u32) * 0x40).contains(&offset) {
+        if (0x800..0x800 + (self.num_channels as u32) * 0x40).contains(&offset) {
             let idx = ((offset - 0x800) / 0x40) as usize;
             if (offset - 0x800) % 0x40 == 0x04 {
                 return self.ch[idx].reload_count; // CH{n}_DBG_TCR
             }
         }
         match offset {
-            DMA_INTR | DMA_INTR1 => self.intr & 0x0FFF,
+            DMA_INTR | DMA_INTR1 => self.intr & self.ch_mask(),
             DMA_INTE0 => self.inte0,
             DMA_INTF0 => self.intf0,
             DMA_INTS0 => self.ints0(),
             DMA_INTE1 => self.inte1,
             DMA_INTF1 => self.intf1,
             DMA_INTS1 => self.ints1(),
-            DMA_CHAN_ABORT => 0,
-            DMA_N_CHANNELS => NUM_CHANNELS as u32,
+            off if off == self.chan_abort_off => 0,
+            off if off == self.n_channels_off => self.num_channels as u32,
             _ => value,
         }
     }
@@ -278,9 +292,9 @@ impl Behavior for DmaBehavior {
         let mut chain_queue = Vec::new();
 
         // Allow up to `NUM_CHANNELS` chain hops per tick to avoid infinite loops.
-        for _hop in 0..NUM_CHANNELS {
+        for _hop in 0..self.num_channels {
             let mut any_ran = false;
-            for idx in 0..NUM_CHANNELS {
+            for idx in 0..self.num_channels {
                 if !self.ch[idx].active {
                     continue;
                 }
@@ -314,7 +328,7 @@ impl Behavior for DmaBehavior {
                         self.intr |= 1u32 << idx;
                     }
                     let chain_to = ((c.ctrl >> 11) & 0xF) as usize;
-                    if chain_to != idx && chain_to < NUM_CHANNELS {
+                    if chain_to != idx && chain_to < self.num_channels {
                         chain_queue.push(chain_to);
                     }
                 }
@@ -341,7 +355,7 @@ impl Behavior for DmaBehavior {
     }
 
     fn reset(&mut self) {
-        self.ch = [ChannelState::default(); NUM_CHANNELS];
+        self.ch = [ChannelState::default(); MAX_CHANNELS];
         self.intr = 0;
         self.inte0 = 0;
         self.intf0 = 0;
@@ -355,9 +369,16 @@ impl Rp2040Dma {
     #[must_use]
     pub fn for_device<D: Device>(mailbox: Arc<Mutex<Vec<DmaUnit>>>) -> Self {
         let def = D::peripheral("DMA").expect("RP2040 DMA missing in SVD");
+        let num_channels = if def.registers.iter().any(|r| r.name == "CH12_READ_ADDR") {
+            16
+        } else {
+            12
+        };
+        let exc = def.irqs.first().map_or(Some(16 + 11), |irq| Some(16 + irq.number));
         Self {
-            inner: AtomicRegisterFile::new(def, DmaBehavior::new(mailbox)).with_w1c_offsets(&[DMA_INTR, DMA_INTR1, DMA_INTS0, DMA_INTS1])
-                .with_exception(Some(16 + 11)), // DMA_IRQ_0 (11) = exc 27, DMA_IRQ_1 (12) = exc 28
+            inner: AtomicRegisterFile::new(def, DmaBehavior::new(mailbox, num_channels))
+                .with_w1c_offsets(&[DMA_INTR, DMA_INTR1, DMA_INTS0, DMA_INTS1])
+                .with_exception(exc),
         }
     }
 }
