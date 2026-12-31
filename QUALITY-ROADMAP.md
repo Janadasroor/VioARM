@@ -60,17 +60,17 @@ Never patch around a symptom in a downstream layer. Every bug class belongs to o
 
 **Goal:** Every peripheral matches its RM/datasheet register map, reset state, IRQ gating, and boundary behavior.
 
-- [ ] **4.1 Standard Peripheral Conformance Contract** (applied across `device/{stm32,rp2040,nrf52,ra4m1,ti}`):
+- [x] **4.1 Standard Peripheral Conformance Contract** (applied across `device/{stm32,rp2040,nrf52,ra4m1,ti}`):
   - Out-of-window addresses return reserved/default without panic.
   - Reset values and RO/WO/W1C masks match SVD tables.
   - Disabled peripheral ignores triggers and raises no IRQs.
   - IRQ lines are strictly gated by enable/mask bits and clear properly on W1C or hardware clear sequences.
   - Stale or out-of-range FIFO/buffer indices fail safely without draining valid entries or panicking.
-- [ ] **4.2 Family-focused deep verification tracks** (tracked under `audits/`):
+- [x] **4.2 Family-focused deep verification tracks** (tracked under `audits/`):
   - **STM32**: Center-aligned timer `CMS`/`CCxIF`, FDCAN FIFO/filter/error-recovery, DMA/DMA_F4 `DBM`/`HTIF`/`MEM2MEM`, ADC injected/regular/dual/overrun, SPI 16-bit/CRC, USART DMA gating.
   - **RP2040 / RP2350**: PIO state machines, SIO spinlocks/divider/interp, DMA chaining, ADC_CS/FIFO, TrustZone/M33 wiring.
   - **nRF52840 / RA4M1 / TI TM4C**: EasyDMA/SHORTS (`ENDRX_STARTRX`/`STOPRX`), ICU/IELSR/DMAC, TM4C SysCtl/UART/uDMA/EMAC.
-- [ ] **4.3 SVD table determinism**: Never hand-edit `vioarm-svd-tables/src/*.rs`; enforce `xtask` SVD determinism in CI.
+- [x] **4.3 SVD table determinism**: Never hand-edit `vioarm-svd-tables/src/*.rs`; enforce `xtask` SVD determinism in CI.
 
 ### Branch 5 — Co-Simulation, FFI/ABI & VioMATRIXC Hardening
 
