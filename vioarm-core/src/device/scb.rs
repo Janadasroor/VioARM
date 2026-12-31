@@ -756,7 +756,13 @@ impl Scb {
     /// privilege and exception context. Disabled by reset, so plain execution
     /// is unaffected until firmware enables it.
     #[must_use]
-    pub fn mpu_check(&self, addr: u32, access: MpuAccess, privileged: bool, exception: u8) -> bool {
+    pub fn mpu_check(
+        &self,
+        addr: u32,
+        access: MpuAccess,
+        privileged: bool,
+        exception: u16,
+    ) -> bool {
         if self.pmsav8 {
             return self.mpu_check_v8(addr, access, privileged, exception);
         }
@@ -794,7 +800,7 @@ impl Scb {
     /// When the MPU is disabled the lookup reports the default map, whose
     /// execute-never ranges still reject fetches.
     #[must_use]
-    fn mpu_check_v8(&self, addr: u32, access: MpuAccess, privileged: bool, exception: u8) -> bool {
+    fn mpu_check_v8(&self, addr: u32, access: MpuAccess, privileged: bool, exception: u16) -> bool {
         let ctrl = self.mpu_v8.ctrl[usize::from(self.secure)];
         if ctrl & 0x2 == 0 && (exception == 2 || exception == 3) {
             return true;

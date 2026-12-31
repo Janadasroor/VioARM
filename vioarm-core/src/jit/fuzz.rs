@@ -628,7 +628,7 @@ pub fn shape_it_branch_and_side_exit(fz: &mut Fz, p: &mut Prog) {
         let mask = ((fz.below(2) as u16) << 3) | 0x4;
         p.halves.push(0xBF00 | (cond << 4) | mask);
         p.halves.push(0x6801); // ldr r1, [r0, #0]
-        p.halves.push(0xE001); // b +2 (skips 1 halfword)
+        p.halves.push(0xE000); // b +0 (PC+4+0: skips 1 halfword)
         p.halves.push(0x3201); // adds r2, #1 (skipped when branch taken)
     } else {
         // 3-slot IT block with a mid-block page-crossing store + ALU tail.
@@ -811,7 +811,7 @@ pub struct Snap {
     /// Flags.
     pub xpsr: Xpsr,
     /// Exception number.
-    pub ipsr: u8,
+    pub ipsr: u16,
     /// Masks and control.
     pub primask: bool,
     /// Base priority.

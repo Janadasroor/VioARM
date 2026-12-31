@@ -112,7 +112,7 @@ pub enum Exception {
 impl Exception {
     /// The exception number used for IPSR and as the vector-table index.
     #[must_use]
-    pub const fn number(self) -> u8 {
+    pub const fn number(self) -> u16 {
         match self {
             Self::HardFault => 3,
             Self::MemManage => 4,
@@ -122,7 +122,7 @@ impl Exception {
             Self::SvCall => 11,
             Self::PendSV => 14,
             Self::SysTick => 15,
-            Self::Irq(n) => 16 + n,
+            Self::Irq(n) => 16 + (n as u16),
         }
     }
 }

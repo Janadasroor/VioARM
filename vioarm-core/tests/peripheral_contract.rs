@@ -80,11 +80,27 @@ fn assert_board_contract(name: &str, mut mem: BoardMemory) {
 }
 
 fn assert_device_contract<D: InterruptSource>(name: &str, dev: &mut D) {
-    let ranges = dev.ranges();
-    assert!(!ranges.is_empty(), "{name}: device must advertise >= 1 range");
+    let ranges = dev.ranges().to_vec();
+    assert!(
+        !ranges.is_empty(),
+        "{name}: device must advertise >= 1 range"
+    );
     let first = ranges[0];
 
-    // Out-of-window probe strictly below and above the first window (if unmapped).
+    // Out-of-window probes strictly below and above the first window (if unmapped).
+    if first.base >= 4 {
+        let probe_lo = first.base - 4;
+        if !ranges.iter().any(|r| r.contains(probe_lo)) {
+            assert!(
+                dev.read(probe_lo).is_err(),
+                "{name}: out-of-window read at {probe_lo:#x} must fail closed"
+            );
+            assert!(
+                dev.write(probe_lo, 0x5A).is_err(),
+                "{name}: out-of-window write at {probe_lo:#x} must fail closed"
+            );
+        }
+    }
     let probe_hi = first.base.saturating_add(first.len).saturating_add(0x1000);
     if !ranges.iter().any(|r| r.contains(probe_hi)) {
         assert!(
@@ -97,7 +113,11 @@ fn assert_device_contract<D: InterruptSource>(name: &str, dev: &mut D) {
         );
     }
 
-    // Disabled / reset device raises no pending IRQ over 200 ticks.
+    // Mutate state before reset to prove reset() actually clears active state.
+    let _ = dev.write(first.base, 0xFF);
+    dev.tick(10);
+
+    // Reset device raises no pending IRQ over 200 ticks.
     dev.reset();
     for _ in 0..200 {
         dev.tick(1);

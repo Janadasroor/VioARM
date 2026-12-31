@@ -259,7 +259,7 @@ pub trait PeripheralBus: Bus {
         primask: bool,
         faultmask: bool,
         basepri: u8,
-        current_ipsr: u8,
+        current_ipsr: u16,
     ) -> Option<u8>;
 
     /// Consume: the core is taking exception `n`; drop the corresponding
@@ -269,7 +269,7 @@ pub trait PeripheralBus: Bus {
     /// Return: the core is leaving exception `n` via `EXC_RETURN`. A bus that
     /// masks re-pending while a line is active clears the mark here, so a
     /// still-asserted source may pend again. Default: untracked.
-    fn note_exception_return(&mut self, _n: u8) {}
+    fn note_exception_return(&mut self, _n: u16) {}
 
     /// Advance all peripherals by one machine cycle.
     fn tick_cycle(&mut self) {}
@@ -343,7 +343,7 @@ pub trait PeripheralBus: Bus {
         _addr: u32,
         _access: MpuAccess,
         _privileged: bool,
-        _exception: u8,
+        _exception: u16,
     ) -> bool {
         true
     }

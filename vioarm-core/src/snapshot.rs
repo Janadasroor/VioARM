@@ -257,7 +257,7 @@ impl Machine<BoardMemory> {
         self.core.faultmask = get_u32(buf, 96) != 0;
         #[allow(clippy::cast_possible_truncation)]
         {
-            self.core.ipsr = get_u32(buf, 100) as u8;
+            self.core.ipsr = (get_u32(buf, 100) & 0x1FF) as u16;
             self.core.itstate = get_u32(buf, 104) as u8;
         }
         self.core.sleeping = get_u32(buf, 108) != 0;
@@ -402,7 +402,10 @@ mod tests {
 
         // Corrupt RAM & registers, restore, and re-run the exact same budget.
         m.core.regs.r = [0xDEAD_BEEF; 13];
-        m.core.mem().write_word(SNAPSHOT_RAM_BASE, 0xCAFE_BABE).unwrap();
+        m.core
+            .mem()
+            .write_word(SNAPSHOT_RAM_BASE, 0xCAFE_BABE)
+            .unwrap();
         m.snapshot_restore(&snap).unwrap();
         let _ = m.run(24);
 

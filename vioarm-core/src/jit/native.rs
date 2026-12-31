@@ -156,7 +156,7 @@ pub struct NativeCtx {
     /// PRIMASK latch.
     pub primask: *mut bool,
     /// Exception number (0 = Thread mode).
-    pub ipsr: *mut u8,
+    pub ipsr: *mut u16,
     /// CONTROL register (nPRIV + SPSEL + FPCA).
     pub control: *mut u32,
     /// Event latch (`SEV`/`WFE`).

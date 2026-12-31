@@ -2372,7 +2372,7 @@ fn emit_mrs(ops: &mut A, rd: u8, sys: crate::cpu::decode32::SysReg, pc: u32) -> 
                 ; and w0, w23, w9
                 ; ldr x9, [sp, #48]
                 ; ldr x9, [x9, ipsr]
-                ; ldrb w10, [x9]
+                ; ldrh w10, [x9]
                 ; orr w0, w0, w10
             );
             store(ops, rd);
@@ -2384,15 +2384,13 @@ fn emit_mrs(ops: &mut A, rd: u8, sys: crate::cpu::decode32::SysReg, pc: u32) -> 
             true
         }
         S::Ipsr | S::Iepsr => {
-            mrs_unpriv(ops, |ops| {
-                let ipsr = ipsr_off();
-                dynasm!(ops
-                    ; .arch aarch64
-                    ; ldr x9, [sp, #48]
-                    ; ldr x9, [x9, ipsr]
-                    ; ldrb w0, [x9]
-                );
-            });
+            let ipsr = ipsr_off();
+            dynasm!(ops
+                ; .arch aarch64
+                ; ldr x9, [sp, #48]
+                ; ldr x9, [x9, ipsr]
+                ; ldrh w0, [x9]
+            );
             store(ops, rd);
             true
         }
@@ -2452,7 +2450,7 @@ fn mrs_unpriv(ops: &mut A, present: impl FnOnce(&mut A)) {
         ; .arch aarch64
         ; ldr x9, [sp, #48]
         ; ldr x9, [x9, ipsr]
-        ; ldrb w10, [x9]
+        ; ldrh w10, [x9]
         ; cbnz w10, =>present_lbl
         ; ldr x9, [sp, #48]
         ; ldr x9, [x9, control]
@@ -2487,7 +2485,7 @@ fn mrs_sp_bank(ops: &mut A, main: bool) {
         ; b.eq =>use_sp
         ; ldr x9, [sp, #48]
         ; ldr x9, [x9, ipsr]
-        ; ldrb w10, [x9]
+        ; ldrh w10, [x9]
         ; cbnz w10, =>use_sp
     );
     if main {
@@ -2588,7 +2586,7 @@ fn emit_msr(ops: &mut A, rn: u8, sys: crate::cpu::decode32::SysReg, pc: u32) -> 
                 ; .arch aarch64
                 ; ldr x9, [sp, #48]
                 ; ldr x9, [x9, ipsr]
-                ; ldrb w10, [x9]
+                ; ldrh w10, [x9]
                 ; cbnz w10, =>allow
                 ; ldr x9, [sp, #48]
                 ; ldr x9, [x9, control]

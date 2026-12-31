@@ -143,7 +143,7 @@ pub fn fill_tlb<B: PeripheralBus>(
     size: u32,
     is_write: bool,
     privileged: bool,
-    ipsr: u8,
+    ipsr: u16,
     is_code: bool,
 ) -> bool {
     use crate::mem::DataTranslate;

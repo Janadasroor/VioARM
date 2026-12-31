@@ -329,7 +329,7 @@ mod tests {
             primask: bool,
             faultmask: bool,
             _basepri: u8,
-            _current_ipsr: u8,
+            _current_ipsr: u16,
         ) -> Option<u8> {
             // Simplified mask model (Thread-mode tests only): a masked line
             // stays latched. The real NVIC honors full priority grouping.
@@ -353,7 +353,7 @@ mod tests {
             _addr: u32,
             _access: MpuAccess,
             _privileged: bool,
-            _exception: u8,
+            _exception: u16,
         ) -> bool {
             true
         }

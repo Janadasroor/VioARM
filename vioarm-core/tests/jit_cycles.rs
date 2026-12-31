@@ -108,7 +108,7 @@ impl PeripheralBus for TestBus {
         _primask: bool,
         _faultmask: bool,
         _basepri: u8,
-        _current_ipsr: u8,
+        _current_ipsr: u16,
     ) -> Option<u8> {
         None
     }
@@ -124,7 +124,7 @@ impl PeripheralBus for TestBus {
         _addr: u32,
         _access: MpuAccess,
         _privileged: bool,
-        _exception: u8,
+        _exception: u16,
     ) -> bool {
         true
     }
@@ -535,7 +535,7 @@ fn dwt_cyccnt_reads_advance_monotonically() {
             _primask: bool,
             _faultmask: bool,
             _basepri: u8,
-            _current_ipsr: u8,
+            _current_ipsr: u16,
         ) -> Option<u8> {
             None
         }
@@ -552,7 +552,7 @@ fn dwt_cyccnt_reads_advance_monotonically() {
             _addr: u32,
             _access: MpuAccess,
             _privileged: bool,
-            _exception: u8,
+            _exception: u16,
         ) -> bool {
             true
         }

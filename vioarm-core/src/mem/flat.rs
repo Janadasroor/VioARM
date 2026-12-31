@@ -140,7 +140,7 @@ impl PeripheralBus for FlatMemory {
         _primask: bool,
         _faultmask: bool,
         _basepri: u8,
-        _current_ipsr: u8,
+        _current_ipsr: u16,
     ) -> Option<u8> {
         None
     }

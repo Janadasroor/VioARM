@@ -24,17 +24,28 @@
  */
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#if defined(_MSC_VER)
-#  define strcasecmp  _stricmp
-#  define strncasecmp _strnicmp
-#  define strtok_r    strtok_s
-#  define strdup      _strdup
+#if defined(_WIN32)
+#  include <windows.h>
+#  if defined(_MSC_VER)
+#    define strcasecmp  _stricmp
+#    define strncasecmp _strnicmp
+#    define strtok_r    strtok_s
+#    define strdup      _strdup
+#  endif
+static SRWLOCK g_shim_lock = SRWLOCK_INIT;
+static inline void shim_lock(void)   { AcquireSRWLockExclusive(&g_shim_lock); }
+static inline void shim_unlock(void) { ReleaseSRWLockExclusive(&g_shim_lock); }
 #else
+#  include <pthread.h>
 #  include <strings.h>
+static pthread_mutex_t g_shim_lock = PTHREAD_MUTEX_INITIALIZER;
+static inline void shim_lock(void)   { (void)pthread_mutex_lock(&g_shim_lock); }
+static inline void shim_unlock(void) { (void)pthread_mutex_unlock(&g_shim_lock); }
 #endif
 
 #include "ngspice/cmtypes.h"
@@ -69,14 +80,18 @@ typedef struct {
     uint8_t out_init[MAX_PINS * 2];
 } ShimCtx;
 
-/* Multi-chip handle & context registry mirroring VioAVR's avr_cosim_shim.cpp. */
+/* Multi-chip handle & context registry mirroring VioAVR's avr_cosim_shim.cpp.
+ * All reads and writes to g_chip_handles, g_chip_ctxs, and g_active_ctx are
+ * serialized by g_shim_lock so concurrent setup/cleanup/viospice_jit callbacks
+ * cannot race or dereference a freed ShimCtx. */
 static struct VioArmHandle *g_chip_handles[MAX_REGISTERED_CHIPS] = { NULL };
 static ShimCtx *g_chip_ctxs[MAX_REGISTERED_CHIPS] = { NULL };
+static ShimCtx *g_active_ctx = NULL;
 
-static int register_chip_ctx(ShimCtx *ctx) {
+static int register_chip_ctx_locked(ShimCtx *ctx) {
     if (!ctx || !ctx->vio) return -1;
     for (int i = 0; i < MAX_REGISTERED_CHIPS; i++) {
-        if (!g_chip_handles[i]) {
+        if (!g_chip_handles[i] && !g_chip_ctxs[i]) {
             g_chip_handles[i] = ctx->vio;
             g_chip_ctxs[i] = ctx;
             return i;
@@ -85,14 +100,14 @@ static int register_chip_ctx(ShimCtx *ctx) {
     return -1;
 }
 
-static void unregister_chip_ctx(int slot, ShimCtx *ctx) {
+static void unregister_chip_ctx_locked(int slot, ShimCtx *ctx) {
     if (slot >= 0 && slot < MAX_REGISTERED_CHIPS && g_chip_ctxs[slot] == ctx) {
         g_chip_handles[slot] = NULL;
         g_chip_ctxs[slot] = NULL;
     }
 }
 
-static ShimCtx *find_fallback_live_ctx(void) {
+static ShimCtx *find_fallback_live_ctx_locked(void) {
     for (int i = MAX_REGISTERED_CHIPS - 1; i >= 0; i--) {
         if (g_chip_ctxs[i] && g_chip_ctxs[i]->vio) return g_chip_ctxs[i];
     }
@@ -108,20 +123,22 @@ VIOARM_COSIM_EXPORT int vioarm_cosim_bridge_abi_version(void) {
 }
 
 VIOARM_COSIM_EXPORT int vioarm_cosim_get_chip_count(void) {
+    shim_lock();
     int count = 0;
     for (int i = 0; i < MAX_REGISTERED_CHIPS; i++) {
         if (g_chip_handles[i]) count = i + 1;
     }
+    shim_unlock();
     return count;
 }
 
 VIOARM_COSIM_EXPORT void *vioarm_cosim_get_chip_handle(int chip_index) {
     if (chip_index < 0 || chip_index >= MAX_REGISTERED_CHIPS) return NULL;
-    return g_chip_handles[chip_index];
+    shim_lock();
+    void *h = g_chip_handles[chip_index];
+    shim_unlock();
+    return h;
 }
-
-/* Most recently set-up live context (for viospice_jit callbacks). */
-static ShimCtx *g_active_ctx = NULL;
 
 /* ---------------------------------------------------------------------------
  * VioMATRIXC `viospice_jit` V2 bridge callbacks (resolved via RTLD_DEFAULT)
@@ -136,22 +153,28 @@ typedef void (*viospice_jit_v2_func_t)(
 
 /* Route a `viospice_jit` callback to a specific MCU instance when `block_id`
  * carries an explicit `chip<N>_` or `mcu<N>_` prefix; otherwise fall back to
- * the active context (or any remaining live registered context). */
-static ShimCtx *resolve_jit_ctx(const char *block_id) {
+ * the active context (or any remaining live registered context).
+ * Caller must hold g_shim_lock. */
+static ShimCtx *resolve_jit_ctx_locked(const char *block_id) {
     if (block_id) {
         const char *p = block_id;
-        if (*p == '"') p++;
+        if (*p == '\"' || *p == '\'') p++;
         if ((strncmp(p, "chip", 4) == 0 && p[4] >= '0' && p[4] <= '9') ||
             (strncmp(p, "mcu", 3) == 0 && p[3] >= '0' && p[3] <= '9')) {
             const char *digits = (p[0] == 'c') ? (p + 4) : (p + 3);
-            int idx = atoi(digits);
-            if (idx >= 0 && idx < MAX_REGISTERED_CHIPS && g_chip_ctxs[idx] && g_chip_ctxs[idx]->vio) {
+            char *end = NULL;
+            errno = 0;
+            long idx = strtol(digits, &end, 10);
+            if (errno == 0 && end != digits &&
+                (*end == '_' || *end == '\"' || *end == '\'' || *end == '\0') &&
+                idx >= 0 && idx < MAX_REGISTERED_CHIPS &&
+                g_chip_ctxs[idx] && g_chip_ctxs[idx]->vio) {
                 return g_chip_ctxs[idx];
             }
         }
     }
     if (g_active_ctx && g_active_ctx->vio) return g_active_ctx;
-    return find_fallback_live_ctx();
+    return find_fallback_live_ctx_locked();
 }
 
 static inline void vioarm_jit_dac_ch(
@@ -160,7 +183,8 @@ static inline void vioarm_jit_dac_ch(
     double *output,
     double *jacobian) {
     if (!output) return;
-    ShimCtx *ctx = resolve_jit_ctx(block_id);
+    shim_lock();
+    ShimCtx *ctx = resolve_jit_ctx_locked(block_id);
     double v = (ctx && ch < NUM_DAC_CH) ? ctx->cached_dac[ch] : 0.0;
     struct VioArmHandle *h = (ctx && ctx->vio) ? ctx->vio : vioarm_cosim_get_active_handle();
     if (h) {
@@ -168,6 +192,7 @@ static inline void vioarm_jit_dac_ch(
             ctx->cached_dac[ch] = v;
         }
     }
+    shim_unlock();
     *output = v;
     if (jacobian) jacobian[0] = 0.0;
 }
@@ -179,12 +204,14 @@ static inline void vioarm_jit_adc_ch(
     double *output,
     double *jacobian) {
     if (!output) return;
-    ShimCtx *ctx = resolve_jit_ctx(block_id);
     double vin = inputs ? inputs[0] : 0.0;
+    shim_lock();
+    ShimCtx *ctx = resolve_jit_ctx_locked(block_id);
     struct VioArmHandle *h = (ctx && ctx->vio) ? ctx->vio : vioarm_cosim_get_active_handle();
     if (h) {
         (void)vioarm_cosim_set_external_voltage(h, ch, vin);
     }
+    shim_unlock();
     *output = vin;
     if (jacobian) jacobian[0] = 1.0;
 }
@@ -242,14 +269,16 @@ static void vioarm_jit_vdd(
     const double *inputs,
     double *output,
     double *jacobian) {
-    (void)block_id;
     (void)t;
     if (!output) return;
     double vdd = inputs ? inputs[0] : 3.3;
-    struct VioArmHandle *h = vioarm_cosim_get_active_handle();
+    shim_lock();
+    ShimCtx *ctx = resolve_jit_ctx_locked(block_id);
+    struct VioArmHandle *h = (ctx && ctx->vio) ? ctx->vio : vioarm_cosim_get_active_handle();
     if (h) {
         (void)vioarm_cosim_set_operating_voltage(h, vdd);
     }
+    shim_unlock();
     *output = vdd;
     if (jacobian) jacobian[0] = 1.0;
 }
@@ -504,13 +533,16 @@ static void vioarm_cleanup(struct co_info *pinfo) {
     if (!pinfo) return;
     ShimCtx *ctx = (ShimCtx *)pinfo->handle;
     if (!ctx) return;
-    if (ctx->vio) {
-        unregister_chip_ctx(ctx->chip_slot, ctx);
-        vioarm_cosim_destroy(ctx->vio);
-        ctx->vio = NULL;
-    }
+    shim_lock();
+    struct VioArmHandle *vio = ctx->vio;
+    ctx->vio = NULL;
+    unregister_chip_ctx_locked(ctx->chip_slot, ctx);
     if (g_active_ctx == ctx) {
-        g_active_ctx = find_fallback_live_ctx();
+        g_active_ctx = find_fallback_live_ctx_locked();
+    }
+    shim_unlock();
+    if (vio) {
+        vioarm_cosim_destroy(vio);
     }
     free(ctx);
     pinfo->handle = NULL;
@@ -574,9 +606,10 @@ void Cosim_setup(struct co_info *pinfo) {
         free(ctx);
         return;
     }
-    ctx->chip_slot = register_chip_ctx(ctx);
-
+    shim_lock();
+    ctx->chip_slot = register_chip_ctx_locked(ctx);
     g_active_ctx = ctx;
+    shim_unlock();
 
     pinfo->in_count = ctx->in_count;
     pinfo->out_count = ctx->out_count;

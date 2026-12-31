@@ -1422,7 +1422,7 @@ mod tests {
             _primask: bool,
             _faultmask: bool,
             _basepri: u8,
-            _current_ipsr: u8,
+            _current_ipsr: u16,
         ) -> Option<u8> {
             None
         }
@@ -1434,7 +1434,7 @@ mod tests {
             addr: u32,
             access: MpuAccess,
             _privileged: bool,
-            _exception: u8,
+            _exception: u16,
         ) -> bool {
             !(self.deny_fetch && access == MpuAccess::Fetch && addr < 0x2000_0000)
         }

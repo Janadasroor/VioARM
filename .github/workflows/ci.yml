@@ -170,7 +170,6 @@ jobs:
         run: cargo test -p vioarm-jit-call
 
       - name: JIT differential fuzz gate (2,000 trials)
-        if: matrix.os == 'ubuntu-latest'
         env:
           FUZZ_TRIALS: "2000"
         run: cargo test -p vioarm-core --features jit --test jit_fuzz

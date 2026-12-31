@@ -158,7 +158,7 @@ fn halves(code: &[u16]) -> Vec<u8> {
 struct Snap {
     regs: Registers,
     xpsr: Xpsr,
-    ipsr: u8,
+    ipsr: u16,
     primask: bool,
     basepri: u8,
     faultmask: bool,
@@ -1103,7 +1103,7 @@ fn it_exc_return_matches_stepper() {
     let code_len = code.len() as u32;
     let setup = |m: &mut Machine<FlatMemory>| {
         m.core.mem().write_word(0x2C, handler | 1).unwrap(); // SVCall vector
-        // Handler: MOVS r4, #0 (Z=1); ITE EQ; BXEQ lr (EXC_RETURN); MOVS r4, #99 (skipped)
+                                                             // Handler: MOVS r4, #0 (Z=1); ITE EQ; BXEQ lr (EXC_RETURN); MOVS r4, #99 (skipped)
         let svc_bytes = halves(&[0x2400, 0xBF0C, 0x4770, 0x2463]);
         let mem = m.core.mem();
         for (i, byte) in svc_bytes.iter().enumerate() {

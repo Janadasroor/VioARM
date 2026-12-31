@@ -173,8 +173,9 @@ mod tests {
     }
 
     /// Branch 2.3 (QUALITY-ROADMAP): verify that calling a SysV JIT entry
-    /// through `call1` preserves every callee-saved register (rbx, r12-r15)
-    /// when the callee follows the native prologue/epilogue save/restore pair.
+    /// through `call1` preserves callee-saved registers (`r12`-`r15`; `rbx` is
+    /// LLVM-reserved and clobbered/restored inside the JIT body) with explicit
+    /// 16-byte stack alignment before `call`.
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn call1_preserves_callee_saved_canaries() {
@@ -220,7 +221,12 @@ mod tests {
         // verify they survive the full trampoline + JIT round-trip intact.
         unsafe {
             core::arch::asm!(
+                "mov r11, rsp",
+                "sub rsp, 16",
+                "and rsp, -16",
+                "mov [rsp], r11",
                 "call {tramp}",
+                "mov rsp, [rsp]",
                 tramp = in(reg) call1_sysv as extern "sysv64" fn(*const u8, u64) -> u64,
                 in("rdi") entry,
                 in("rsi") 35u64,

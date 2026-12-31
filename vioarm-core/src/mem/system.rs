@@ -918,14 +918,14 @@ impl<M: Bus> SystemMemory<M> {
     /// fixed/configurable priorities; `SVCall` (11), `PendSV` (14), and `SysTick`
     /// (15) read the SHPR bytes.
     #[allow(clippy::cast_possible_truncation)]
-    fn current_priority(&self, ipsr: u8) -> u8 {
+    fn current_priority(&self, ipsr: u16) -> u8 {
         match ipsr {
             0 => u8::MAX,
             // HardFault is priority -1: encoded as the highest possible
             // (lowest numeric) priority, so nothing preempts it.
             3 => 0,
-            4..=6 => self.scb.priority(ipsr),
-            11 | 14 | 15 => self.scb.priority(ipsr),
+            4..=6 => self.scb.priority(ipsr as u8),
+            11 | 14 | 15 => self.scb.priority(ipsr as u8),
             n => self.nvic.priority(u32::from(n - 16)),
         }
     }
@@ -940,7 +940,7 @@ impl<M: Bus> SystemMemory<M> {
         primask: bool,
         faultmask: bool,
         basepri: u8,
-        current_ipsr: u8,
+        current_ipsr: u16,
     ) -> Option<u8> {
         // NMI (exception 2, fixed priority -2) escapes PRIMASK/FAULTMASK/BASEPRI
         // and preempts every configurable exception, but cannot preempt itself.
@@ -1656,7 +1656,7 @@ impl<M: Bus> PeripheralBus for SystemMemory<M> {
         primask: bool,
         faultmask: bool,
         basepri: u8,
-        current_ipsr: u8,
+        current_ipsr: u16,
     ) -> Option<u8> {
         self.peek_exception(primask, faultmask, basepri, current_ipsr)
     }
@@ -1665,9 +1665,11 @@ impl<M: Bus> PeripheralBus for SystemMemory<M> {
         self.consume_exception(n);
     }
 
-    fn note_exception_return(&mut self, n: u8) {
-        if let Some(pos) = self.active_stack.iter().rposition(|&e| e == n) {
-            self.active_stack.remove(pos);
+    fn note_exception_return(&mut self, n: u16) {
+        if let Ok(n8) = u8::try_from(n) {
+            if let Some(pos) = self.active_stack.iter().rposition(|&e| e == n8) {
+                self.active_stack.remove(pos);
+            }
         }
         if n >= 16 {
             let bit = u32::from(n - 16);
@@ -1741,7 +1743,13 @@ impl<M: Bus> PeripheralBus for SystemMemory<M> {
         self.scb.record_secure_fault(bits);
     }
 
-    fn mpu_check(&mut self, addr: u32, access: MpuAccess, privileged: bool, exception: u8) -> bool {
+    fn mpu_check(
+        &mut self,
+        addr: u32,
+        access: MpuAccess,
+        privileged: bool,
+        exception: u16,
+    ) -> bool {
         self.scb.mpu_check(addr, access, privileged, exception)
     }
 
@@ -2841,19 +2849,36 @@ mod tests {
             DataTranslate::Indirect
         ));
 
-        // 3. PMSAv7 MPU enabled -> mpu_page_uniform is false; disabled -> true.
+        // 3. PMSAv7 MPU_CTRL: ENABLE, HFNMIENA, PRIVDEFENA.
         assert!(sys.scb.mpu_page_uniform(0x2000_0000));
-        sys.write_word(0xE000_ED94, 0x1).unwrap(); // MPU_CTRL.ENABLE = 1
+        sys.write_word(0xE000_ED94, 0x1).unwrap(); // ENABLE only: denies unmapped priv/unpriv, bypasses HardFault (exc 3)
         assert!(!sys.scb.mpu_page_uniform(0x2000_0000));
+        assert!(!sys.scb.mpu_check(0x2000_0000, MpuAccess::Read, true, 0));
+        assert!(sys.scb.mpu_check(0x2000_0000, MpuAccess::Read, true, 3));
+        sys.write_word(0xE000_ED94, 0x3).unwrap(); // ENABLE | HFNMIENA: HardFault no longer bypasses
+        assert!(!sys.scb.mpu_page_uniform(0x2000_0000));
+        assert!(!sys.scb.mpu_check(0x2000_0000, MpuAccess::Read, true, 3));
+        sys.write_word(0xE000_ED94, 0x5).unwrap(); // ENABLE | PRIVDEFENA: priv background allowed, unpriv denied
+        assert!(!sys.scb.mpu_page_uniform(0x2000_0000));
+        assert!(sys.scb.mpu_check(0x2000_0000, MpuAccess::Read, true, 0));
+        assert!(!sys.scb.mpu_check(0x2000_0000, MpuAccess::Read, false, 0));
         sys.write_word(0xE000_ED94, 0x0).unwrap();
         assert!(sys.scb.mpu_page_uniform(0x2000_0000));
 
-        // 4. PMSAv8 MPU enabled -> mpu_page_uniform is false; disabled -> true.
+        // 4. PMSAv8 MPU_CTRL: ENABLE, HFNMIENA, PRIVDEFENA.
         let mut scb_v8 = Scb::new();
         scb_v8.set_pmsav8();
         assert!(scb_v8.mpu_page_uniform(0x2000_0000));
-        scb_v8.write(0xE000_ED94, 0x1).unwrap(); // PMSAv8 MPU_CTRL.ENABLE = 1
+        scb_v8.write(0xE000_ED94, 0x1).unwrap(); // ENABLE
         assert!(!scb_v8.mpu_page_uniform(0x2000_0000));
+        assert!(scb_v8.mpu_check(0x2000_0000, MpuAccess::Read, true, 3));
+        scb_v8.write(0xE000_ED94, 0x3).unwrap(); // ENABLE | HFNMIENA
+        assert!(!scb_v8.mpu_page_uniform(0x2000_0000));
+        assert!(!scb_v8.mpu_check(0x2000_0000, MpuAccess::Read, true, 3));
+        scb_v8.write(0xE000_ED94, 0x5).unwrap(); // ENABLE | PRIVDEFENA
+        assert!(!scb_v8.mpu_page_uniform(0x2000_0000));
+        assert!(scb_v8.mpu_check(0x2000_0000, MpuAccess::Read, true, 0));
+        assert!(!scb_v8.mpu_check(0x2000_0000, MpuAccess::Read, false, 0));
         scb_v8.write(0xE000_ED94, 0x0).unwrap();
         assert!(scb_v8.mpu_page_uniform(0x2000_0000));
     }
@@ -2890,7 +2915,21 @@ mod tests {
         sys.write_word(0xE000_ED28, before & 0x0000_00FF).unwrap();
         let after = sys.read_word(0xE000_ED28).unwrap();
         assert_eq!(after & 0x0000_00FF, 0, "MMFSR cleared");
-        assert_eq!(after & 0xFFFF_FF00, before & 0xFFFF_FF00, "BFSR/UFSR preserved");
+        assert_eq!(
+            after & 0xFFFF_FF00,
+            before & 0xFFFF_FF00,
+            "BFSR/UFSR preserved"
+        );
+        // W1C only UFSR (upper halfword) via 16-bit write_halfword; BFSR stays intact.
+        let ufsr = ((after >> 16) & 0xFFFF) as u16;
+        sys.write_half(0xE000_ED2A, ufsr).unwrap();
+        let after_hw = sys.read_word(0xE000_ED28).unwrap();
+        assert_eq!(after_hw & 0xFFFF_0000, 0, "UFSR cleared by halfword W1C");
+        assert_eq!(
+            after_hw & 0x0000_FF00,
+            before & 0x0000_FF00,
+            "BFSR preserved across halfword W1C"
+        );
     }
 
     /// Branch 3.3 (QUALITY-ROADMAP): `reset_devices` restores SCB/NVIC/analog
@@ -2920,11 +2959,18 @@ mod tests {
 
         sys.reset_devices();
 
-        assert!(sys.config_epoch() > e0, "reset_devices must bump config_epoch");
+        assert!(
+            sys.config_epoch() > e0,
+            "reset_devices must bump config_epoch"
+        );
         assert_eq!(sys.read_word(0xE000_ED08).unwrap(), 0, "VTOR reset");
         assert_eq!(sys.read_word(0xE000_E100).unwrap(), 0, "NVIC ISER0 reset");
         assert_eq!(sys.read_word(0xE000_E200).unwrap(), 0, "NVIC ISPR0 reset");
-        assert_eq!(AnalogBusState::millivolts(&analog), None, "bus cleared on reset");
+        assert_eq!(
+            AnalogBusState::millivolts(&analog),
+            None,
+            "bus cleared on reset"
+        );
         // Setting millivolts again succeeds, proving external ADC lockout was cleared.
         AnalogBusState::set_millivolts(&analog, 1800);
         assert_eq!(

@@ -476,7 +476,7 @@ pub struct Core<B: PeripheralBus> {
     /// CONTROL register: bit0 nPRIV, bit1 SPSEL, bit2 FPCA.
     pub control: u32,
     /// Current exception number: 0 in Thread mode, non-zero in Handler mode.
-    pub ipsr: u8,
+    pub ipsr: u16,
     /// IT block state (ARMv7-M): bits `3:0` condition, bits `7:4` remaining
     /// conditional instructions. Zero outside an IT block.
     pub itstate: u8,
@@ -1740,9 +1740,7 @@ impl<B: PeripheralBus> Core<B> {
             // ARMv7-M ARM §B5.2.2: EPSR bits (T and ITSTATE) always read as 0 on MRS.
             // SYSm 0x00=APSR, 0x01=IAPSR, 0x02=EAPSR, 0x03=XPSR, 0x05=IPSR, 0x06=EPSR, 0x07=IEPSR.
             SysReg::Apsr | SysReg::ApsrNzvCqg => self.xpsr.get() & APSR_QFLAGS,
-            SysReg::ApsrG | SysReg::Xpsr => {
-                (self.xpsr.get() & APSR_QFLAGS) | u32::from(self.ipsr)
-            }
+            SysReg::ApsrG | SysReg::Xpsr => (self.xpsr.get() & APSR_QFLAGS) | u32::from(self.ipsr),
             SysReg::Ipsr | SysReg::Iepsr => u32::from(self.ipsr),
             SysReg::Epsr => 0,
             // ARMv6-M (Cortex-M0/M0+) and ARMv8-M baseline (Cortex-M23) have
@@ -1998,7 +1996,7 @@ impl<B: PeripheralBus> Core<B> {
             }
             SysReg::Xpsr | SysReg::Ipsr | SysReg::Epsr | SysReg::Iepsr => {
                 return Err(HaltCause::NotImplemented {
-                    what: "msr to xpsr/ipsr/epsr",
+                    what: "msr to xpsr/ipsr/epsr/iepsr",
                 })
             }
             SysReg::Other(_) => {
@@ -4885,7 +4883,7 @@ impl<B: PeripheralBus> Core<B> {
         // nonzero stacked IPSR (or from the BLXNS dummy handler with a zero
         // one) is an INVPC UsageFault (QEMU's check in
         // `do_v7m_function_return`).
-        let newpsr_exc = (newpsr & 0xFF) as u8;
+        let newpsr_exc = (newpsr & 0x1FF) as u16;
         if !((self.ipsr == 0 && newpsr_exc == 0) || (self.ipsr == 1 && newpsr_exc != 0)) {
             return self.usage_fault(self.regs.pc, UFSR_INVPC);
         }
@@ -5049,7 +5047,7 @@ impl<B: PeripheralBus> Core<B> {
             self.control |= CONTROL_FPCA;
         }
         self.xpsr.set(xpsr & (APSR_QFLAGS | XPSR_T));
-        self.ipsr = (xpsr & 0xFF) as u8;
+        self.ipsr = (xpsr & 0x1FF) as u16;
         self.itstate = ((xpsr >> 8) & 0xFC) as u8 | ((xpsr >> 25) & 0x03) as u8;
         // SCR.SLEEPONEXIT: returning to Thread mode re-enters sleep.
         if !return_to_handler && self.mem.read_word(SCR_ADDR).unwrap_or(0) & SCR_SLEEPONEXIT != 0 {
@@ -5223,7 +5221,7 @@ impl<B: PeripheralBus> Core<B> {
 
     /// The configurable priority byte for system exception `n` (`4`, `5`,
     /// `6`, `11`, `14`, `15`), lower meaning higher priority.
-    fn priority_byte(&mut self, n: u8) -> u8 {
+    fn priority_byte(&mut self, n: u16) -> u8 {
         let (addr, shift) = match n {
             4 => (SHPR1_ADDR, 0),
             5 => (SHPR1_ADDR, 8),
@@ -5773,7 +5771,7 @@ impl<B: PeripheralBus> Core<B> {
             // stacked xPSR's IPSR field.
             self.regs.sp = sp;
             self.regs.msp = sp;
-            self.ipsr = (sxpsr & 0xFF) as u8;
+            self.ipsr = (sxpsr & 0x1FF) as u16;
         }
         // SCR.SLEEPONEXIT: returning to Thread mode re-enters sleep instead
         // of resuming the thread, until a pending exception wakes it. Fault

@@ -730,7 +730,7 @@ fn emit_mrs(ops: &mut A, rd: u8, sys: crate::cpu::decode32::SysReg, pc: u32) -> 
                 ; .arch x64
                 ; mov rsi, [rsp]
                 ; mov rsi, [rsi + ipsr_off()]
-                ; movzx eax, BYTE [rsi]
+                ; movzx eax, WORD [rsi]
                 ; mov edx, r15d
                 ; and edx, mask
                 ; or eax, edx
@@ -744,14 +744,12 @@ fn emit_mrs(ops: &mut A, rd: u8, sys: crate::cpu::decode32::SysReg, pc: u32) -> 
             true
         }
         S::Ipsr | S::Iepsr => {
-            mrs_unpriv(ops, |ops| {
-                dynasm!(ops
-                    ; .arch x64
-                    ; mov rsi, [rsp]
-                    ; mov rsi, [rsi + ipsr_off()]
-                    ; movzx eax, BYTE [rsi]
-                );
-            });
+            dynasm!(ops
+                ; .arch x64
+                ; mov rsi, [rsp]
+                ; mov rsi, [rsi + ipsr_off()]
+                ; movzx eax, WORD [rsi]
+            );
             store(ops, rd);
             true
         }
@@ -808,7 +806,7 @@ fn mrs_unpriv(ops: &mut A, present: impl FnOnce(&mut A)) {
         ; .arch x64
         ; mov rsi, [rsp]
         ; mov rsi, [rsi + ipsr_off()]
-        ; movzx eax, BYTE [rsi]
+        ; movzx eax, WORD [rsi]
         ; test eax, eax
         ; jnz =>present_lbl
         ; mov rsi, [rsp]
@@ -844,7 +842,7 @@ fn mrs_sp_bank(ops: &mut A, main: bool) {
         ; jz =>use_sp
         ; mov rsi, [rsp]
         ; mov rsi, [rsi + ipsr_off()]
-        ; movzx eax, BYTE [rsi]
+        ; movzx eax, WORD [rsi]
         ; test eax, eax
         ; jnz =>use_sp
     );
@@ -921,7 +919,7 @@ fn emit_msr(ops: &mut A, rn: u8, sys: crate::cpu::decode32::SysReg, pc: u32) -> 
                 ; .arch x64
                 ; mov rsi, [rsp]
                 ; mov rsi, [rsi + ipsr_off()]
-                ; movzx ecx, BYTE [rsi]
+                ; movzx ecx, WORD [rsi]
                 ; test ecx, ecx
                 ; jnz =>allow
                 ; mov rsi, [rsp]

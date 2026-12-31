@@ -4778,7 +4778,7 @@ fn shift_imm32_and_reg_corners() {
     // Thumb-16 LSRS Rd, Rm, #32 (imm5 = 0)
     a.raw(0x0800 | 2); // lsrs r2, r0, #32 -> 0, C=1, Z=1
     a.raw(0x0800 | (1 << 3) | 3); // lsrs r3, r1, #32 -> 0, C=0, Z=1
-    // Thumb-16 ASRS Rd, Rm, #32 (imm5 = 0)
+                                  // Thumb-16 ASRS Rd, Rm, #32 (imm5 = 0)
     a.raw(0x1000 | 4); // asrs r4, r0, #32 -> 0xFFFF_FFFF, C=1, N=1
     a.raw(0x1000 | (1 << 3) | 5); // asrs r5, r1, #32 -> 0, C=0, Z=1
 
@@ -4787,7 +4787,7 @@ fn shift_imm32_and_reg_corners() {
     a.raw32(0xEA5F_0711_u32.rotate_left(16)); // movs.w r7, r1, lsr #32 -> 0, C=0
     a.raw32(0xEA5F_0620_u32.rotate_left(16)); // movs.w r6, r0, asr #32 -> -1, C=1
     a.raw32(0xEA5F_0721_u32.rotate_left(16)); // movs.w r7, r1, asr #32 -> 0, C=0
-    // Set C=1 via lsrs r6, r0, #32, then RRX r1 -> bit31=1, C=bit0=1
+                                              // Set C=1 via lsrs r6, r0, #32, then RRX r1 -> bit31=1, C=bit0=1
     a.raw(0x0800 | 6);
     a.raw32(0xEA5F_0731_u32.rotate_left(16)); // movs.w r7, r1, rrx
 
@@ -4857,7 +4857,12 @@ fn apsr_v_preserved_across_logical_and_shifts() {
 
     a.label("halt");
     a.b("halt");
-    conformance("apsr_v_preserved_across_logical_and_shifts", &mut a, "halt", &mt);
+    conformance(
+        "apsr_v_preserved_across_logical_and_shifts",
+        &mut a,
+        "halt",
+        &mt,
+    );
 }
 
 /// FPv5-DP (`cortex-m7`): `VFMA`/`VFMS`/`VFNMA`/`VFNMS.F64`, exact `VSQRT.F64`
@@ -4982,4 +4987,31 @@ fn mrs_epsr_and_pc_reads() {
     a.label("halt");
     a.b("halt");
     conformance("mrs_epsr_and_pc_reads", &mut a, "halt", &mt);
+}
+
+/// Handler-mode (`IPSR == 11`, SVCall) `MRS` reads of `IAPSR`, `XPSR`, `IPSR`,
+/// `EPSR`, and `IEPSR` must match QEMU (reporting `IPSR == 11` with `EPSR == 0`).
+#[test]
+fn mrs_handler_mode_ipsr_and_xpsr() {
+    let Some(mt) = qemu() else { return };
+    let mut a = Asm::new();
+    sync_flags(&mut a);
+    a.vec(11, "svc_handler");
+    a.svc(0);
+    a.b("halt");
+
+    a.label("svc_handler");
+    // Store results in r4-r10 (preserved across exception return, unlike r0-r3).
+    a.mrs(4, 0x00); // APSR
+    a.mrs(5, 0x01); // IAPSR -> APSR | 11
+    a.mrs(6, 0x02); // EAPSR -> APSR (EPSR = 0)
+    a.mrs(7, 0x03); // XPSR  -> APSR | 11 (EPSR = 0)
+    a.mrs(8, 0x05); // IPSR  -> 11
+    a.mrs(9, 0x06); // EPSR  -> 0
+    a.mrs(10, 0x07); // IEPSR -> 11
+    a.bx(14);
+
+    a.label("halt");
+    a.b("halt");
+    conformance("mrs_handler_mode_ipsr_and_xpsr", &mut a, "halt", &mt);
 }

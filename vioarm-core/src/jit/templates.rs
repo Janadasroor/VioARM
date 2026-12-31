@@ -1013,7 +1013,7 @@ pub(crate) mod harness {
         let mut x = *xpsr;
         let mut itstate = 0u8;
         let mut primask = false;
-        let mut ipsr = 0u8;
+        let mut ipsr = 0u16;
         let mut control = 0u32;
         let mut event = false;
         let mut sleeping = false;
@@ -1175,7 +1175,7 @@ pub(crate) mod harness {
             let mut x = *xpsr;
             let mut itstate = 0u8;
             let mut primask = false;
-            let mut ipsr = 0u8;
+            let mut ipsr = 0u16;
             let mut control = 0u32;
             let mut event = false;
             let mut sleeping = false;
@@ -1218,7 +1218,7 @@ pub(crate) mod harness {
         xpsr: &Xpsr,
         pc: u32,
         bus: FlatMemory,
-    ) -> ((Registers, Xpsr, Vec<u8>, u8), Option<HaltCause>) {
+    ) -> ((Registers, Xpsr, Vec<u8>, u16), Option<HaltCause>) {
         use crate::cpu::Next;
 
         let mut core = Core::armv7m(bus);
@@ -3196,7 +3196,7 @@ mod tests {
             let mut tlb = Tlb::new();
             let mut gen = 0u64;
             let (mut primask, mut ipsr, mut control, mut event, mut sleeping) =
-                (false, 0u8, 0u32, false, false);
+                (false, 0u16, 0u32, false, false);
             let mut ctx = Box::new(NativeCtx {
                 regs: &mut r,
                 xpsr: &mut x,

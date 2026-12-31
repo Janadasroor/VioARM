@@ -158,11 +158,11 @@ fn shift_suffix(shift: ShiftType, amount: u8) -> String {
     }
 }
 
-fn sysreg_name(sys: SysReg) -> String {
+fn sysreg_name(sys: SysReg, is_mrs: bool) -> String {
     match sys {
         SysReg::Apsr => "APSR".to_owned(),
-        SysReg::ApsrG => "APSR_g".to_owned(),
-        SysReg::ApsrNzvCqg => "APSR_nzcvq".to_owned(),
+        SysReg::ApsrG => if is_mrs { "IAPSR" } else { "APSR_g" }.to_owned(),
+        SysReg::ApsrNzvCqg => if is_mrs { "EAPSR" } else { "APSR_nzcvq" }.to_owned(),
         SysReg::Xpsr => "xPSR".to_owned(),
         SysReg::Ipsr => "IPSR".to_owned(),
         SysReg::Epsr => "EPSR".to_owned(),
@@ -477,8 +477,8 @@ pub fn fmt32(inst: &Inst32, pc: u32) -> String {
             format!("b{}.w {:#010x}", cond_name(cond), target(pc, off))
         }
         Inst32::BlxImm { off } => format!("blx {:#010x}", target(pc, off)),
-        Inst32::Mrs { rd, sys } => format!("mrs {}, {}", reg_name(rd), sysreg_name(sys)),
-        Inst32::Msr { rn, sys } => format!("msr {}, {}", sysreg_name(sys), reg_name(rn)),
+        Inst32::Mrs { rd, sys } => format!("mrs {}, {}", reg_name(rd), sysreg_name(sys, true)),
+        Inst32::Msr { rn, sys } => format!("msr {}, {}", sysreg_name(sys, false), reg_name(rn)),
         Inst32::Barrier { kind } => format!("{kind:?}").to_lowercase(),
         Inst32::Ldrex { rt, rn, size, off } => {
             let op = match size {
@@ -1430,9 +1430,11 @@ mod shift_reg_tests {
         // 1. VMOV S31, S32 (two-register single move with vm=31)
         let vmov_s31 = (0xEC41u16, 0x0A3Fu16);
         assert!(decode32_v7em(vmov_s31.0, vmov_s31.1).is_err());
-        assert!(disassemble(Isa::Armv7EM, 0x100, vmov_s31.0, Some(vmov_s31.1))
-            .0
-            .starts_with(".hword"));
+        assert!(
+            disassemble(Isa::Armv7EM, 0x100, vmov_s31.0, Some(vmov_s31.1))
+                .0
+                .starts_with(".hword")
+        );
 
         // 2. VLDM.F32 with n=0 and with vd=30, n=4 (vd+n=34 > 32)
         let vldm_zero = (0xEC90u16, 0x0A00u16);
