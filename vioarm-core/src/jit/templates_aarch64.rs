@@ -1958,9 +1958,17 @@ fn shift_rm_to_w1(
             );
             CarrySrc::SavedW12
         }
-        (S::Lsl, 0) | (S::Lsr, 0) | (S::Asr, 0) => {
+        (S::Lsl, 0) => {
             dynasm!(ops ; .arch aarch64 ; mov w1, w0);
             CarrySrc::Current
+        }
+        (S::Lsr, 0 | 32) => {
+            dynasm!(ops ; .arch aarch64 ; lsr w12, w0, #31 ; mov w1, #0);
+            CarrySrc::SavedW12
+        }
+        (S::Asr, 0 | 32) => {
+            dynasm!(ops ; .arch aarch64 ; lsr w12, w0, #31 ; asr w1, w0, #31);
+            CarrySrc::SavedW12
         }
         (S::Lsl, _) => {
             let n = u32::from(amount);
@@ -2830,7 +2838,7 @@ fn emit_shift_imm(
     }
     load(ops, rm, true);
     let n = u32::from(amount);
-    if n == 0 {
+    if matches!(kind, ShiftImm::Lsl) && n == 0 {
         store(ops, rd);
         dynasm!(ops ; .arch aarch64 ; tst w0, w0);
         if !pred {
@@ -2839,11 +2847,21 @@ fn emit_shift_imm(
         return true;
     }
     // Save the original for carry (shifts set no flags here): C is
-    // bit(32-n) for LSL, bit(n-1) otherwise. Only non-flag-setting
-    // insns run between the shift and the NZ-establishing `tst`.
+    // bit(32-n) for LSL, bit(n-1) otherwise (and bit 31 for LSR/ASR #32).
+    // Only non-flag-setting insns run between the shift and the NZ `tst`.
     dynasm!(ops ; .arch aarch64 ; mov w10, w0);
-    match kind {
-        ShiftImm::Lsl => {
+    match (kind, n) {
+        (ShiftImm::Lsr, 0 | 32) => {
+            dynasm!(ops ; .arch aarch64 ; mov w0, #0);
+            store(ops, rd);
+            dynasm!(ops ; .arch aarch64 ; lsr w1, w10, #31);
+        }
+        (ShiftImm::Asr, 0 | 32) => {
+            dynasm!(ops ; .arch aarch64 ; asr w0, w0, #31);
+            store(ops, rd);
+            dynasm!(ops ; .arch aarch64 ; lsr w1, w10, #31);
+        }
+        (ShiftImm::Lsl, _) => {
             let c = 32 - n;
             dynasm!(ops ; .arch aarch64 ; lsl w0, w0, n);
             store(ops, rd);
@@ -2853,7 +2871,7 @@ fn emit_shift_imm(
                 ; and w1, w1, #1
             );
         }
-        ShiftImm::Lsr => {
+        (ShiftImm::Lsr, _) => {
             let c = n - 1;
             dynasm!(ops ; .arch aarch64 ; lsr w0, w0, n);
             store(ops, rd);
@@ -2863,7 +2881,7 @@ fn emit_shift_imm(
                 ; and w1, w1, #1
             );
         }
-        ShiftImm::Asr => {
+        (ShiftImm::Asr, _) => {
             let c = n - 1;
             dynasm!(ops ; .arch aarch64 ; asr w0, w0, n);
             store(ops, rd);

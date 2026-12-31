@@ -595,7 +595,11 @@ fn flag_merge_bits(ops: &[TbOp], it_entry: u8) -> Vec<bool> {
             }
             continue;
         }
-        if matches!(op, TbOp::V16(Inst16::ShiftImm { amount, .. }) if *amount != 0) {
+        if matches!(
+            op,
+            TbOp::V16(Inst16::ShiftImm { kind, amount, .. })
+                if *amount != 0 || !matches!(kind, crate::cpu::decode16::ShiftImm::Lsl)
+        ) {
             // Shifts update N/Z/C while preserving V: merge whenever flags are
             // live, and keep `pending = true` so a prior V-setter still merges.
             needs[i] = pending;
@@ -1296,7 +1300,8 @@ mod tests {
     fn shift_imm_matches_all_amounts() {
         use crate::cpu::decode16::ShiftImm as K;
         for kind in [K::Lsl, K::Lsr, K::Asr] {
-            for amount in 0..32u8 {
+            let max = if matches!(kind, K::Lsl) { 31 } else { 32 };
+            for amount in 0..=max {
                 let op = TbOp::V16(Inst16::ShiftImm {
                     rd: 1,
                     rm: 4,

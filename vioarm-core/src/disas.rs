@@ -204,7 +204,12 @@ pub fn fmt16(inst: &Inst16, pc: u32) -> String {
                 ShiftImm::Lsr => "lsrs",
                 ShiftImm::Asr => "asrs",
             };
-            format!("{op} {}, {}, #{amount}", reg_name(rd), reg_name(rm))
+            let shown = if amount == 0 && matches!(kind, ShiftImm::Lsr | ShiftImm::Asr) {
+                32
+            } else {
+                amount
+            };
+            format!("{op} {}, {}, #{shown}", reg_name(rd), reg_name(rm))
         }
         Inst16::ShiftReg { rd, rn, rm, kind } => {
             let op = match kind {

@@ -2059,9 +2059,17 @@ fn shift_rm_to_ecx(
             dynasm!(ops ; .arch x64 ; ror eax, n ; setc r8b ; mov ecx, eax);
             CarrySrc::SavedR8
         }
-        (S::Lsl, 0) | (S::Lsr, 0) | (S::Asr, 0) => {
+        (S::Lsl, 0) => {
             dynasm!(ops ; .arch x64 ; mov ecx, eax);
             CarrySrc::Current
+        }
+        (S::Lsr, 0 | 32) => {
+            dynasm!(ops ; .arch x64 ; shr eax, 31 ; shr eax, 1 ; setc r8b ; mov ecx, eax);
+            CarrySrc::SavedR8
+        }
+        (S::Asr, 0 | 32) => {
+            dynasm!(ops ; .arch x64 ; sar eax, 31 ; sar eax, 1 ; setc r8b ; mov ecx, eax);
+            CarrySrc::SavedR8
         }
         (S::Lsl, _) => {
             dynasm!(ops ; .arch x64 ; shl eax, n ; setc r8b ; mov ecx, eax);
@@ -2896,9 +2904,8 @@ fn emit_shift_imm(
         return false;
     }
     load(ops, rm, true);
-    let n = amount as i8;
-    if n == 0 {
-        // Copy with C preserved, V cleared (matches `shift_imm` + `set_nz`).
+    if matches!(kind, ShiftImm::Lsl) && amount == 0 {
+        // `LSL #0` (`MOVS`): copy with C and V preserved.
         store(ops, rd);
         dynasm!(ops ; .arch x64 ; test eax, eax ; lahf);
         if !pred {
@@ -2906,10 +2913,13 @@ fn emit_shift_imm(
         }
         return true;
     }
-    match kind {
-        ShiftImm::Lsl => dynasm!(ops ; .arch x64 ; shl eax, n),
-        ShiftImm::Lsr => dynasm!(ops ; .arch x64 ; shr eax, n),
-        ShiftImm::Asr => dynasm!(ops ; .arch x64 ; sar eax, n),
+    let n = amount as i8;
+    match (kind, amount) {
+        (ShiftImm::Lsr, 0 | 32) => dynasm!(ops ; .arch x64 ; shr eax, 31 ; shr eax, 1),
+        (ShiftImm::Asr, 0 | 32) => dynasm!(ops ; .arch x64 ; sar eax, 31 ; sar eax, 1),
+        (ShiftImm::Lsl, _) => dynasm!(ops ; .arch x64 ; shl eax, n),
+        (ShiftImm::Lsr, _) => dynasm!(ops ; .arch x64 ; shr eax, n),
+        (ShiftImm::Asr, _) => dynasm!(ops ; .arch x64 ; sar eax, n),
     }
     store(ops, rd);
     // CF holds the last bit out (x86 shift semantics match ARM here for

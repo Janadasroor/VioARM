@@ -6020,12 +6020,16 @@ const fn par_lane(a: u32, b: u32, add: bool, sat: ParSat, bits: u8) -> (u32, boo
     (result, ge)
 }
 
-/// Shift `v` by an immediate 5-bit `amount` (LSL/LSR/ASR #n). Returns
-/// `(result, new_carry)`. A `None` carry means the flag is unchanged (shift by
-/// zero).
+/// Shift `v` by an immediate shift `amount` (LSL #0..=31, LSR/ASR #1..=32;
+/// an encoded `0` for LSR/ASR maps to `#32` per ARM `DecodeImmShift`).
+/// Returns `(result, new_carry)`. A `None` carry means the flag is unchanged
+/// (`LSL #0`).
 const fn shift_imm(kind: ShiftImm, v: u32, amount: u32) -> (u32, Option<bool>) {
-    let amount = amount & 0x1F;
-    shift_by_count(kind, v, amount)
+    let count = match (kind, amount) {
+        (ShiftImm::Lsr | ShiftImm::Asr, 0) => 32,
+        (_, n) => n,
+    };
+    shift_by_count(kind, v, count)
 }
 
 /// Shift `v` by a register `count` (LSL/LSR/ASR/ROR by register).
@@ -6137,6 +6141,20 @@ mod tests {
         let (r, c) = shift_imm(ShiftImm::Lsl, 0x0000_0001, 31);
         assert_eq!(r, 0x8000_0000);
         assert_eq!(c, Some(false));
+    }
+
+    #[test]
+    fn lsr_asr_imm_zero_encodes_32() {
+        // LSR #0 / #32 -> 0, C = bit 31
+        assert_eq!(shift_imm(ShiftImm::Lsr, 0x8000_0000, 0), (0, Some(true)));
+        assert_eq!(shift_imm(ShiftImm::Lsr, 0x7FFF_FFFF, 0), (0, Some(false)));
+        assert_eq!(shift_imm(ShiftImm::Lsr, 0x8000_0000, 32), (0, Some(true)));
+        // ASR #0 / #32 -> sign-fill, C = bit 31
+        assert_eq!(shift_imm(ShiftImm::Asr, 0x8000_0000, 0), (0xFFFF_FFFF, Some(true)));
+        assert_eq!(shift_imm(ShiftImm::Asr, 0x7FFF_FFFF, 0), (0, Some(false)));
+        assert_eq!(shift_imm(ShiftImm::Asr, 0x8000_0000, 32), (0xFFFF_FFFF, Some(true)));
+        // LSL #0 stays shift-by-0 with C unchanged
+        assert_eq!(shift_imm(ShiftImm::Lsl, 0x8000_0001, 0), (0x8000_0001, None));
     }
 
     fn core() -> Core<crate::mem::flat::FlatMemory> {
