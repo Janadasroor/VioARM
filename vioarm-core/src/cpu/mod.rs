@@ -1737,16 +1737,13 @@ impl<B: PeripheralBus> Core<B> {
         let v = match sys {
             // Reads return the whole APSR; the `_g`/`_nzcvqg` qualifiers only
             // constrain the *write* mask.
-            SysReg::Apsr | SysReg::ApsrG | SysReg::ApsrNzvCqg => self.xpsr.get() & APSR_QFLAGS,
-            SysReg::Xpsr => {
-                // xPSR carries APSR, IPSR[8:0], T bit, and ITSTATE[15:10]/[26:25].
-                let mut v = (self.xpsr.get() & (APSR_QFLAGS | XPSR_T)) | u32::from(self.ipsr);
-                let it = u32::from(self.itstate);
-                v |= (it & 0xFC) << 8;
-                v |= (it & 0x03) << 25;
-                v
+            // ARMv7-M ARM §B5.2.2: EPSR bits (T and ITSTATE) always read as 0 on MRS.
+            // SYSm 0x00=APSR, 0x01=IAPSR, 0x02=EAPSR, 0x03=XPSR, 0x05=IPSR, 0x06=EPSR, 0x07=IEPSR.
+            SysReg::Apsr | SysReg::ApsrNzvCqg => self.xpsr.get() & APSR_QFLAGS,
+            SysReg::ApsrG | SysReg::Xpsr => {
+                (self.xpsr.get() & APSR_QFLAGS) | u32::from(self.ipsr)
             }
-            SysReg::Ipsr => u32::from(self.ipsr),
+            SysReg::Ipsr | SysReg::Iepsr => u32::from(self.ipsr),
             SysReg::Epsr => 0,
             // ARMv6-M (Cortex-M0/M0+) and ARMv8-M baseline (Cortex-M23) have
             // no BASEPRI or FAULTMASK register: reads of their sysreg
@@ -1999,7 +1996,7 @@ impl<B: PeripheralBus> Core<B> {
                     self.other_ss_msp = val;
                 }
             }
-            SysReg::Xpsr | SysReg::Ipsr | SysReg::Epsr => {
+            SysReg::Xpsr | SysReg::Ipsr | SysReg::Epsr | SysReg::Iepsr => {
                 return Err(HaltCause::NotImplemented {
                     what: "msr to xpsr/ipsr/epsr",
                 })

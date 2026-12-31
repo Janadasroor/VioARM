@@ -33,6 +33,8 @@ pub enum SysReg {
     Ipsr,
     /// The EPSR (execution state).
     Epsr,
+    /// The IEPSR (IPSR | EPSR, `SYSm = 0x07`).
+    Iepsr,
     /// The main stack pointer.
     Msp,
     /// The process stack pointer.
@@ -84,6 +86,7 @@ impl From<u8> for SysReg {
             0x03 => Self::Xpsr,
             0x05 => Self::Ipsr,
             0x06 => Self::Epsr,
+            0x07 => Self::Iepsr,
             0x08 => Self::Msp,
             0x09 => Self::Psp,
             0x0A => Self::MspLim,

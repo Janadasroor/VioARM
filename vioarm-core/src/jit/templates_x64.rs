@@ -711,30 +711,29 @@ fn emit_hint(ops: &mut A, kind: crate::cpu::decode16::Hint) -> bool {
 /// `rd`; the TrustZone/limit/FPSR/reserved forms re-execute).
 fn emit_mrs(ops: &mut A, rd: u8, sys: crate::cpu::decode32::SysReg, pc: u32) -> bool {
     use crate::cpu::decode32::SysReg as S;
-    use crate::cpu::registers::{APSR_QFLAGS, XPSR_T};
+    use crate::cpu::registers::APSR_QFLAGS;
     if rd == 15 {
         return false;
     }
     match sys {
-        S::Apsr | S::ApsrG | S::ApsrNzvCqg => {
-            // Reads return the whole APSR regardless of qualifier.
+        S::Apsr | S::ApsrNzvCqg => {
+            // APSR (0x00) and EAPSR (0x02): EPSR reads as 0 per ARMv7-M ARM §B5.2.2.
             let mask = APSR_QFLAGS as i32;
             dynasm!(ops ; .arch x64 ; mov eax, r15d ; and eax, mask);
             store(ops, rd);
             true
         }
-        S::Xpsr => {
-            // ITSTATE bits read zero: native `MRS` never runs predicated
-            // (non-predicable → `ItBreak` → interpreter), and `IT` seals
-            // its own block — so the field is always 0 here, exactly like
-            // an unpredicated stepper state.
-            let mask = (APSR_QFLAGS | XPSR_T) as i32;
-            let t = XPSR_T as i32;
+        S::ApsrG | S::Xpsr => {
+            // IAPSR (0x01) and XPSR (0x03): APSR | IPSR (EPSR bits T/ITSTATE always read 0).
+            let mask = APSR_QFLAGS as i32;
             dynasm!(ops
                 ; .arch x64
-                ; mov eax, r15d
-                ; and eax, mask
-                ; or eax, t
+                ; mov rsi, [rsp]
+                ; mov rsi, [rsi + ipsr_off()]
+                ; movzx eax, BYTE [rsi]
+                ; mov edx, r15d
+                ; and edx, mask
+                ; or eax, edx
             );
             store(ops, rd);
             true
@@ -744,7 +743,7 @@ fn emit_mrs(ops: &mut A, rd: u8, sys: crate::cpu::decode32::SysReg, pc: u32) -> 
             store(ops, rd);
             true
         }
-        S::Ipsr => {
+        S::Ipsr | S::Iepsr => {
             mrs_unpriv(ops, |ops| {
                 dynasm!(ops
                     ; .arch x64

@@ -4758,3 +4758,228 @@ fn m33_secure_irq_probe_gated() {
         vio_only(vio.last().expect("trace states"));
     }
 }
+
+// ---------------------------------------------------------------------------
+// Branch 1 (QUALITY-ROADMAP): Oracle-locked regression coverage for Patches 93-104
+// ---------------------------------------------------------------------------
+
+/// ARM `DecodeImmShift` `LSR #0` and `ASR #0` encode shift-by-32 in both
+/// Thumb-16 `ShiftImm` and Thumb-2 `DpReg`, whereas register-controlled
+/// shifts (`LSLS`/`LSRS`/`ASRS`/`RORS`) with count 0 must leave the value and
+/// carry flag unchanged. Diffed instruction-by-instruction against QEMU.
+#[test]
+fn shift_imm32_and_reg_corners() {
+    let Some(mt) = qemu() else { return };
+    let mut a = Asm::new();
+    sync_flags(&mut a);
+
+    a.mov_imm32(0, 0x8000_0001);
+    a.mov_imm32(1, 0x7FFF_FFFF);
+    // Thumb-16 LSRS Rd, Rm, #32 (imm5 = 0)
+    a.raw(0x0800 | 2); // lsrs r2, r0, #32 -> 0, C=1, Z=1
+    a.raw(0x0800 | (1 << 3) | 3); // lsrs r3, r1, #32 -> 0, C=0, Z=1
+    // Thumb-16 ASRS Rd, Rm, #32 (imm5 = 0)
+    a.raw(0x1000 | 4); // asrs r4, r0, #32 -> 0xFFFF_FFFF, C=1, N=1
+    a.raw(0x1000 | (1 << 3) | 5); // asrs r5, r1, #32 -> 0, C=0, Z=1
+
+    // Thumb-2 DpReg MOVS.W Rd, Rm, LSR #32 / ASR #32 / RRX
+    a.raw32(0xEA5F_0610_u32.rotate_left(16)); // movs.w r6, r0, lsr #32 -> 0, C=1
+    a.raw32(0xEA5F_0711_u32.rotate_left(16)); // movs.w r7, r1, lsr #32 -> 0, C=0
+    a.raw32(0xEA5F_0620_u32.rotate_left(16)); // movs.w r6, r0, asr #32 -> -1, C=1
+    a.raw32(0xEA5F_0721_u32.rotate_left(16)); // movs.w r7, r1, asr #32 -> 0, C=0
+    // Set C=1 via lsrs r6, r0, #32, then RRX r1 -> bit31=1, C=bit0=1
+    a.raw(0x0800 | 6);
+    a.raw32(0xEA5F_0731_u32.rotate_left(16)); // movs.w r7, r1, rrx
+
+    // Register shifts with count 0 must preserve C (test both C=1 and C=0).
+    a.movs_imm8(6, 0);
+    a.mov_imm32(2, 0x8000_0005);
+    a.raw(0x0800 | 3); // C=1
+    a.lsls_reg(2, 6);
+    a.lsrs_reg(2, 6);
+    a.asrs_reg(2, 6);
+    a.rors_reg(2, 6);
+    a.raw(0x0800 | (1 << 3) | 3); // C=0
+    a.lsls_reg(2, 6);
+    a.lsrs_reg(2, 6);
+    a.asrs_reg(2, 6);
+    a.rors_reg(2, 6);
+
+    // Register shifts with counts 31, 32, 33.
+    for count in [31u8, 32, 33] {
+        a.movs_imm8(6, count);
+        a.mov_imm32(2, 0x8000_0001);
+        a.lsls_reg(2, 6);
+        a.mov_imm32(2, 0x8000_0001);
+        a.lsrs_reg(2, 6);
+        a.mov_imm32(2, 0x8000_0001);
+        a.asrs_reg(2, 6);
+        a.mov_imm32(2, 0x8000_0001);
+        a.rors_reg(2, 6);
+    }
+
+    a.label("halt");
+    a.b("halt");
+    conformance("shift_imm32_and_reg_corners", &mut a, "halt", &mt);
+}
+
+/// Logical, move, multiply, and shift instructions must preserve `APSR.V`
+/// (Patch 93 & Patch 98). Seed `V = 1` via signed overflow and verify `V`
+/// remains set across every operation against QEMU.
+#[test]
+fn apsr_v_preserved_across_logical_and_shifts() {
+    let Some(mt) = qemu() else { return };
+    let mut a = Asm::new();
+    sync_flags(&mut a);
+
+    // Signed overflow: 0x7FFF_FFFF + 1 = 0x8000_0000 -> V=1, N=1, Z=0, C=0.
+    a.mov_imm32(0, 0x7FFF_FFFF);
+    a.adds_imm8(0, 1);
+    a.mov_imm32(1, 0x0F0F_F0F0);
+    a.movs_imm8(2, 0x55);
+    a.ands(2, 1);
+    a.eors(2, 1);
+    a.orrs(2, 1);
+    a.bics(2, 1);
+    a.mvns(2, 1);
+    a.tst(2, 1);
+    a.muls(2, 1);
+    a.lsls_imm(2, 1, 3);
+    a.lsrs_imm(2, 1, 3);
+    a.raw(0x0800 | 3); // lsrs r3, r0, #32
+    a.asrs_imm(2, 0, 5);
+    a.raw(0x1000 | 3); // asrs r3, r0, #32
+    a.movs_imm8(4, 4);
+    a.lsls_reg(1, 4);
+    a.lsrs_reg(1, 4);
+    a.asrs_reg(1, 4);
+    a.rors_reg(1, 4);
+
+    a.label("halt");
+    a.b("halt");
+    conformance("apsr_v_preserved_across_logical_and_shifts", &mut a, "halt", &mt);
+}
+
+/// FPv5-DP (`cortex-m7`): `VFMA`/`VFMS`/`VFNMA`/`VFNMS.F64`, exact `VSQRT.F64`
+/// across all 4 `FPSCR.RMode`s (RN, RP, RM, RZ) + subnormal + `±0` + negative,
+/// `VSEL.F64`, and 4-byte-aligned `VPUSH.F64`/`VPOP.F64` (Patches 93, 97, 104).
+#[test]
+fn m7_f64_fma_sqrt_rmodes_and_vsel() {
+    let Some(mt) = qemu_m7() else { return };
+    let mut a = Asm::new();
+    sync_flags(&mut a);
+    a.enable_fpu();
+
+    // Seed d1 = 1.5 (0x3FF8_0000_0000_0000), d2 = 2.5 (0x4004_0000_0000_0000)
+    a.mov_imm32(0, 0x0000_0000);
+    a.mov_imm32(1, 0x3FF8_0000);
+    a.raw32(0xEC41_0B11_u32.rotate_left(16)); // vmov d1, r0, r1
+    a.mov_imm32(0, 0x0000_0000);
+    a.mov_imm32(1, 0x4004_0000);
+    a.raw32(0xEC41_0B12_u32.rotate_left(16)); // vmov d2, r0, r1
+
+    // VFMA, VFMS, VFNMA, VFNMS (.F64)
+    a.mov_imm32(0, 0x0000_0000);
+    a.mov_imm32(1, 0x3FF4_0000); // d0 = 1.25
+    a.raw32(0xEC41_0B10_u32.rotate_left(16)); // vmov d0, r0, r1
+    a.raw32(0xEEA1_0B02_u32.rotate_left(16)); // vfma.f64 d0, d1, d2
+    a.raw32(0xEC55_4B10_u32.rotate_left(16)); // vmov r4, r5, d0
+
+    a.raw32(0xEC41_0B10_u32.rotate_left(16)); // d0 = 1.25
+    a.raw32(0xEEA1_0B42_u32.rotate_left(16)); // vfms.f64 d0, d1, d2
+    a.raw32(0xEC55_4B10_u32.rotate_left(16)); // vmov r4, r5, d0
+
+    a.raw32(0xEC41_0B10_u32.rotate_left(16)); // d0 = 1.25
+    a.raw32(0xEE91_0B42_u32.rotate_left(16)); // vfnma.f64 d0, d1, d2
+    a.raw32(0xEC55_4B10_u32.rotate_left(16)); // vmov r4, r5, d0
+
+    a.raw32(0xEC41_0B10_u32.rotate_left(16)); // d0 = 1.25
+    a.raw32(0xEE91_0B02_u32.rotate_left(16)); // vfnms.f64 d0, d1, d2
+    a.raw32(0xEC55_4B10_u32.rotate_left(16)); // vmov r4, r5, d0
+
+    // VSQRT.F64 across all 4 FPSCR.RMode values (bits 23:22) on 2.0 and smallest subnormal.
+    for rmode in [0x0000_0000u32, 0x0040_0000, 0x0080_0000, 0x00C0_0000] {
+        a.mov_imm32(3, rmode);
+        a.vmsr(3);
+        // d1 = 2.0 (0x4000_0000_0000_0000)
+        a.mov_imm32(0, 0x0000_0000);
+        a.mov_imm32(1, 0x4000_0000);
+        a.raw32(0xEC41_0B11_u32.rotate_left(16));
+        a.raw32(0xEEB1_0BC1_u32.rotate_left(16)); // vsqrt.f64 d0, d1
+        a.raw32(0xEC55_4B10_u32.rotate_left(16)); // vmov r4, r5, d0
+        a.vmrs(6, 1);
+
+        // d1 = smallest positive subnormal (0x0000_0000_0000_0001)
+        a.mov_imm32(0, 0x0000_0001);
+        a.mov_imm32(1, 0x0000_0000);
+        a.raw32(0xEC41_0B11_u32.rotate_left(16));
+        a.raw32(0xEEB1_0BC1_u32.rotate_left(16)); // vsqrt.f64 d0, d1
+        a.raw32(0xEC55_4B10_u32.rotate_left(16)); // vmov r4, r5, d0
+        a.vmrs(7, 1);
+    }
+
+    // VSQRT.F64 special inputs: +0.0, -0.0, -1.0 (raises IOC -> default NaN).
+    a.mov_imm32(3, 0);
+    a.vmsr(3);
+    for (lo, hi) in [(0u32, 0u32), (0, 0x8000_0000), (0, 0xBFF0_0000)] {
+        a.mov_imm32(0, lo);
+        a.mov_imm32(1, hi);
+        a.raw32(0xEC41_0B11_u32.rotate_left(16));
+        a.raw32(0xEEB1_0BC1_u32.rotate_left(16));
+        a.raw32(0xEC55_4B10_u32.rotate_left(16));
+        a.vmrs(6, 1);
+    }
+
+    // VSEL{EQ,VS,GE,GT}.F64
+    a.mov_imm32(0, 0x0000_0000);
+    a.mov_imm32(1, 0x3FF8_0000); // d1 = 1.5
+    a.raw32(0xEC41_0B11_u32.rotate_left(16));
+    a.mov_imm32(1, 0x4004_0000); // d2 = 2.5
+    a.raw32(0xEC41_0B12_u32.rotate_left(16));
+    a.movs_imm8(2, 0); // Z=1, N=0, V=0
+    a.raw32(0xFE01_0B02_u32.rotate_left(16)); // vseleq.f64 d0, d1, d2 -> d1
+    a.raw32(0xEC55_4B10_u32.rotate_left(16));
+    a.raw32(0xFE11_0B02_u32.rotate_left(16)); // vselvs.f64 d0, d1, d2 -> d2
+    a.raw32(0xEC55_4B10_u32.rotate_left(16));
+    a.raw32(0xFE21_0B02_u32.rotate_left(16)); // vselge.f64 d0, d1, d2 -> d1
+    a.raw32(0xEC55_4B10_u32.rotate_left(16));
+    a.raw32(0xFE31_0B02_u32.rotate_left(16)); // vselgt.f64 d0, d1, d2 -> d2
+    a.raw32(0xEC55_4B10_u32.rotate_left(16));
+
+    // 4-byte-aligned (non-8-byte-aligned) VPUSH.F64 / VPOP.F64 (commit 953f6af).
+    a.raw(0xB081); // sub sp, #4 -> SP is 4-byte aligned, not 8-byte aligned
+    a.raw32(0xED2D_1B04_u32.rotate_left(16)); // vpush.f64 {d1-d2}
+    a.raw32(0xECBD_4B04_u32.rotate_left(16)); // vpop.f64 {d4-d5}
+    a.raw(0xB001); // add sp, #4
+    a.raw32(0xEC55_4B14_u32.rotate_left(16)); // vmov r4, r5, d4
+    a.raw32(0xEC57_6B15_u32.rotate_left(16)); // vmov r6, r7, d5
+
+    a.label("halt");
+    a.b("halt");
+    conformance_v7em("m7_f64_fma_sqrt_rmodes_and_vsel", &mut a, "halt", &mt);
+}
+
+/// `MRS EPSR` must read as 0 (Patch 98), and `SpecialMov`/`SpecialAdd` with
+/// `PC` as source must read `PC + 4` (Patch 94). Diffed against QEMU.
+#[test]
+fn mrs_epsr_and_pc_reads() {
+    let Some(mt) = qemu() else { return };
+    let mut a = Asm::new();
+    sync_flags(&mut a);
+
+    a.mrs(0, 0x00); // APSR
+    a.mrs(1, 0x01); // IAPSR
+    a.mrs(2, 0x02); // EAPSR
+    a.mrs(3, 0x03); // XPSR
+    a.mrs(4, 0x05); // IPSR
+    a.mrs(5, 0x06); // EPSR -> must read 0
+    a.mrs(6, 0x07); // IEPSR -> must read 0 in thread mode
+    a.raw(0x467F); // mov r7, pc (reads current PC + 4)
+    a.movs_imm8(0, 0x10);
+    a.mov_reg(8, 0);
+    a.raw(0x44F8); // add r8, pc (r8 += current PC + 4)
+
+    a.label("halt");
+    a.b("halt");
+    conformance("mrs_epsr_and_pc_reads", &mut a, "halt", &mt);
+}

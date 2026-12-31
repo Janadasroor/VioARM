@@ -25,13 +25,13 @@ Never patch around a symptom in a downstream layer. Every bug class belongs to o
 
 **Goal:** Zero semantic drift against ARMv6-M, ARMv7-M, ARMv8-M (Baseline/Mainline), FPv4-SP, and FPv5-DP.
 
-- [ ] **1.1 Expand `vioarm-qemu` differential conformance** beyond the baseline 84 tests to lock down every past P0/P1 class:
+- [x] **1.1 Expand `vioarm-qemu` differential conformance** beyond the baseline 84 tests to lock down every past P0/P1 class:
   - `LSR`/`ASR #0 -> 32` across Thumb-16 `ShiftImm` and Thumb-2 `DpReg`, vs. register-controlled `ShiftReg` by `0`.
   - `APSR.V` preservation across all logical, shift, move, and multiply instructions.
   - VFP double-precision (`VFMS`/`VFNMA`/`VFNMS.F64`, `VSQRT.F64` across all 4 `FPSCR` `RoundMode`s + subnormals + NaN/Inf/signed-zero, `VSEL`, 4-byte aligned `VPUSH`/`VPOP`/`VLDM`/`VSTM`, `VMOV` bounds).
   - ARMv8-M TrustZone & stack limits (`MSPLIM`/`PSPLIM` on `PUSH.W`/`STMDB`/`BLXNS`/exception entry, `SAU`/`TT`, `PMSAv8` `MAIR`/`HFNMIENA`, `EXC_RETURN` + `ITSTATE` interaction).
-- [ ] **1.2 Decoder–Disassembler–Executor parity tests**: Fuzz random valid and boundary 16-bit/32-bit opcodes and assert `decode` never panics, `disas` formats cleanly, and illegal encodings (`n == 0`, `vd + n > 32/16`, `vm >= 31`, reserved sysregs) fail consistently.
-- [ ] **1.3 Host-FPU independence invariant (`cpu/fpu.rs`)**: Keep all soft-float core ops (including `sqrt_f64`) strictly integer-based (`u64`/`u128`) so C/XSPICE host FPU flags or rounding modes (`FE_UPWARD`, etc.) can never perturb guest IEEE-754 results.
+- [x] **1.2 Decoder–Disassembler–Executor parity tests**: Fuzz random valid and boundary 16-bit/32-bit opcodes and assert `decode` never panics, `disas` formats cleanly, and illegal encodings (`n == 0`, `vd + n > 32/16`, `vm >= 31`, reserved sysregs) fail consistently.
+- [x] **1.3 Host-FPU independence invariant (`cpu/fpu.rs`)**: Keep all soft-float core ops (including `sqrt_f64`) strictly integer-based (`u64`/`u128`) so C/XSPICE host FPU flags or rounding modes (`FE_UPWARD`, etc.) can never perturb guest IEEE-754 results.
 
 ### Branch 2 — Native JIT Equivalence & Host-ABI Safety
 

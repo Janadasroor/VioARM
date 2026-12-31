@@ -166,6 +166,7 @@ fn sysreg_name(sys: SysReg) -> String {
         SysReg::Xpsr => "xPSR".to_owned(),
         SysReg::Ipsr => "IPSR".to_owned(),
         SysReg::Epsr => "EPSR".to_owned(),
+        SysReg::Iepsr => "IEPSR".to_owned(),
         SysReg::Msp => "MSP".to_owned(),
         SysReg::Psp => "PSP".to_owned(),
         SysReg::MspLim => "MSPLIM".to_owned(),
@@ -1402,5 +1403,51 @@ mod shift_reg_tests {
         assert_eq!(text, "lsls.w r7, r8, r9");
         let (text, _) = disassemble(Isa::Armv7M, 0x100, 0xFA28, Some(0xF709));
         assert_eq!(text, "lsr.w r7, r8, r9");
+    }
+
+    /// Branch 1.2 (QUALITY-ROADMAP): sweep all 65,536 16-bit Thumb halfwords
+    /// across ARMv6-M/v7-M/v8-M and boundary 32-bit VFP encodings, asserting
+    /// decoder-disassembler parity with zero panics and consistent rejection of
+    /// out-of-range VFP register lists.
+    #[test]
+    fn decoder_disas_full_thumb16_and_vfp_bounds_parity() {
+        use crate::cpu::decode32::{decode32_v7em, is_thumb2, is_thumb2_v7m};
+
+        for isa in [Isa::Armv6M, Isa::Armv7M, Isa::Armv7EM, Isa::Armv8MMainline] {
+            for hw in 0u16..=u16::MAX {
+                let wide = matches!(isa, Isa::Armv6M) && is_thumb2(hw)
+                    || !matches!(isa, Isa::Armv6M) && is_thumb2_v7m(hw);
+                if wide {
+                    continue;
+                }
+                let (txt, width) = disassemble(isa, 0x100, hw, None);
+                assert_eq!(width, 2);
+                assert!(!txt.is_empty());
+            }
+        }
+
+        // Illegal 32-bit VFP encodings must fail decode32_v7em and fall back cleanly in disas:
+        // 1. VMOV S31, S32 (two-register single move with vm=31)
+        let vmov_s31 = (0xEC41u16, 0x0A3Fu16);
+        assert!(decode32_v7em(vmov_s31.0, vmov_s31.1).is_err());
+        assert!(disassemble(Isa::Armv7EM, 0x100, vmov_s31.0, Some(vmov_s31.1))
+            .0
+            .starts_with(".hword"));
+
+        // 2. VLDM.F32 with n=0 and with vd=30, n=4 (vd+n=34 > 32)
+        let vldm_zero = (0xEC90u16, 0x0A00u16);
+        let vldm_oob = (0xECD0u16, 0xFA04u16);
+        assert!(decode32_v7em(vldm_zero.0, vldm_zero.1).is_err());
+        assert!(decode32_v7em(vldm_oob.0, vldm_oob.1).is_err());
+
+        // 3. VLDM.F64 with n=0 and with vd=15, n=2 (vd+n=17 > 16)
+        let vldmd_zero = (0xEC90u16, 0x0B00u16);
+        let vldmd_oob = (0xEC90u16, 0xFB04u16);
+        assert!(decode32_v7em(vldmd_zero.0, vldmd_zero.1).is_err());
+        assert!(decode32_v7em(vldmd_oob.0, vldmd_oob.1).is_err());
+
+        // 4. MRS IEPSR (SYSm = 0x07) decodes and disassembles cleanly.
+        let (iepsr_txt, iepsr_w) = disassemble(Isa::Armv7M, 0x100, 0xF3EF, Some(0x8607));
+        assert_eq!((iepsr_txt.as_str(), iepsr_w), ("mrs r6, IEPSR", 4));
     }
 }

@@ -2351,26 +2351,29 @@ fn mask_w9(ops: &mut A, mask: u32) {
 /// interpreter rule-for-rule.
 fn emit_mrs(ops: &mut A, rd: u8, sys: crate::cpu::decode32::SysReg, pc: u32) -> bool {
     use crate::cpu::decode32::SysReg as S;
-    use crate::cpu::registers::{APSR_QFLAGS, XPSR_T};
+    use crate::cpu::registers::APSR_QFLAGS;
     if rd == 15 {
         return false;
     }
     match sys {
-        S::Apsr | S::ApsrG | S::ApsrNzvCqg => {
-            // Reads return the whole APSR regardless of qualifier.
+        S::Apsr | S::ApsrNzvCqg => {
+            // APSR (0x00) and EAPSR (0x02): EPSR reads as 0 per ARMv7-M ARM §B5.2.2.
             mask_w9(ops, APSR_QFLAGS);
             dynasm!(ops ; .arch aarch64 ; and w0, w23, w9);
             store(ops, rd);
             true
         }
-        S::Xpsr => {
-            // ITSTATE bits read zero (same proof as x64: native `MRS`
-            // never runs predicated).
-            mask_w9(ops, APSR_QFLAGS | XPSR_T);
+        S::ApsrG | S::Xpsr => {
+            // IAPSR (0x01) and XPSR (0x03): APSR | IPSR (EPSR bits T/ITSTATE always read 0).
+            let ipsr = ipsr_off();
+            mask_w9(ops, APSR_QFLAGS);
             dynasm!(ops
                 ; .arch aarch64
                 ; and w0, w23, w9
-                ; orr w0, w0, #0x1000000
+                ; ldr x9, [sp, #48]
+                ; ldr x9, [x9, ipsr]
+                ; ldrb w10, [x9]
+                ; orr w0, w0, w10
             );
             store(ops, rd);
             true
@@ -2380,7 +2383,7 @@ fn emit_mrs(ops: &mut A, rd: u8, sys: crate::cpu::decode32::SysReg, pc: u32) -> 
             store(ops, rd);
             true
         }
-        S::Ipsr => {
+        S::Ipsr | S::Iepsr => {
             mrs_unpriv(ops, |ops| {
                 let ipsr = ipsr_off();
                 dynasm!(ops
