@@ -2328,7 +2328,11 @@ mod tests {
             let ((nr, nx), code) = run_native(&op, &regs, &xpsr, 0x1000, false);
             assert_eq!(exit_reason(code), EXIT_HALT, "{op:?} even target");
             assert_eq!(exit_pc(code), 0x1000, "HALT carries the op PC");
-            assert_eq!((nr, nx), (regs, xpsr), "halt is effect-free");
+            let mut expected = regs;
+            if mk == 1 {
+                expected.lr = 0x1000u32.wrapping_add(2) | 1;
+            }
+            assert_eq!((nr, nx), (expected, xpsr), "halt matches interpreter state");
         }
     }
 

@@ -595,6 +595,11 @@ fn emit_bx(
     dynasm!(ops ; .arch x64 ; and edx, 0xFFFFFFFEu32 as i32);
     emit_dynamic_edge(ops, tape.take());
     dynasm!(ops ; .arch x64 ; =>halt);
+    if link {
+        let lr = pc.wrapping_add(2) | 1;
+        dynasm!(ops ; .arch x64 ; mov eax, lr as i32);
+        store_lr(ops);
+    }
     emit_epilogue(ops, EXIT_HALT, pc);
     dynasm!(ops ; .arch x64 ; =>side);
     // `fault_addr` is unread on this path (`mem_access` is `None` for
@@ -1280,21 +1285,33 @@ fn multi_tail(ops: &mut A, op_pc: u32, side: dynasmrt::DynamicLabel) {
 /// `R8D`–`R11D`, and `R10D`.
 fn bump_if_code(ops: &mut A) {
     let tlb = tlb_off();
+    let priv_off = priv_off();
     let epoch = epoch_off();
     let code = super::tlb::TLB_CODE as i8;
-    let vperms = (super::tlb::TLB_VICTIM_OFF + 4) as i32;
+    let vtag = super::tlb::TLB_VICTIM_OFF as i32;
+    let vperms = vtag + 4;
+    let check_victim = ops.new_dynamic_label();
     let do_bump = ops.new_dynamic_label();
     let done = ops.new_dynamic_label();
     dynasm!(ops
         ; .arch x64
         ; mov edx, r10d
         ; shr edx, 12
+        ; mov edi, edx
         ; and edx, 63
         ; shl edx, 4
+        ; shl edi, 1
         ; mov rsi, [rsp]
+        ; or edi, [rsi + priv_off]
         ; mov rsi, [rsi + tlb]
+        ; cmp DWORD [rsi + rdx], edi
+        ; jne =>check_victim
         ; test BYTE [rsi + rdx + 4], code
         ; jnz =>do_bump
+        ; jmp =>done
+        ; =>check_victim
+        ; cmp DWORD [rsi + vtag], edi
+        ; jne =>done
         ; test BYTE [rsi + vperms], code
         ; jz =>done
         ; =>do_bump

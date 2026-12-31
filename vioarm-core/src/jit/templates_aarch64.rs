@@ -650,6 +650,9 @@ fn emit_bx(
     );
     emit_dynamic_edge(ops, tape.take());
     dynasm!(ops ; .arch aarch64 ; =>halt);
+    if link {
+        store_lr_imm(ops, pc.wrapping_add(2) | 1);
+    }
     emit_epilogue(ops, EXIT_HALT, pc);
     dynasm!(ops ; .arch aarch64 ; =>side);
     // `fault_addr` is unread on this path (`mem_access` is `None` for
@@ -1118,22 +1121,36 @@ fn emit_access(ops: &mut A, size: u32, is_write: bool, sext: bool, rt: u8, wb_rn
 /// and `W1`.
 fn bump_if_code(ops: &mut A) {
     let tlb = tlb_off();
+    let priv_off = priv_off();
     let epoch = epoch_off();
     let code = super::tlb::TLB_CODE;
-    let vperms = super::tlb::TLB_VICTIM_OFF + 4;
+    let vtag = super::tlb::TLB_VICTIM_OFF;
+    let vperms = vtag + 4;
+    let check_victim = ops.new_dynamic_label();
     let do_bump = ops.new_dynamic_label();
     let done = ops.new_dynamic_label();
     dynasm!(ops
         ; .arch aarch64
-        ; lsr w9, w1, #12
-        ; and x9, x9, #63
+        ; lsr w14, w1, #12
+        ; and x9, x14, #63
         ; lsl x9, x9, #4
+        ; lsl w14, w14, #1
         ; ldr x10, [sp, #48]
+        ; ldr w15, [x10, priv_off]
+        ; orr w14, w14, w15
         ; ldr x10, [x10, tlb]
         ; add x9, x10, x9
+        ; ldr w15, [x9]
+        ; cmp w15, w14
+        ; b.ne =>check_victim
         ; ldrb w9, [x9, #4]
         ; tst w9, code
         ; b.ne =>do_bump
+        ; b =>done
+        ; =>check_victim
+        ; ldr w15, [x10, vtag]
+        ; cmp w15, w14
+        ; b.ne =>done
         ; ldrb w9, [x10, vperms]
         ; tst w9, code
         ; b.eq =>done

@@ -479,16 +479,32 @@ impl TbRunner {
         // the tracker, the linker, and the side-exit walks below.
         let exit = self.exit_block(meta, native, ctx.cur_pc);
         if reason == EXIT_MMIO {
-            return self.native_mmio_exit(core, exit.pc, npc, ctx.fault_addr, ch_ops, ch_blocks);
+            return self.native_mmio_exit(
+                core,
+                exit.pc,
+                exit.key.it_entry,
+                npc,
+                ctx.fault_addr,
+                ch_ops,
+                ch_blocks,
+            );
         }
         if reason == EXIT_POP_BRANCH {
-            return self.native_pop_branch(core, exit.pc, npc, ctx.fault_addr, ch_ops, ch_blocks);
+            return self.native_pop_branch(
+                core,
+                exit.pc,
+                exit.key.it_entry,
+                npc,
+                ctx.fault_addr,
+                ch_ops,
+                ch_blocks,
+            );
         }
         if reason == EXIT_HALT {
             // Architected halt at the faulting op (`BX`/`BLX` to an even
             // target): commit the native prefix exactly, then report what
             // the stepper reports — no commit for the trapping op itself.
-            self.commit_prefix(core, exit.pc, npc)?;
+            self.commit_prefix(core, exit.pc, exit.key.it_entry, npc)?;
             core.regs.pc = npc;
             return Err(HaltCause::NonThumbTarget);
         }
@@ -600,21 +616,33 @@ impl TbRunner {
         &mut self,
         core: &mut Core<B>,
         start_pc: u32,
+        start_it: u8,
         op_pc: u32,
     ) -> Result<usize, HaltCause> {
         let isa = core.isa;
         let mut pc = start_pc;
+        let mut it = start_it;
         let mut ops = 0usize;
         while pc != op_pc {
-            let Some((_, len)) = fetch_op(core.mem_mut(), pc, isa) else {
+            let Some((op, len)) = fetch_op(core.mem_mut(), pc, isa) else {
+                core.itstate = it;
                 core.regs.pc = pc;
                 return Err(HaltCause::FetchAbort);
+            };
+            it = match op {
+                TbOp::V16(crate::cpu::decode16::Inst16::It { cond, mask }) => (cond << 4) | mask,
+                _ if it != 0 => super::templates::it_advance(it),
+                _ => 0,
             };
             let next = pc.wrapping_add(len);
             core.commit_step(pc, next);
             ops += 1;
             pc = next;
         }
+        // Restore exact architectural ITSTATE at `op_pc`: native emission
+        // eagerly writes `exit_it` at block entry, so a mid-IT side-exit
+        // otherwise enters the interpreter with the stale end-of-block state.
+        core.itstate = it;
         Ok(ops)
     }
 
@@ -629,15 +657,16 @@ impl TbRunner {
         &mut self,
         core: &mut Core<B>,
         start_pc: u32,
+        start_it: u8,
         op_pc: u32,
         fault_addr: u32,
         chained_ops: u64,
         chained_blocks: u64,
     ) -> Result<BlockOutcome, HaltCause> {
-        use super::templates::mem_access;
+        use super::templates::{it_advance, mem_access};
         use super::tlb::fill_tlb;
 
-        let mut ops = self.commit_prefix(core, start_pc, op_pc)?;
+        let mut ops = self.commit_prefix(core, start_pc, start_it, op_pc)?;
         let isa = core.isa;
         let Some((op, len)) = fetch_op(core.mem_mut(), op_pc, isa) else {
             core.regs.pc = op_pc;
@@ -654,6 +683,11 @@ impl TbRunner {
                 return Err(cause);
             }
         };
+        // Mirror `Core::step`: advance ITSTATE after executing a predicated op
+        // (exception entry already cleared `core.itstate` to 0).
+        if core.itstate != 0 && !matches!(op, TbOp::V16(crate::cpu::decode16::Inst16::It { .. })) {
+            core.itstate = it_advance(core.itstate);
+        }
         core.commit_step(op_pc, npc);
         ops += 1;
         if let Some((size, is_write)) = mem_access(&op) {
@@ -692,12 +726,13 @@ impl TbRunner {
         &mut self,
         core: &mut Core<B>,
         start_pc: u32,
+        start_it: u8,
         op_pc: u32,
         target: u32,
         chained_ops: u64,
         chained_blocks: u64,
     ) -> Result<BlockOutcome, HaltCause> {
-        let mut ops = self.commit_prefix(core, start_pc, op_pc)?;
+        let mut ops = self.commit_prefix(core, start_pc, start_it, op_pc)?;
         let npc = match core.branch_native(target) {
             Ok(Next::Advance(addr)) => addr,
             Ok(Next::Stop(cause)) | Err(cause) => {
@@ -705,6 +740,9 @@ impl TbRunner {
                 return Err(cause);
             }
         };
+        if core.itstate != 0 {
+            core.itstate = super::templates::it_advance(core.itstate);
+        }
         core.commit_step(op_pc, npc);
         ops += 1;
         core.set_load_tracker(None);

@@ -197,13 +197,17 @@ pub fn fill_tlb<B: PeripheralBus>(
     if is_code {
         perms |= TLB_CODE;
     }
-    // The evicted entry becomes the victim (even when empty: a denying
-    // victim just misses, which is correct). No swap-back on victim hits
-    // — the asymmetric steady state is stable and keeps the fast path
-    // branch-free.
-    tlb.victim = tlb.entries[(vpn & TLB_MASK) as usize];
-    tlb.entries[(vpn & TLB_MASK) as usize] = TlbEntry {
-        tag: (vpn << 1) | u32::from(privileged),
+    // Only promote a populated, distinct-tag entry to the victim slot so
+    // cold fills into empty slots or same-VPN refreshes never evict a hot
+    // victim.
+    let idx = (vpn & TLB_MASK) as usize;
+    let new_tag = (vpn << 1) | u32::from(privileged);
+    let prev = tlb.entries[idx];
+    if prev.perms != 0 && prev.tag != new_tag {
+        tlb.victim = prev;
+    }
+    tlb.entries[idx] = TlbEntry {
+        tag: new_tag,
         perms,
         ptr,
     };

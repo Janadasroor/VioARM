@@ -825,8 +825,11 @@ pub(crate) fn emit_chain_entry(
     let acc_blk = core::mem::offset_of!(NativeCtx, acc_blocks) as u32;
     let acc_flash = core::mem::offset_of!(NativeCtx, acc_flash_ops) as u32;
     let c_cur = core::mem::offset_of!(NativeCtx, cur_pc) as u32;
-    debug_assert!(insns <= 64);
-    debug_assert!(estimate <= 4095);
+    assert!(insns <= 4095, "chain entry insns {insns} exceeds AArch64 imm12");
+    assert!(
+        estimate <= 4095,
+        "chain entry estimate {estimate} exceeds AArch64 imm12"
+    );
     let in_flash = block_pc < 0x2000_0000;
     let (insns, est) = (insns, estimate as u32);
     let (p_lo, p_hi) = (block_pc & 0xFFFF, (block_pc >> 16) & 0xFFFF);

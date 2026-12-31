@@ -23,6 +23,7 @@
 use crate::cpu::decode16::{decode16_v7m, Hint, Inst16};
 use crate::cpu::decode32::{decode32_v7m, is_thumb2_v7m, Inst32};
 use crate::cpu::registers::{Registers, Xpsr};
+use crate::cpu::VfpState;
 use crate::error::HaltCause;
 use crate::jit::TbRunner;
 use crate::loader::load_flat;
@@ -46,6 +47,10 @@ pub const WIN: u32 = 0x2000_0000;
 pub const WIN_WORDS: u32 = 0x600;
 /// Patterned RAM image size in words.
 pub const RAM_WORDS: u32 = 0x800;
+/// Base of the stack snapshot window (1 KiB below `SP_INIT`).
+pub const STACK_SNAP_BASE: u32 = SP_INIT - 0x400;
+/// Size of the stack snapshot window in bytes (1 KiB below + 1 KiB above `SP_INIT`).
+pub const STACK_SNAP_LEN: u32 = 0x800;
 
 fn seed() -> u64 {
     0xF2A1_1E55_9E37_79B9
@@ -490,6 +495,64 @@ pub fn shape_mem(fz: &mut Fz, p: &mut Prog) {
     p.halves.push(B_SELF);
 }
 
+/// IT-block shape: 1–2 architecturally valid `IT` blocks (1–4 predicated ops
+/// each, no nested `IT` or `CPS` inside the IT body) sandwiched with ALU/mem
+/// ops to exercise predicated native execution, `flag_merge_bits`, and `it_entry`.
+pub fn shape_it(fz: &mut Fz, p: &mut Prog) {
+    const BODY_CLS: &[u32] = &[0, 0, 1, 5, 6];
+    // Optional leading flag-setting op before the first IT block.
+    if let Some(d) = draw_cont(fz, &[0, 5]) {
+        let _ = push_draw(p, &d);
+    }
+    let blocks = 1 + fz.below(2);
+    for _ in 0..blocks {
+        let cond = fz.below(14) as u16;
+        let count = 1 + fz.below(4);
+        let mask: u16 = match count {
+            1 => 0x8,
+            2 => ((fz.below(2) as u16) << 3) | 0x4,
+            3 => ((fz.below(2) as u16) << 3) | ((fz.below(2) as u16) << 2) | 0x2,
+            _ => {
+                ((fz.below(2) as u16) << 3)
+                    | ((fz.below(2) as u16) << 2)
+                    | ((fz.below(2) as u16) << 1)
+                    | 0x1
+            }
+        };
+        let it_half = 0xBF00 | (cond << 4) | mask;
+        let mut body = Vec::with_capacity(count as usize);
+        let mut tries = 0u32;
+        while body.len() < count as usize && tries < 80 {
+            tries += 1;
+            let Some(d) = draw_cont(fz, BODY_CLS) else {
+                continue;
+            };
+            if matches!(
+                d.op,
+                TbOp::V16(Inst16::It { .. } | Inst16::Cps { .. } | Inst16::Hint { .. })
+            ) {
+                continue;
+            }
+            body.push(d);
+        }
+        if body.len() != count as usize {
+            break;
+        }
+        let needed = 1 + body.iter().map(|d| d.len).sum::<usize>();
+        if p.halves.len() + needed + 1 > 120 {
+            break;
+        }
+        p.halves.push(it_half);
+        for d in &body {
+            let _ = push_draw(p, d);
+        }
+    }
+    if let Some(d) = draw_cont(fz, &[0]) {
+        let _ = push_draw(p, &d);
+    }
+    p.halves.push(B_SELF);
+}
+
 /// Re-derive bucket counts from the final image (covers hand-placed
 /// halves like `BL`/`BX lr` exactly as the builder sees them).
 pub fn rebucket(p: &mut Prog) {
@@ -528,13 +591,14 @@ pub fn trial_program(i: u64) -> Prog {
         halves: Vec::new(),
         buckets: [0; 10],
     };
-    match i % 4 {
+    match i % 5 {
         0 => shape_spin(&mut fz, &mut p),
         1 => shape_salad(&mut fz, &mut p),
         2 => shape_calls(&mut fz, &mut p),
-        _ => shape_mem(&mut fz, &mut p),
+        3 => shape_mem(&mut fz, &mut p),
+        _ => shape_it(&mut fz, &mut p),
     }
-    if i % 4 != 2 {
+    if i % 5 != 2 {
         rebucket(&mut p);
     }
     p
@@ -562,7 +626,14 @@ pub struct FuzzState {
 pub fn build_state(fz: &mut Fz) -> FuzzState {
     let mut r = [0u32; 13];
     for v in r.iter_mut().take(3) {
-        *v = WIN + 4 * fz.below(WIN_WORDS);
+        *v = match fz.below(4) {
+            // Near the 4 KiB page boundary inside RAM (page-crossing accesses).
+            0 => WIN + 0x0FFC + fz.below(8),
+            // Unaligned (+1/+2/+3) offset inside the mapped window.
+            1 => WIN + 4 * fz.below(WIN_WORDS - 1) + 1 + fz.below(3),
+            // Word-aligned pointer inside the mapped window.
+            _ => WIN + 4 * fz.below(WIN_WORDS),
+        };
     }
     r[3] = fz.below(128);
     r[4] = fz.below(64);
@@ -601,13 +672,14 @@ pub fn trial_state(i: u64) -> (Prog, FuzzState) {
         halves: Vec::new(),
         buckets: [0; 10],
     };
-    match i % 4 {
+    match i % 5 {
         0 => shape_spin(&mut fz, &mut p),
         1 => shape_salad(&mut fz, &mut p),
         2 => shape_calls(&mut fz, &mut p),
-        _ => shape_mem(&mut fz, &mut p),
+        3 => shape_mem(&mut fz, &mut p),
+        _ => shape_it(&mut fz, &mut p),
     }
-    if i % 4 != 2 {
+    if i % 5 != 2 {
         rebucket(&mut p);
     }
     (p, build_state(&mut fz))
@@ -642,6 +714,17 @@ pub fn apply_state(m: &mut Machine<FlatMemory>, st: &FuzzState) {
             .write_word(WIN + 4 * i as u32, *w)
             .expect("ram image fits the bank");
     }
+    // Deterministically populate the stack snapshot window so POP/stack reads
+    // see non-trivial data without altering the FuzzState serialization format.
+    if !st.ram.is_empty() {
+        for i in 0..(STACK_SNAP_LEN / 4) {
+            let w = st.ram[(i as usize) % st.ram.len()] ^ 0xA5A5_5A5A;
+            m.core
+                .mem()
+                .write_word(STACK_SNAP_BASE + 4 * i, w)
+                .expect("stack window fits the bank");
+        }
+    }
 }
 
 /// Full comparable state minus `cyccnt` (D7-approximate by design).
@@ -661,14 +744,22 @@ pub struct Snap {
     pub faultmask: bool,
     /// CONTROL register.
     pub control: u32,
-    /// IT state (always drained to zero here — no IT draws).
+    /// IT state.
     pub itstate: u8,
-    /// Sleep latch (never set — no sleep draws).
+    /// Sleep latch.
     pub sleeping: bool,
+    /// 1-bit event latch (`SEV`/`WFE`).
+    pub event: bool,
+    /// Local exclusive monitor (`LDREX`/`STREX`/`CLREX`).
+    pub exmon: Option<u32>,
+    /// VFP register bank and FPSCR.
+    pub vfp: VfpState,
     /// Retired-op cycles (exact on both engines).
     pub cycles: u64,
     /// RAM window image.
     pub ram: Vec<u8>,
+    /// Stack window image around `SP_INIT`.
+    pub stack: Vec<u8>,
 }
 
 /// Snapshot a machine for comparison.
@@ -677,6 +768,10 @@ pub fn snap(m: &mut Machine<FlatMemory>) -> Snap {
     let mut ram = Vec::with_capacity(0x2000);
     for i in 0..0x2000u32 {
         ram.push(m.core.mem().read(WIN + i).unwrap_or(0xAA));
+    }
+    let mut stack = Vec::with_capacity(STACK_SNAP_LEN as usize);
+    for i in 0..STACK_SNAP_LEN {
+        stack.push(m.core.mem().read(STACK_SNAP_BASE + i).unwrap_or(0xAA));
     }
     Snap {
         regs: m.core.regs,
@@ -688,8 +783,12 @@ pub fn snap(m: &mut Machine<FlatMemory>) -> Snap {
         control: m.core.control,
         itstate: m.core.itstate,
         sleeping: m.core.sleeping,
+        event: m.core.event,
+        exmon: m.core.exmon,
+        vfp: m.core.vfp,
         cycles: m.core.cycles,
         ram,
+        stack,
     }
 }
 
@@ -737,6 +836,39 @@ impl std::fmt::Display for Mismatch {
         )?;
         writeln!(
             f,
+            "  native sys: ipsr={} primask={} basepri={} faultmask={} control={:#X} itstate={:#04X} sleep={} event={} exmon={:X?}",
+            self.native.ipsr,
+            self.native.primask,
+            self.native.basepri,
+            self.native.faultmask,
+            self.native.control,
+            self.native.itstate,
+            self.native.sleeping,
+            self.native.event,
+            self.native.exmon,
+        )?;
+        writeln!(
+            f,
+            "  stepper sys: ipsr={} primask={} basepri={} faultmask={} control={:#X} itstate={:#04X} sleep={} event={} exmon={:X?}",
+            self.stepper.ipsr,
+            self.stepper.primask,
+            self.stepper.basepri,
+            self.stepper.faultmask,
+            self.stepper.control,
+            self.stepper.itstate,
+            self.stepper.sleeping,
+            self.stepper.event,
+            self.stepper.exmon,
+        )?;
+        if self.native.vfp != self.stepper.vfp {
+            writeln!(
+                f,
+                "  vfp diff: fpscr {:#010X} vs {:#010X}",
+                self.native.vfp.fpscr, self.stepper.vfp.fpscr
+            )?;
+        }
+        writeln!(
+            f,
             "  native cycles: {} / stepper: {}",
             self.native.cycles, self.stepper.cycles
         )?;
@@ -753,8 +885,24 @@ impl std::fmt::Display for Mismatch {
                 WIN + i as u32,
                 &self.native.ram[i..(i + 8).min(self.native.ram.len())],
                 &self.stepper.ram[i..(i + 8).min(self.stepper.ram.len())],
+            )?,
+            None => writeln!(f, "  ram: identical")?,
+        }
+        let sdiff = self
+            .native
+            .stack
+            .iter()
+            .zip(self.stepper.stack.iter())
+            .position(|(a, b)| a != b);
+        match sdiff {
+            Some(i) => writeln!(
+                f,
+                "  stack first diff at {:#X}: {:02X?} vs {:02X?}",
+                STACK_SNAP_BASE + i as u32,
+                &self.native.stack[i..(i + 8).min(self.native.stack.len())],
+                &self.stepper.stack[i..(i + 8).min(self.stepper.stack.len())],
             ),
-            None => writeln!(f, "  ram: identical"),
+            None => writeln!(f, "  stack: identical"),
         }
     }
 }
@@ -895,7 +1043,7 @@ fn parse_input(input: &[u8]) -> Option<(Prog, FuzzState)> {
     // Keep every access mapped and the entry sane regardless of input:
     // pointers fold into the window, SP/LR stay valid, flags stay bland.
     for v in r.iter_mut().take(3) {
-        *v = (WIN + (*v % (WIN_WORDS * 4))) & !3;
+        *v = WIN + (*v % (WIN_WORDS * 4));
     }
     r[3] %= 128;
     r[4] %= 64;
