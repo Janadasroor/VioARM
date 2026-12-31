@@ -1292,7 +1292,7 @@ fn emit_pop(ops: &mut A, regs: u8, pc: u32) -> bool {
     }
     let side = ops.new_dynamic_label();
     load(ops, 13, false);
-    dynasm!(ops ; .arch aarch64 ; mov w11, w1);
+    dynasm!(ops ; .arch aarch64 ; mov w11, w1 ; tst w1, #3 ; b.ne =>side);
     let mut idx = 0u32;
     for r in 0..8u8 {
         if regs & (1 << r) == 0 {

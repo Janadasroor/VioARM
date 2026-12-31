@@ -397,6 +397,7 @@ const UFSR_INVSTATE: u32 = 0x0002_0000; // UFSR bit 1 -> combined bit 17
 const UFSR_INVPC: u32 = 0x0004_0000; // UFSR bit 2 -> combined bit 18
 const UFSR_NOCP: u32 = 0x0008_0000; // UFSR bit 3 -> combined bit 19
 const UFSR_STKOF: u32 = 0x0010_0000; // UFSR bit 4 -> combined bit 20 (ARMv8-M Mainline)
+const UFSR_UNALIGNED: u32 = 0x0100_0000; // UFSR bit 8 -> combined bit 24
 const UFSR_DIVBYZERO: u32 = 0x0200_0000; // UFSR bit 9 -> combined bit 25
                                          // The data-bus-error status (`BFSR.PRECISERR` + `BFARVALID`, `BFAR` latched)
                                          // is recorded through `PeripheralBus::record_bus_fault`.
@@ -1217,11 +1218,12 @@ impl<B: PeripheralBus> Core<B> {
             return self.mpu_fault(pc, pc, true);
         }
         let h0 = self.mem.read_half(pc).map_err(|_| HaltCause::FetchAbort)?;
-        let h1 = self
-            .mem
-            .read_half(pc.wrapping_add(2))
-            .map_err(|_| HaltCause::FetchAbort)?;
         if is_thumb2_v7m(h0) {
+            let pc2 = pc.wrapping_add(2);
+            if !self.mpu_allows(pc2, MpuAccess::Fetch) {
+                return self.mpu_fault(pc2, pc, true);
+            }
+            let h1 = self.mem.read_half(pc2).map_err(|_| HaltCause::FetchAbort)?;
             if pc < 0x2000_0000 {
                 let key = pc ^ ((self.isa as u32) << 28) ^ ((self.itstate as u32) << 20);
                 let cached = self.decode_cache.get(&key).and_then(|e| {
@@ -1357,11 +1359,12 @@ impl<B: PeripheralBus> Core<B> {
             return self.mpu_fault(pc, pc, true);
         }
         let h0 = self.mem.read_half(pc).map_err(|_| HaltCause::FetchAbort)?;
-        let h1 = self
-            .mem
-            .read_half(pc.wrapping_add(2))
-            .map_err(|_| HaltCause::FetchAbort)?;
         if is_thumb2_v7m(h0) {
+            let pc2 = pc.wrapping_add(2);
+            if !self.mpu_allows(pc2, MpuAccess::Fetch) {
+                return self.mpu_fault(pc2, pc, true);
+            }
+            let h1 = self.mem.read_half(pc2).map_err(|_| HaltCause::FetchAbort)?;
             if pc < 0x2000_0000 {
                 let key = pc
                     ^ ((self.isa as u32) << 28)
@@ -2441,7 +2444,7 @@ impl<B: PeripheralBus> Core<B> {
                 // unaligned address is an alignment UsageFault (escalates to
                 // HardFault here, per ARMv6-M folding), not a silent transfer.
                 if base & 3 != 0 {
-                    return self.data_fault(base, pc);
+                    return self.usage_fault(pc, UFSR_UNALIGNED);
                 }
                 let count = regs.count_ones();
                 for i in 0..count {
@@ -2992,7 +2995,7 @@ impl<B: PeripheralBus> Core<B> {
                 // least-significant two bits of the base are ignored for the
                 // transfer, but a non-zero value is an alignment fault.
                 if addr & 3 != 0 {
-                    return self.data_fault(addr, pc);
+                    return self.usage_fault(pc, UFSR_UNALIGNED);
                 }
                 if !is_load
                     && rn == 13
@@ -3077,7 +3080,7 @@ impl<B: PeripheralBus> Core<B> {
                 // `(pc+4) & !3` base is always aligned); an unaligned access
                 // is an alignment fault.
                 if address & 3 != 0 {
-                    return self.data_fault(address, pc);
+                    return self.usage_fault(pc, UFSR_UNALIGNED);
                 }
                 for off in [0u32, 4] {
                     let a = address.wrapping_add(off);
@@ -4332,7 +4335,7 @@ impl<B: PeripheralBus> Core<B> {
                     base.wrapping_sub(imm)
                 };
                 if addr & 3 != 0 {
-                    return self.data_fault(addr, pc);
+                    return self.usage_fault(pc, UFSR_UNALIGNED);
                 }
                 if !self.mpu_allows(
                     addr,
@@ -4369,8 +4372,8 @@ impl<B: PeripheralBus> Core<B> {
                 } else {
                     base.wrapping_sub(imm)
                 };
-                if addr & 7 != 0 {
-                    return self.data_fault(addr, pc);
+                if addr & 3 != 0 {
+                    return self.usage_fault(pc, UFSR_UNALIGNED);
                 }
                 for off in [0u32, 4] {
                     let a = addr.wrapping_add(off);
@@ -4405,8 +4408,9 @@ impl<B: PeripheralBus> Core<B> {
                 writeback,
                 dec_before,
             } => {
-                // VLDM/VSTM with `Rn == PC` and write-back is UNPREDICTABLE.
-                if writeback && rn == 15 {
+                // VLDM/VSTM with `Rn == PC` and write-back is UNPREDICTABLE,
+                // and `vd + n > 32` is UNDEFINED/UNPREDICTABLE (must not panic).
+                if (writeback && rn == 15) || usize::from(vd) + usize::from(n) > 32 {
                     return self.hardfault_on_undefined(pc, 4);
                 }
                 let base = if rn == 15 {
@@ -4421,7 +4425,15 @@ impl<B: PeripheralBus> Core<B> {
                     base
                 };
                 if start & 3 != 0 {
-                    return self.data_fault(start, pc);
+                    return self.usage_fault(pc, UFSR_UNALIGNED);
+                }
+                if !is_load
+                    && rn == 13
+                    && writeback
+                    && dec_before
+                    && (base.checked_sub(count).is_none() || self.stack_limit_violation(start))
+                {
+                    return self.stack_fault(pc);
                 }
                 for i in 0..u32::from(n) {
                     let a = start.wrapping_add(4 * i);
@@ -4466,7 +4478,7 @@ impl<B: PeripheralBus> Core<B> {
                 writeback,
                 dec_before,
             } => {
-                if writeback && rn == 15 {
+                if (writeback && rn == 15) || usize::from(vd) + usize::from(n) > 16 {
                     return self.hardfault_on_undefined(pc, 4);
                 }
                 let base = if rn == 15 {
@@ -4482,7 +4494,15 @@ impl<B: PeripheralBus> Core<B> {
                 };
                 // ARMv7-M/v8-M VLDM/VSTM/VPUSH/VPOP require word (4-byte) alignment, not 8-byte.
                 if start & 3 != 0 {
-                    return self.data_fault(start, pc);
+                    return self.usage_fault(pc, UFSR_UNALIGNED);
+                }
+                if !is_load
+                    && rn == 13
+                    && writeback
+                    && dec_before
+                    && (base.checked_sub(count).is_none() || self.stack_limit_violation(start))
+                {
+                    return self.stack_fault(pc);
                 }
                 let access = if is_load {
                     MpuAccess::Read
@@ -4982,7 +5002,7 @@ impl<B: PeripheralBus> Core<B> {
         let xpsr = frame[7];
         // The stacked xPSR exception field must agree with `EXC_RETURN.MODE`
         // (QEMU's v8M consistency check; a mismatch is an INVPC UsageFault).
-        if return_to_handler != (xpsr & 0xFF != 0) {
+        if return_to_handler != (xpsr & 0x1FF != 0) {
             return self.usage_fault(self.regs.pc, UFSR_INVPC);
         }
         // Validation succeeded: deactivate the exiting exception in the NVIC,
@@ -5425,13 +5445,18 @@ impl<B: PeripheralBus> Core<B> {
             }
         }
         let callee_block = self.is_v8m() && background_secure && !targets_secure;
-        let frame = sp.wrapping_sub(framesize);
-        let final_frame = if callee_block {
-            frame.wrapping_sub(CALLEE_SAVES_BYTES)
+        let total_frame = if callee_block {
+            framesize.saturating_add(CALLEE_SAVES_BYTES)
         } else {
-            frame
+            framesize
         };
-        if self.is_v8m() && ex != Exception::HardFault && self.stack_limit_violation(final_frame) {
+        let frame = sp.wrapping_sub(framesize);
+        let final_frame = sp.wrapping_sub(total_frame);
+        let sp_underflow = sp.checked_sub(total_frame).is_none();
+        if self.is_v8m()
+            && ex != Exception::HardFault
+            && (sp_underflow || self.stack_limit_violation(final_frame))
+        {
             let ufsr = if self.isa == Isa::Armv8MMainline {
                 UFSR_STKOF
             } else {
@@ -5649,7 +5674,7 @@ impl<B: PeripheralBus> Core<B> {
             11 => Exception::SvCall,
             14 => Exception::PendSV,
             15 => Exception::SysTick,
-            16..=111 => Exception::Irq(n - 16),
+            16..=239 => Exception::Irq(n - 16),
             _ => return Err(HaltCause::UnhandledException),
         };
         // An external interrupt targets the security state its `ITNS` line
@@ -5676,11 +5701,6 @@ impl<B: PeripheralBus> Core<B> {
     /// reservation is simply abandoned.
     fn exception_return(&mut self, value: u32) -> Result<Next, HaltCause> {
         self.last_load_rd = None;
-        // The handler is exiting: its NVIC line stops being active, so a
-        // still-asserted source may pend again (a cleared source stays
-        // quiet). Notify before unstacking; a halted return never resumes,
-        // and resets clear the mark anyway.
-        self.mem.note_exception_return(self.ipsr);
         let to_handler = value == EXC_RETURN_HANDLER || value == EXC_RETURN_HANDLER_FP;
         let to_process = value == EXC_RETURN_THREAD_PSP || value == EXC_RETURN_THREAD_PSP_FP;
         let to_main = value == EXC_RETURN_THREAD_MSP || value == EXC_RETURN_THREAD_MSP_FP;
@@ -5689,6 +5709,10 @@ impl<B: PeripheralBus> Core<B> {
         if !(to_handler || to_process || to_main) {
             return Err(HaltCause::UnhandledException);
         }
+        // The handler is exiting: its NVIC line stops being active, so a
+        // still-asserted source may pend again (a cleared source stays
+        // quiet). Notify only after EXC_RETURN is validated.
+        self.mem.note_exception_return(self.ipsr);
         // In Handler mode the live stack pointer is the main SP; process
         // returns unstack the frame from the banked process SP.
         let frame = if to_process {
@@ -10649,5 +10673,122 @@ mod tests {
             "CONTROL.SPSEL must not mutate on INVPC"
         );
         assert_eq!(c.mem().read_word(0xE000_ED28).unwrap(), UFSR_INVPC);
+    }
+
+    #[test]
+    fn deep_audit_p1_unaligned_ldm_raises_usage_fault_and_16bit_end_of_region_fetches() {
+        use crate::mem::flat::FlatMemory;
+        use crate::mem::system::SystemMemory;
+
+        const UF_HANDLER: u32 = 0x0000_0200;
+        const CODE: u32 = 0x0000_0100;
+        let mut sys = SystemMemory::new(FlatMemory::with_layout(
+            &[0x0, 0x2000_0000],
+            &[0x400, 0x1000],
+        ));
+        sys.write_word(6 * 4, UF_HANDLER | 1).unwrap();
+        // Enable UsageFault (SHCSR.USGFAULTENA = bit 18) and BusFault (bit 17).
+        sys.write_word(0xE000_ED24, (1 << 18) | (1 << 17)).unwrap();
+
+        let mut c = Core::armv7m(sys);
+        c.regs.sp = 0x2000_0F00;
+        c.regs.pc = CODE;
+        c.regs.r[0] = 0x2000_0002; // unaligned base for LDM
+                                   // LDMIA r0!, {r1, r2} -> 0xC806
+        load_inst(&mut c, CODE, &[0x06, 0xC8]);
+        c.step().unwrap();
+        assert_eq!(
+            c.ipsr, 6,
+            "unaligned LDM must take UsageFault, not BusFault"
+        );
+        assert_eq!(c.regs.pc, UF_HANDLER);
+        assert_eq!(c.mem().read_word(0xE000_ED28).unwrap(), UFSR_UNALIGNED);
+
+        // 16-bit NOP (0xBF00) at the final halfword of the 0x400 region must not
+        // spuriously fetch pc+2 and trigger FetchAbort.
+        let mut c2 = Core::armv7m(FlatMemory::with_layout(&[0x0], &[0x100]));
+        c2.regs.pc = 0xFE;
+        load_inst(&mut c2, 0xFE, &[0x00, 0xBF]);
+        c2.step().unwrap();
+        assert_eq!(c2.regs.pc, 0x100);
+    }
+
+    #[test]
+    fn deep_audit_p1_v8m_ipsr9_msplim_underflow_vpush_and_high_irq() {
+        use crate::mem::flat::FlatMemory;
+        use crate::mem::system::SystemMemory;
+
+        const HF_HANDLER: u32 = 0x0000_0180;
+        const SVC_HANDLER: u32 = 0x0000_0200;
+        const UF_HANDLER: u32 = 0x0000_0240;
+        const IRQ96_HANDLER: u32 = 0x0000_0280;
+        const CODE: u32 = 0x0000_0100;
+
+        let mut sys = SystemMemory::new(FlatMemory::with_layout(
+            &[0x0, 0x2000_0000],
+            &[0x400, 0x1000],
+        ));
+        sys.write_word(3 * 4, HF_HANDLER | 1).unwrap();
+        sys.write_word(6 * 4, UF_HANDLER | 1).unwrap();
+        sys.write_word(11 * 4, SVC_HANDLER | 1).unwrap();
+        sys.write_word(112 * 4, IRQ96_HANDLER | 1).unwrap(); // IRQ 96 = exception 112
+        sys.write_word(0xE000_ED24, 1 << 18).unwrap(); // USGFAULTENA
+
+        // 1. enter_exception(112) (IRQ 96) is accepted.
+        let mut c = Core::armv8m_mainline(sys);
+        c.regs.sp = 0x2000_0F00;
+        c.regs.pc = CODE;
+        c.enter_exception(112).unwrap();
+        assert_eq!(c.ipsr, 112);
+        assert_eq!(c.regs.pc, IRQ96_HANDLER);
+
+        // 2. 9-bit IPSR == 256 on v8-M exception return to Thread mode must raise INVPC.
+        c.secure = true;
+        c.regs.sp = 0x2000_0E00;
+        c.ipsr = 11;
+        c.mem().write_word(0x2000_0E1C, 0x0100_0100).unwrap(); // T=1, IPSR=256 (bit 8 set, bits 7:0 = 0)
+        c.regs.lr = 0xFFFF_FFF9; // return to Thread MSP
+        c.regs.pc = SVC_HANDLER;
+        load_inst(&mut c, SVC_HANDLER, &[0x70, 0x47]); // bx lr
+        c.step().unwrap();
+        assert_eq!(
+            c.ipsr, 3,
+            "IPSR=256 in Thread return escalates INVPC to HardFault from prio-0 SVC"
+        );
+        assert_eq!(c.mem().read_word(0xE000_ED28).unwrap(), UFSR_INVPC);
+
+        // 3. MSPLIM underflow wraparound near SP=0x10 must record UFSR.STKOF +
+        // HFSR.FORCED before attempting any unmapped stack write (without the
+        // underflow guard, 0x10 - 0x20 wraps to 0xFFFF_FFF0 >= MSPLIM and skips STKOF).
+        c.ipsr = 0;
+        c.control = 0;
+        c.regs.sp = 0x0000_0010;
+        c.msp_lim = 0x2000_0100;
+        c.regs.pc = CODE;
+        load_inst(&mut c, CODE, &[0x00, 0xDF]); // svc #0
+        let _ = c.step();
+        assert_ne!(
+            c.mem().read_word(0xE000_ED28).unwrap() & UFSR_STKOF,
+            0,
+            "UFSR.STKOF must be set on SP wraparound underflow"
+        );
+
+        // 4. VLDM with vd + n > 32 must fault UNDEF instead of panicking.
+        c.secure = true;
+        c.ipsr = 0;
+        c.control = 0;
+        c.msp_lim = 0;
+        c.regs.sp = 0x2000_0F00;
+        c.regs.r[0] = 0x2000_0100;
+        c.regs.pc = CODE;
+        // Enable CP10/CP11 in CPACR.
+        c.mem().write_word(0xE000_ED88, 0x00F0_0000).unwrap();
+        // VLDMIA r0, {s30, s31, s32, s33} -> vd=30 (D=1, Vd=15), n=4 -> 0xECD0_FA04
+        load_inst(&mut c, CODE, &[0xD0, 0xEC, 0x04, 0xFA]);
+        c.step().unwrap();
+        assert!(
+            c.ipsr == 3 || c.ipsr == 6,
+            "out-of-range VLDM register list must raise UNDEF fault"
+        );
     }
 }

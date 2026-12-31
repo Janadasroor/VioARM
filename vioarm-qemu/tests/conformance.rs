@@ -4951,11 +4951,14 @@ fn m7_f64_fma_sqrt_rmodes_and_vsel() {
     a.raw32(0xFE31_0B02_u32.rotate_left(16)); // vselgt.f64 d0, d1, d2 -> d2
     a.raw32(0xEC55_4B10_u32.rotate_left(16));
 
-    // 4-byte-aligned (non-8-byte-aligned) VPUSH.F64 / VPOP.F64 (commit 953f6af).
+    // 4-byte-aligned (non-8-byte-aligned) VPUSH.F64 / VPOP.F64 and VSTR.F64 / VLDR.F64.
     a.raw(0xB081); // sub sp, #4 -> SP is 4-byte aligned, not 8-byte aligned
     a.raw32(0xED2D_1B04_u32.rotate_left(16)); // vpush.f64 {d1-d2}
     a.raw32(0xECBD_4B04_u32.rotate_left(16)); // vpop.f64 {d4-d5}
-    a.raw(0xB001); // add sp, #4
+    a.raw(0xB082); // sub sp, #8 -> reserve 8 bytes at 4-byte-aligned SP
+    a.raw32(0xED8D_1B00_u32.rotate_left(16)); // vstr.f64 d1, [sp, #0]
+    a.raw32(0xED9D_5B00_u32.rotate_left(16)); // vldr.f64 d5, [sp, #0]
+    a.raw(0xB003); // add sp, #12
     a.raw32(0xEC55_4B14_u32.rotate_left(16)); // vmov r4, r5, d4
     a.raw32(0xEC57_6B15_u32.rotate_left(16)); // vmov r6, r7, d5
 
