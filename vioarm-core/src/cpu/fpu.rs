@@ -2095,13 +2095,16 @@ pub fn sqrt_f64(a: u64, status: &mut FloatStatus) -> u64 {
     }
     let mut out_exp = exp >> 1;
     // rad = m * 2^52 is in [2^104, 2^106), so floor(sqrt(rad)) is in [2^52, 2^53).
+    // Exact integer Newton isqrt starting above the root: independent of host FPU
+    // rounding mode and compatible with MSRV 1.83.
     let rad = m << 52;
-    let mut q = ((f64::from_bits(a).sqrt().to_bits() & 0x000F_FFFF_FFFF_FFFF) | (1u64 << 52)) as u128;
-    while q * q > rad {
-        q -= 1;
-    }
-    while (q + 1) * (q + 1) <= rad {
-        q += 1;
+    let mut q = 1u128 << 53;
+    loop {
+        let next = (q + rad / q) >> 1;
+        if next >= q {
+            break;
+        }
+        q = next;
     }
     let rem = rad - q * q;
     if rem != 0 {

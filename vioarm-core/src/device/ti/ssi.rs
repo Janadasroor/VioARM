@@ -558,7 +558,7 @@ mod tests {
         enable(&mut ssi);
         write_word(&mut ssi, CR0_OFF, 0x07); // 8-bit frames
         ssi.write(SSI0_BASE + DR_OFF, 0xA5).unwrap();
-        assert_eq!(ssi.drain_output(), []);
+        assert!(ssi.drain_output().is_empty());
         write_word(&mut ssi, DR_OFF, 0xA5);
         assert_eq!(ssi.drain_output(), [0xA5]);
     }

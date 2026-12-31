@@ -728,8 +728,9 @@ impl<'a, M: PeripheralBus> Session<'a, M> {
 /// Read one request packet from `stream`, skipping client acks and stray
 /// bytes, and verifying the checksum before acknowledging. Returns `None`
 /// when the connection closes.
-fn read_packet(stream: &mut TcpStream, no_ack: bool) -> io::Result<Option<String>> {
-    const MAX_PACKET_LEN: usize = 64 * 1024;
+const MAX_PACKET_LEN: usize = 64 * 1024;
+
+fn read_packet<S: Read + Write>(stream: &mut S, no_ack: bool) -> io::Result<Option<String>> {
     let mut byte = [0u8; 1];
     loop {
         let n = stream.read(&mut byte)?;
@@ -755,12 +756,28 @@ fn read_packet(stream: &mut TcpStream, no_ack: bool) -> io::Result<Option<String
         let mut check = [0u8; 2];
         stream.read_exact(&mut check)?;
         if overflowed {
-            stream.write_all(b"-")?;
+            if !no_ack {
+                stream.write_all(b"-")?;
+            }
             continue;
         }
-        let expected = hex_nibble(check[0]).unwrap_or(0) << 4 | hex_nibble(check[1]).unwrap_or(0);
+        let Some(hi) = hex_nibble(check[0]) else {
+            if !no_ack {
+                stream.write_all(b"-")?;
+            }
+            continue;
+        };
+        let Some(lo) = hex_nibble(check[1]) else {
+            if !no_ack {
+                stream.write_all(b"-")?;
+            }
+            continue;
+        };
+        let expected = (hi << 4) | lo;
         if expected != checksum(&raw) {
-            stream.write_all(b"-")?;
+            if !no_ack {
+                stream.write_all(b"-")?;
+            }
             continue;
         }
         if !no_ack {
@@ -1247,5 +1264,49 @@ mod tests {
             };
             assert_eq!(reply, "E01", "expected E01 for {req}");
         }
+    }
+
+    #[test]
+    fn read_packet_rejects_non_hex_checksum_and_respects_no_ack() {
+        use std::io::Cursor;
+        struct Duplex {
+            r: Cursor<Vec<u8>>,
+            w: Vec<u8>,
+        }
+        impl std::io::Read for Duplex {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.r.read(buf)
+            }
+        }
+        impl std::io::Write for Duplex {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.w.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        // Empty payload has checksum 0x00, so `#zz` would falsely match if coerced to 0.
+        let mut d = Duplex {
+            r: Cursor::new(b"$#zz$?#3f".to_vec()),
+            w: Vec::new(),
+        };
+        let pkt = super::read_packet(&mut d, false).unwrap();
+        assert_eq!(pkt.as_deref(), Some("?"));
+        assert_eq!(d.w, b"-+", "NACK invalid hex checksum then ACK valid packet");
+
+        // In no_ack mode, neither invalid checksum nor overflow writes `-`.
+        let mut big = Vec::from(&b"$"[..]);
+        big.extend(std::iter::repeat_n(b'a', super::MAX_PACKET_LEN + 8));
+        big.extend_from_slice(b"#00$#zz$?#3f");
+        let mut d2 = Duplex {
+            r: Cursor::new(big),
+            w: Vec::new(),
+        };
+        let pkt2 = super::read_packet(&mut d2, true).unwrap();
+        assert_eq!(pkt2.as_deref(), Some("?"));
+        assert!(d2.w.is_empty(), "no_ack mode must suppress both '-' and '+'");
     }
 }

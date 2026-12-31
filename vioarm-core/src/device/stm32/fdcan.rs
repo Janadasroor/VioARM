@@ -552,11 +552,13 @@ impl FdcanBehavior {
         } else {
             &mut self.fifo1
         };
-        if size > 0 && !fifo.is_empty() {
-            let get_idx = (put as usize).wrapping_sub(fifo.len()) % size;
-            let count = ((ack_idx % size) + size - get_idx) % size + 1;
-            for _ in 0..count.min(fifo.len()) {
-                fifo.pop_front();
+        if size > 0 && ack_idx < size && !fifo.is_empty() {
+            let get_idx = ((put as usize) % size + size - (fifo.len() % size)) % size;
+            let offset = (ack_idx + size - get_idx) % size;
+            if offset < fifo.len() {
+                for _ in 0..=offset {
+                    fifo.pop_front();
+                }
             }
         }
         view.set(s_off, view.get(s_off) & !F0LOST);
@@ -731,11 +733,11 @@ impl Behavior for FdcanBehavior {
             }
             RXF0A => {
                 self.acknowledge_fifo(view, 0, (word & 0x3F) as usize);
-                0
+                word & 0x3F
             }
             RXF1A => {
                 self.acknowledge_fifo(view, 1, (word & 0x3F) as usize);
-                0
+                word & 0x3F
             }
             SIDFC | TXBC | RXF0C | RXF1C | TXESC | RXESC | GFC | TXEFC => {
                 if !Self::config_mode(view) {
@@ -2299,5 +2301,26 @@ mod tests {
         tx_el0(&mut ram);
         tx_round(&mut f, &mb, &mut ram);
         assert_ne!(word(&mut f, TXBTO) & 1, 0, "TX resumes");
+    }
+
+    #[test]
+    fn stale_ack_idx_does_not_drain_rx_fifo() {
+        let (mut f, mb, mut ram) = errig();
+        // Inject 2 frames into RX FIFO 0 (size >= 4).
+        f.inject_frame(good_frame());
+        f.tick(1);
+        drain(&mb, &mut ram, 0x2000_0000);
+        f.tick(1);
+        f.inject_frame(good_frame());
+        f.tick(1);
+        drain(&mb, &mut ram, 0x2000_0000);
+        f.tick(1);
+        assert_eq!(word(&mut f, RXF0S) & 0x7F, 2, "two frames queued");
+        // Acknowledge an out-of-window stale index (3, when active indices are 0 and 1).
+        write_word(&mut f, RXF0A, 3);
+        assert_eq!(word(&mut f, RXF0S) & 0x7F, 2, "stale F0AI must not drain FIFO");
+        // Valid acknowledge of index 0 pops 1 frame.
+        write_word(&mut f, RXF0A, 0);
+        assert_eq!(word(&mut f, RXF0S) & 0x7F, 1, "valid F0AI pops 1 frame");
     }
 }

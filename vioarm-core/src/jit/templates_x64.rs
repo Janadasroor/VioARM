@@ -2671,6 +2671,7 @@ fn shift_reg_seq(ops: &mut A, rd: u8, kind: crate::cpu::decode16::Shift, pred: b
                 ; or edx, esi
                 ; test esi, esi
                 ; setz cl
+                ; movzx ecx, cl
                 ; shl ecx, 30
                 ; or edx, ecx
                 ; mov esi, edx

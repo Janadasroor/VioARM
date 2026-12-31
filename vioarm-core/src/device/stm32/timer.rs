@@ -472,44 +472,40 @@ impl TimerBehavior {
         };
         let active_low = ccer & pol_bit != 0;
         let ccr_masked = ccr & self.width_mask;
+        let cr1 = view.get(CR1);
+        let cms = (cr1 & CMS_MASK) >> 5;
+        let down = cr1 & DIR != 0;
+        // RM0008/RM0090: CMS=1 sets CCxIF only when counting down; CMS=2 only when up.
+        let ccif_allowed = match cms {
+            1 => down,
+            2 => !down,
+            _ => true,
+        };
+        let flag = match ch {
+            0 => CC1IF,
+            1 => CC2IF,
+            2 => CC3IF,
+            _ => CC4IF,
+        };
         // For PWM modes we update output every tick, otherwise on match.
         match ocm {
             6 => {
                 // PWM1: active while CNT < CCR
                 self.output[ch] = (next < ccr_masked) ^ active_low;
-                if next == ccr_masked {
-                    // Also set flag on match for interrupt.
-                    let flag = match ch {
-                        0 => CC1IF,
-                        1 => CC2IF,
-                        2 => CC3IF,
-                        _ => CC4IF,
-                    };
+                if next == ccr_masked && ccif_allowed {
                     view.set(SR, view.get(SR) | flag);
                 }
             }
             7 => {
                 // PWM2: inactive while CNT < CCR (inverted)
                 self.output[ch] = (next >= ccr_masked) ^ active_low;
-                if next == ccr_masked {
-                    let flag = match ch {
-                        0 => CC1IF,
-                        1 => CC2IF,
-                        2 => CC3IF,
-                        _ => CC4IF,
-                    };
+                if next == ccr_masked && ccif_allowed {
                     view.set(SR, view.get(SR) | flag);
                 }
             }
             0 => {
                 // Frozen: no output change, but still set flag on match.
-                if next == ccr_masked {
-                    let flag = match ch {
-                        0 => CC1IF,
-                        1 => CC2IF,
-                        2 => CC3IF,
-                        _ => CC4IF,
-                    };
+                if next == ccr_masked && ccif_allowed {
                     view.set(SR, view.get(SR) | flag);
                 }
             }
@@ -517,50 +513,32 @@ impl TimerBehavior {
                 // Active on match
                 if next == ccr_masked {
                     self.output[ch] = !active_low;
-                    let flag = match ch {
-                        0 => CC1IF,
-                        1 => CC2IF,
-                        2 => CC3IF,
-                        _ => CC4IF,
-                    };
-                    view.set(SR, view.get(SR) | flag);
+                    if ccif_allowed {
+                        view.set(SR, view.get(SR) | flag);
+                    }
                 }
             }
             2 => {
                 // Inactive on match
                 if next == ccr_masked {
                     self.output[ch] = active_low;
-                    let flag = match ch {
-                        0 => CC1IF,
-                        1 => CC2IF,
-                        2 => CC3IF,
-                        _ => CC4IF,
-                    };
-                    view.set(SR, view.get(SR) | flag);
+                    if ccif_allowed {
+                        view.set(SR, view.get(SR) | flag);
+                    }
                 }
             }
             3 => {
                 // Toggle on match
                 if next == ccr_masked {
                     self.output[ch] = !self.output[ch];
-                    let flag = match ch {
-                        0 => CC1IF,
-                        1 => CC2IF,
-                        2 => CC3IF,
-                        _ => CC4IF,
-                    };
-                    view.set(SR, view.get(SR) | flag);
+                    if ccif_allowed {
+                        view.set(SR, view.get(SR) | flag);
+                    }
                 }
             }
             _ => {
                 // Reserved 100,101: treat as frozen but set flag.
-                if next == ccr_masked {
-                    let flag = match ch {
-                        0 => CC1IF,
-                        1 => CC2IF,
-                        2 => CC3IF,
-                        _ => CC4IF,
-                    };
+                if next == ccr_masked && ccif_allowed {
                     view.set(SR, view.get(SR) | flag);
                 }
             }
@@ -1910,5 +1888,39 @@ mod tests {
         t.drive_inputs(0b10);
         t.tick(1);
         assert_eq!(read_word(&mut t, BASE + 0x24), 2, "digital TI ignored");
+    }
+
+    #[test]
+    fn center_aligned_cms_gates_cc1if_by_direction() {
+        use super::{CC1E, CC1IF};
+        // CMS=1 (down-counting only): match on up-count must NOT set CC1IF; down-count MUST.
+        let mut t = Timer::tim2();
+        write_word(&mut t, BASE + 0x2C, 4); // ARR = 4
+        write_word(&mut t, BASE + 0x34, 2); // CCR1 = 2
+        write_word(&mut t, BASE + 0x18, 6 << 4); // CCMR1: PWM1 on CH1
+        write_word(&mut t, BASE + 0x20, CC1E); // CCER: enable CH1
+        write_word(&mut t, BASE, CEN | (1 << 5)); // CR1: CEN | CMS=1
+        // Up: 0 -> 1 -> 2 (match while counting up)
+        t.tick(2);
+        assert_eq!(read_word(&mut t, BASE + 0x24), 2);
+        assert_eq!(read_word(&mut t, BASE + 0x10) & CC1IF, 0, "CMS=1 ignores up-count match");
+        // Continue to peak 4 -> 3 -> 2 (match while counting down)
+        t.tick(4);
+        assert_eq!(read_word(&mut t, BASE + 0x24), 2);
+        assert_ne!(read_word(&mut t, BASE + 0x10) & CC1IF, 0, "CMS=1 sets CC1IF on down-count");
+
+        // CMS=2 (up-counting only): match on up-count MUST set CC1IF; down-count must NOT.
+        let mut t2 = Timer::tim2();
+        write_word(&mut t2, BASE + 0x2C, 4);
+        write_word(&mut t2, BASE + 0x34, 2);
+        write_word(&mut t2, BASE + 0x18, 6 << 4);
+        write_word(&mut t2, BASE + 0x20, CC1E);
+        write_word(&mut t2, BASE, CEN | (2 << 5)); // CR1: CEN | CMS=2
+        t2.tick(2);
+        assert_ne!(read_word(&mut t2, BASE + 0x10) & CC1IF, 0, "CMS=2 sets CC1IF on up-count");
+        write_word(&mut t2, BASE + 0x10, 0); // clear SR
+        t2.tick(4);
+        assert_eq!(read_word(&mut t2, BASE + 0x24), 2);
+        assert_eq!(read_word(&mut t2, BASE + 0x10) & CC1IF, 0, "CMS=2 ignores down-count match");
     }
 }

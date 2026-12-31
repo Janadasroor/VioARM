@@ -1618,7 +1618,7 @@ impl<M: Bus> Bus for SystemMemory<M> {
             r.len > 0 && r.base <= page_end && r.base.saturating_add(r.len - 1) >= page_base
         };
         if (bitband_target(page_base).is_some() || bitband_target(page_end).is_some())
-            && !self.directly_mapped(addr)
+            && !(self.directly_mapped(page_base) && self.directly_mapped(page_end))
         {
             return DataTranslate::Indirect;
         }
