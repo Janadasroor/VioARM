@@ -2040,17 +2040,10 @@ pub fn muladd_neg_f64(a: u64, b: u64, c: u64, flags: u32, status: &mut FloatStat
 
 /// float64 square root.
 pub fn sqrt_f64(a: u64, status: &mut FloatStatus) -> u64 {
-    // Classify via softfloat Parts so NaN/denormal handling and flags
-    // match the QEMU model exactly; the arithmetic itself uses the
-    // host's correctly-rounded sqrt.
     let p = unpack_canonical_bits_d(a, status);
     match p.cls {
         FloatClass::QNaN | FloatClass::SNaN => {
-            // Reuse the shared NaN-return logic (raises INVALID|SNAN,
-            // honours default_nan_mode, quiets SNaNs).
             let mut q = p;
-            // parts_return_nan expects the NaN in `q` and will raise flags.
-            // Inline its logic to avoid borrowing issues with `status`.
             match q.cls {
                 FloatClass::SNaN => {
                     status.raise(FLAG_INVALID | FLAG_INVALID_SNAN);
@@ -2086,19 +2079,51 @@ pub fn sqrt_f64(a: u64, status: &mut FloatStatus) -> u64 {
                 parts_default_nan(&mut q, status);
                 return round_pack_canonical_d(&mut q, status);
             }
-            // Mirror single path's IDU for positive denormal inputs
             if p.cls == FloatClass::Denormal {
                 status.raise(FLAG_INPUT_DENORMAL_USED);
             }
         }
     }
-    let f = f64::from_bits(a);
-    let r = f.sqrt();
-    let bits = r.to_bits();
-    if r * r != f {
-        status.raise(FLAG_INEXACT);
+    // Exact IEEE-754 float64 square root with full FPSCR RoundMode support via
+    // 128-bit integer square root: `p.frac` has the leading 1 at bit 63, so
+    // `m = p.frac >> 11` is in [2^52, 2^53) and value = m * 2^(p.exp - 52).
+    let mut exp = p.exp;
+    let mut m = u128::from(p.frac >> 11);
+    if (exp & 1) != 0 {
+        m <<= 1;
+        exp -= 1;
     }
-    bits
+    let mut out_exp = exp >> 1;
+    // rad = m * 2^52 is in [2^104, 2^106), so floor(sqrt(rad)) is in [2^52, 2^53).
+    // Exact integer Newton isqrt starting above the root: independent of host FPU
+    // rounding mode and compatible with MSRV 1.83.
+    let rad = m << 52;
+    let mut q = 1u128 << 53;
+    loop {
+        let next = (q + rad / q) >> 1;
+        if next >= q {
+            break;
+        }
+        q = next;
+    }
+    let rem = rad - q * q;
+    if rem != 0 {
+        status.raise(FLAG_INEXACT);
+        let round_up = match status.rounding_mode {
+            RoundMode::Up => true,
+            RoundMode::Down | RoundMode::ToZero => false,
+            RoundMode::NearestEven => rem > q,
+        };
+        if round_up {
+            q += 1;
+            if q == (1u128 << 53) {
+                q = 1u128 << 52;
+                out_exp += 1;
+            }
+        }
+    }
+    let biased = (out_exp + 1023) as u64;
+    (biased << 52) | ((q as u64) & 0x000F_FFFF_FFFF_FFFF)
 }
 
 /// float64 compare, raising invalid on QNaN inputs (VCMPE.F64).
@@ -2683,6 +2708,18 @@ mod f64_tests {
         let r = sqrt_f64(0x8000_0000_0000_0001, &mut s); // -denormal
         assert!((r & 0x7ff0_0000_0000_0000) == 0x7ff0_0000_0000_0000);
         assert_eq!(s.take_flags(), FLAG_INVALID);
+        // Verify all 4 FPSCR rounding modes on inexact sqrt(2.0).
+        let rn = sqrt_f64(f64(2.0), &mut FloatStatus::new(RoundMode::NearestEven));
+        let ru = sqrt_f64(f64(2.0), &mut FloatStatus::new(RoundMode::Up));
+        let rd = sqrt_f64(f64(2.0), &mut FloatStatus::new(RoundMode::Down));
+        let rz = sqrt_f64(f64(2.0), &mut FloatStatus::new(RoundMode::ToZero));
+        assert_eq!(rn, f64(std::f64::consts::SQRT_2));
+        assert_eq!(rd, rz);
+        assert_eq!(ru, rd + 1);
+        // Smallest positive subnormal: sqrt(2^-1074) == 2^-537 (exact normal).
+        let mut s_sub = FloatStatus::new(RoundMode::NearestEven);
+        assert_eq!(sqrt_f64(1, &mut s_sub), f64(2.0_f64.powi(-537)));
+        assert_eq!(s_sub.take_flags() & FLAG_INEXACT, 0);
     }
 
     #[test]

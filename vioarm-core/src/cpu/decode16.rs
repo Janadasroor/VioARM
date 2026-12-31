@@ -468,12 +468,18 @@ pub fn decode16(op: u16) -> Result<Inst16, DecodeError> {
     if op & 0xF800 == 0x0000 || op & 0xF800 == 0x0800 || op & 0xF800 == 0x1000 {
         let rd = (op & 0x7) as u8;
         let rm = ((op >> 3) & 0x7) as u8;
-        let amount = ((op >> 6) & 0x1F) as u8;
+        let raw = ((op >> 6) & 0x1F) as u8;
         let kind = match op & 0x1800 {
             0x0000 => ShiftImm::Lsl,
             0x0800 => ShiftImm::Lsr,
             0x1000 => ShiftImm::Asr,
             _ => return Err(err()),
+        };
+        // ARMv6-M/v7-M/v8-M DecodeImmShift: imm5 == 0 encodes #32 for LSR/ASR.
+        let amount = if raw == 0 && matches!(kind, ShiftImm::Lsr | ShiftImm::Asr) {
+            32
+        } else {
+            raw
         };
         return Ok(Inst16::ShiftImm {
             rd,
@@ -850,6 +856,26 @@ mod tests {
                 rm: 4,
                 kind: ShiftImm::Lsl,
                 amount: 2
+            })
+        );
+        // lsrs r0, r1, #32 (encoded imm5 = 0 -> 0x0808)
+        assert_eq!(
+            decode16(0x0808),
+            Ok(Inst16::ShiftImm {
+                rd: 0,
+                rm: 1,
+                kind: ShiftImm::Lsr,
+                amount: 32
+            })
+        );
+        // asrs r2, r3, #32 (encoded imm5 = 0 -> 0x101A)
+        assert_eq!(
+            decode16(0x101A),
+            Ok(Inst16::ShiftImm {
+                rd: 2,
+                rm: 3,
+                kind: ShiftImm::Asr,
+                amount: 32
             })
         );
     }

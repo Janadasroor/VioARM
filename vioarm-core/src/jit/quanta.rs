@@ -100,7 +100,13 @@ impl<M: PeripheralBus> Machine<M> {
     /// Propagates halts exactly as the stepper reports them.
     pub fn step_tb_block(&mut self, runner: &mut TbRunner) -> Result<Vec<u32>, HaltCause> {
         let start = self.core.regs.pc;
-        let Some(outcome) = runner.run_block(&mut self.core)? else {
+        // Single-block mode: temporarily disable chaining so `outcome.ops`
+        // strictly reflects one linear basic block starting at `start`.
+        let (saved_ops, saved_blocks) = runner.chain_budgets();
+        runner.set_chain_budgets(0, 0);
+        let res = runner.run_block(&mut self.core);
+        runner.set_chain_budgets(saved_ops, saved_blocks);
+        let Some(outcome) = res? else {
             self.step()?;
             return Ok(vec![start]);
         };
@@ -147,19 +153,25 @@ impl<M: PeripheralBus> Machine<M> {
         let mut ops = 0u64;
         let end = self.burst_tb(runner, max_ops, &mut ops);
         let errored = end.is_err();
+        let burst_cycles = self.core.cyccnt.wrapping_sub(start);
+        self.core.mem().tick_by(burst_cycles);
         // Boundary (E1/E5): one delivery max, skipped when halted and when
-        // an exception return still owes its restored instruction.
+        // an exception return still owes its restored instruction. Peripherals
+        // already ticked above so expiring timers fire on this boundary.
         if !errored {
             if std::mem::take(&mut self.core.just_returned) {
                 // The restored instruction runs first next quantum.
             } else if !self.core.sleeping {
                 if let Some(n) = self.scan_pending() {
                     self.deliver(n)?;
+                    let extra = self.core.cyccnt.wrapping_sub(start).wrapping_sub(burst_cycles);
+                    if extra > 0 {
+                        self.core.mem().tick_by(extra);
+                    }
                 }
             }
         }
         let cycles = self.core.cyccnt.wrapping_sub(start);
-        self.core.mem().tick_by(cycles);
         end.map(|end| QuantumOutcome { ops, cycles, end })
     }
 
@@ -176,20 +188,22 @@ impl<M: PeripheralBus> Machine<M> {
                 return Ok(QuantumEnd::Budget);
             }
             if self.core.sleeping {
-                match self.scan_pending() {
-                    // Woke: deliver and continue the burst (the entry is not
-                    // a retired op, so the budget does not advance — forward
-                    // progress is guaranteed by acknowledge consuming it).
-                    Some(n) => self.deliver(n)?,
-                    None => {
-                        // Naps one accurate sleeping cycle, mirroring
-                        // `run_instruction`'s asleep accounting (E3).
-                        self.core.cycles += 1;
-                        self.core.cyccnt += 1;
-                        return Ok(QuantumEnd::Sleep);
+                // ARMv7-M B1.5.18: any enabled pending exception wakes WFI/WFE
+                // even when masked by PRIMASK/FAULTMASK/BASEPRI; deliver only
+                // if unmasked.
+                let ipsr = self.core.ipsr;
+                if self.core.mem().next_exception(false, false, 0, ipsr).is_some() {
+                    self.core.sleeping = false;
+                    if let Some(n) = self.scan_pending() {
+                        self.deliver(n)?;
                     }
+                    continue;
                 }
-                continue;
+                // Naps one accurate sleeping cycle, mirroring
+                // `run_instruction`'s asleep accounting (E3).
+                self.core.cycles += 1;
+                self.core.cyccnt += 1;
+                return Ok(QuantumEnd::Sleep);
             }
             // Native chaining (P2-4) stops exactly at the remainder: the
             // quantum overshoot stays one entered block (same atomicity as

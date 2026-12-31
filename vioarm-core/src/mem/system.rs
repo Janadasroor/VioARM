@@ -237,6 +237,12 @@ impl<M: Bus> SystemMemory<M> {
         mem
     }
 
+    /// Return a clone of the `SCB`'s shared `FPCCR`/`FPCAR` state handle.
+    #[must_use]
+    pub fn fpu_ctx(&self) -> Arc<Mutex<FpuCtx>> {
+        self.scb.fpu_ctx()
+    }
+
     /// Switch the SCB's MPU to the `PMSAv8` (v8-M) model, banked per security
     /// state. The machine builder calls this for an `ARMv8-M` core.
     pub fn enable_pmsav8(&mut self) {
@@ -504,6 +510,7 @@ impl<M: Bus> SystemMemory<M> {
         self.active.fill(0);
         self.active_stack.clear();
         self.scb.reset();
+        self.config_epoch = self.config_epoch.wrapping_add(1);
         self.itm.reset();
         // Fractional timer phases are simulation bookkeeping, not silicon
         // state, but they restart with the clocks (the `RCC` device resets
@@ -523,6 +530,37 @@ impl<M: Bus> SystemMemory<M> {
         }
         if let Some(latch) = &self.watchdog {
             *latch.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        }
+        AnalogBusState::reset(&self.analog);
+        if let Some(mb) = &self.dma_mailbox {
+            mb.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        }
+        if let Some(mb) = &self.eth_mailbox {
+            let mut g = mb.lock().unwrap_or_else(|e| e.into_inner());
+            g.ops.clear();
+            g.results.clear();
+        }
+        if let Some(mb) = &self.fdcan_mailbox {
+            let mut g = mb.lock().unwrap_or_else(|e| e.into_inner());
+            g.reads.clear();
+            g.writes.clear();
+            g.results.clear();
+        }
+        if let Some(mb) = &self.dma2d_mailbox {
+            let mut g = mb.lock().unwrap_or_else(|e| e.into_inner());
+            g.reads.clear();
+            g.writes.clear();
+            g.results.clear();
+        }
+        if let Some(mb) = &self.udma_mailbox {
+            let mut g = mb.lock().unwrap_or_else(|e| e.into_inner());
+            g.ops.clear();
+            g.results.clear();
+        }
+        if let Some(mb) = &self.gpdma_lli_mailbox {
+            let mut g = mb.lock().unwrap_or_else(|e| e.into_inner());
+            g.reads.clear();
+            g.results.clear();
         }
     }
 
@@ -660,16 +698,35 @@ impl<M: Bus> SystemMemory<M> {
     }
 
     fn drain_dma_units(&mut self) {
-        let Some(mailbox) = &self.dma_mailbox else {
+        let Some(mailbox) = self.dma_mailbox.clone() else {
             return;
         };
-        let units = core::mem::take(&mut *mailbox.lock().unwrap_or_else(|e| e.into_inner()));
-        for (src, dst, len) in units {
-            for i in 0..len {
-                let Some(byte) = self.read(src.wrapping_add(u32::from(i))).ok() else {
+        // Bounded re-drain so chained PPI TEP/FORK units queued during drain fire in the same tick.
+        for _ in 0..4 {
+            let units = core::mem::take(&mut *mailbox.lock().unwrap_or_else(|e| e.into_inner()));
+            if units.is_empty() {
+                break;
+            }
+            for (src, dst, len) in units {
+                if len == 4 && (src & 3) == 0 && (dst & 3) == 0 {
+                    if let Ok(word) = self.read_word(src) {
+                        let _ = self.write_word(dst, word);
+                    }
                     continue;
-                };
-                let _ = self.write(dst.wrapping_add(u32::from(i)), byte);
+                } else if len == 2 && (src & 1) == 0 && (dst & 1) == 0 {
+                    if let Ok(half) = self.read_half(src) {
+                        let _ = self.write_half(dst, half);
+                    }
+                    continue;
+                }
+                for i in 0..len {
+                    let Ok(byte) = self.read(src.wrapping_add(u32::from(i))) else {
+                        break;
+                    };
+                    if self.write(dst.wrapping_add(u32::from(i)), byte).is_err() {
+                        break;
+                    }
+                }
             }
         }
     }
@@ -885,6 +942,11 @@ impl<M: Bus> SystemMemory<M> {
         basepri: u8,
         current_ipsr: u8,
     ) -> Option<u8> {
+        // NMI (exception 2, fixed priority -2) escapes PRIMASK/FAULTMASK/BASEPRI
+        // and preempts every configurable exception, but cannot preempt itself.
+        if self.scb.nmi_pending() && current_ipsr != 2 {
+            return Some(2);
+        }
         // PRIMASK and FAULTMASK block every configurable-priority exception we
         // model (only faults escape them).
         if primask || faultmask {
@@ -976,6 +1038,7 @@ impl<M: Bus> SystemMemory<M> {
     fn consume_exception(&mut self, n: u8) {
         self.active_stack.push(n);
         match n {
+            2 => self.scb.acknowledge_nmi(),
             4 => self.scb.acknowledge_memfault(),
             5 => self.scb.acknowledge_busfault(),
             6 => self.scb.acknowledge_usage_fault(),
@@ -1389,6 +1452,27 @@ impl<M: Bus> Bus for SystemMemory<M> {
                 return Ok(u32::from(bitband_bit(self.read(target)?, bit)));
             }
         }
+        if let Some(i) = self.route_device(addr) {
+            if self.route_device(addr.wrapping_add(1)) == Some(i)
+                && self.route_device(addr.wrapping_add(2)) == Some(i)
+                && self.route_device(addr.wrapping_add(3)) == Some(i)
+            {
+                let value = self.devices[i].read_u32(addr)?;
+                if self.hooks.has_read() || self.hooks.has_prd() {
+                    let name = self.devices[i].name();
+                    for (k, &b) in value.to_le_bytes().iter().enumerate() {
+                        let a = addr.wrapping_add(k as u32);
+                        if self.hooks.has_read() {
+                            self.hooks.fire_read(a, b);
+                        }
+                        if self.hooks.has_prd() {
+                            self.hooks.fire_peripheral(name, a, b, false);
+                        }
+                    }
+                }
+                return Ok(value);
+            }
+        }
         Ok(u32::from_le_bytes([
             self.read(addr)?,
             self.read(addr.wrapping_add(1))?,
@@ -1411,6 +1495,28 @@ impl<M: Bus> Bus for SystemMemory<M> {
                 return self.write(target, byte);
             }
         }
+        if let Some(i) = self.route_device(addr) {
+            if self.route_device(addr.wrapping_add(1)) == Some(i)
+                && self.route_device(addr.wrapping_add(2)) == Some(i)
+                && self.route_device(addr.wrapping_add(3)) == Some(i)
+            {
+                self.devices[i].write_u32(addr, val)?;
+                self.write_epoch = self.write_epoch.wrapping_add(1);
+                if self.hooks.has_write() || self.hooks.has_pwr() {
+                    let name = self.devices[i].name();
+                    for (k, &b) in val.to_le_bytes().iter().enumerate() {
+                        let a = addr.wrapping_add(k as u32);
+                        if self.hooks.has_write() {
+                            self.hooks.fire_write(a, b);
+                        }
+                        if self.hooks.has_pwr() {
+                            self.hooks.fire_peripheral(name, a, b, true);
+                        }
+                    }
+                }
+                return Ok(());
+            }
+        }
         let [b0, b1, b2, b3] = val.to_le_bytes();
         self.write(addr, b0)?;
         self.write(addr.wrapping_add(1), b1)?;
@@ -1423,6 +1529,24 @@ impl<M: Bus> Bus for SystemMemory<M> {
         if let Some((target, bit)) = bitband_target(addr) {
             if !self.directly_mapped(addr) {
                 return Ok(u16::from(bitband_bit(self.read(target)?, bit)));
+            }
+        }
+        if let Some(i) = self.route_device(addr) {
+            if self.route_device(addr.wrapping_add(1)) == Some(i) {
+                let value = self.devices[i].read_u16(addr)?;
+                if self.hooks.has_read() || self.hooks.has_prd() {
+                    let name = self.devices[i].name();
+                    for (k, &b) in value.to_le_bytes().iter().enumerate() {
+                        let a = addr.wrapping_add(k as u32);
+                        if self.hooks.has_read() {
+                            self.hooks.fire_read(a, b);
+                        }
+                        if self.hooks.has_prd() {
+                            self.hooks.fire_peripheral(name, a, b, false);
+                        }
+                    }
+                }
+                return Ok(value);
             }
         }
         Ok(u16::from_le_bytes([
@@ -1442,6 +1566,25 @@ impl<M: Bus> Bus for SystemMemory<M> {
                     byte &= !(1 << bit);
                 }
                 return self.write(target, byte);
+            }
+        }
+        if let Some(i) = self.route_device(addr) {
+            if self.route_device(addr.wrapping_add(1)) == Some(i) {
+                self.devices[i].write_u16(addr, val)?;
+                self.write_epoch = self.write_epoch.wrapping_add(1);
+                if self.hooks.has_write() || self.hooks.has_pwr() {
+                    let name = self.devices[i].name();
+                    for (k, &b) in val.to_le_bytes().iter().enumerate() {
+                        let a = addr.wrapping_add(k as u32);
+                        if self.hooks.has_write() {
+                            self.hooks.fire_write(a, b);
+                        }
+                        if self.hooks.has_pwr() {
+                            self.hooks.fire_peripheral(name, a, b, true);
+                        }
+                    }
+                }
+                return Ok(());
             }
         }
         let [lo, hi] = val.to_le_bytes();
@@ -1467,17 +1610,24 @@ impl<M: Bus> Bus for SystemMemory<M> {
     /// flash region with its erase-on-read and program semantics) is
     /// `Indirect`, forcing a side exit to the interpreter.
     fn translate(&mut self, addr: u32, _access: MpuAccess) -> DataTranslate {
-        // Bit-band aliases need read-modify-write semantics: never mapped
-        // (unless directly serviced, which wins — see `directly_mapped`).
-        if bitband_target(addr).is_some() && !self.directly_mapped(addr) {
+        // Whole-page check: JIT TLB entries claim `[page_base, page_base + 0x1000)`,
+        // so reject if any indirect/MMIO/bitband/gated range overlaps the page.
+        let page_base = addr & !0xFFF;
+        let page_end = page_base.saturating_add(0xFFF);
+        let overlaps = |r: &Region| {
+            r.len > 0 && r.base <= page_end && r.base.saturating_add(r.len - 1) >= page_base
+        };
+        if (bitband_target(page_base).is_some() || bitband_target(page_end).is_some())
+            && !(self.directly_mapped(page_base) && self.directly_mapped(page_end))
+        {
             return DataTranslate::Indirect;
         }
-        if self.route_device(addr).is_some() {
+        if self.devices.iter().any(|d| d.ranges().iter().any(overlaps)) {
             return DataTranslate::Indirect;
         }
-        if self.scb.ranges().iter().any(|r| r.contains(addr))
-            || self.nvic.ranges().iter().any(|r| r.contains(addr))
-            || self.itm.ranges().iter().any(|r| r.contains(addr))
+        if self.scb.ranges().iter().any(overlaps)
+            || self.nvic.ranges().iter().any(overlaps)
+            || self.itm.ranges().iter().any(overlaps)
         {
             return DataTranslate::Indirect;
         }
@@ -1485,21 +1635,14 @@ impl<M: Bus> Bus for SystemMemory<M> {
         // enabled window is plain backing flash (mirrors `read_backing`).
         for gate in [&self.qspi, &self.qspi2].into_iter().flatten() {
             let guard = gate.lock().unwrap_or_else(|e| e.into_inner());
-            if guard.region.contains(addr) {
-                if !guard.enabled {
-                    return DataTranslate::Indirect;
-                }
-                break;
+            if overlaps(&guard.region) && !guard.enabled {
+                return DataTranslate::Indirect;
             }
         }
         // The gated flash region reads through erase handling and writes
         // through program gating: never directly mapped.
         if let Some(g) = &self.flash {
-            if g.lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .region
-                .contains(addr)
-            {
+            if overlaps(&g.lock().unwrap_or_else(|e| e.into_inner()).region) {
                 return DataTranslate::Indirect;
             }
         }
@@ -1600,6 +1743,10 @@ impl<M: Bus> PeripheralBus for SystemMemory<M> {
 
     fn mpu_check(&mut self, addr: u32, access: MpuAccess, privileged: bool, exception: u8) -> bool {
         self.scb.mpu_check(addr, access, privileged, exception)
+    }
+
+    fn mpu_page_uniform(&self, page_base: u32) -> bool {
+        self.scb.mpu_page_uniform(page_base)
     }
 
     fn config_epoch(&self) -> Option<u64> {

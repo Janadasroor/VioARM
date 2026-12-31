@@ -258,6 +258,7 @@ impl<M: PeripheralBus> Fabric<M> {
         self.pump_can();
         self.pump_radio();
         self.pump_spi();
+        self.pump_analog();
         outcomes
     }
 

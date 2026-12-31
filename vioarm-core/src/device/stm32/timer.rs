@@ -59,7 +59,10 @@ const BKE: u32 = 1 << 12;
 
 /// `CEN` bit in `CR1`.
 const CEN: u32 = 1 << 0;
+const UDIS: u32 = 1 << 1;
 const OPM: u32 = 1 << 3;
+const DIR: u32 = 1 << 4;
+const CMS_MASK: u32 = 0x3 << 5;
 /// `UIF` bit in `SR` / `UG` bit in `EGR` / `UIE` bit in `DIER`.
 const UIF: u32 = 1 << 0;
 const UIE: u32 = 1 << 0;
@@ -153,10 +156,36 @@ impl TimerBehavior {
     /// One external-clock step: advance `CNT` past `ARR` into an update
     /// event (shared by the prescaler path and the bus edge path).
     fn step_count(&mut self, view: &mut Registers<&mut [u32]>) {
+        let cr1 = view.get(CR1);
         let arr = view.get(ARR) & self.width_mask;
         let cnt = view.get(CNT) & self.width_mask;
-        let overflow = cnt >= arr;
-        let next = if overflow { 0 } else { cnt + 1 };
+        let cms = (cr1 & CMS_MASK) >> 5;
+        let down = cr1 & DIR != 0;
+        let (next, overflow) = if cms != 0 {
+            if !down {
+                if cnt >= arr {
+                    view.set(CR1, cr1 | DIR);
+                    (arr.saturating_sub(1), true)
+                } else {
+                    (cnt + 1, false)
+                }
+            } else if cnt == 0 {
+                view.set(CR1, cr1 & !DIR);
+                (if arr > 0 { 1 } else { 0 }, true)
+            } else {
+                (cnt - 1, false)
+            }
+        } else if down {
+            if cnt == 0 {
+                (arr, true)
+            } else {
+                (cnt - 1, false)
+            }
+        } else if cnt >= arr {
+            (0, true)
+        } else {
+            (cnt + 1, false)
+        };
         if overflow {
             let fire_update = if let Some(rcr) = view.try_get(RCR) {
                 if self.rep_cnt > 0 {
@@ -169,7 +198,7 @@ impl TimerBehavior {
             } else {
                 true
             };
-            if fire_update {
+            if fire_update && view.get(CR1) & UDIS == 0 {
                 view.set(SR, view.get(SR) | UIF);
                 if view.get(CR1) & OPM != 0 {
                     view.set(CR1, view.get(CR1) & !CEN);
@@ -435,96 +464,81 @@ impl TimerBehavior {
         if ccer & en_bit == 0 {
             return;
         }
+        let pol_bit = match ch {
+            0 => 1u32 << 1,
+            1 => 1u32 << 5,
+            2 => 1u32 << 9,
+            _ => 1u32 << 13,
+        };
+        let active_low = ccer & pol_bit != 0;
         let ccr_masked = ccr & self.width_mask;
+        let cr1 = view.get(CR1);
+        let cms = (cr1 & CMS_MASK) >> 5;
+        let down = cr1 & DIR != 0;
+        // RM0008/RM0090: CMS=1 sets CCxIF only when counting down; CMS=2 only when up.
+        let ccif_allowed = match cms {
+            1 => down,
+            2 => !down,
+            _ => true,
+        };
+        let flag = match ch {
+            0 => CC1IF,
+            1 => CC2IF,
+            2 => CC3IF,
+            _ => CC4IF,
+        };
         // For PWM modes we update output every tick, otherwise on match.
         match ocm {
             6 => {
                 // PWM1: active while CNT < CCR
-                self.output[ch] = next < ccr_masked;
-                if next == ccr_masked {
-                    // Also set flag on match for interrupt.
-                    let flag = match ch {
-                        0 => CC1IF,
-                        1 => CC2IF,
-                        2 => CC3IF,
-                        _ => CC4IF,
-                    };
+                self.output[ch] = (next < ccr_masked) ^ active_low;
+                if next == ccr_masked && ccif_allowed {
                     view.set(SR, view.get(SR) | flag);
                 }
             }
             7 => {
                 // PWM2: inactive while CNT < CCR (inverted)
-                self.output[ch] = next >= ccr_masked;
-                if next == ccr_masked {
-                    let flag = match ch {
-                        0 => CC1IF,
-                        1 => CC2IF,
-                        2 => CC3IF,
-                        _ => CC4IF,
-                    };
+                self.output[ch] = (next >= ccr_masked) ^ active_low;
+                if next == ccr_masked && ccif_allowed {
                     view.set(SR, view.get(SR) | flag);
                 }
             }
             0 => {
                 // Frozen: no output change, but still set flag on match.
-                if next == ccr_masked {
-                    let flag = match ch {
-                        0 => CC1IF,
-                        1 => CC2IF,
-                        2 => CC3IF,
-                        _ => CC4IF,
-                    };
+                if next == ccr_masked && ccif_allowed {
                     view.set(SR, view.get(SR) | flag);
                 }
             }
             1 => {
                 // Active on match
                 if next == ccr_masked {
-                    self.output[ch] = true;
-                    let flag = match ch {
-                        0 => CC1IF,
-                        1 => CC2IF,
-                        2 => CC3IF,
-                        _ => CC4IF,
-                    };
-                    view.set(SR, view.get(SR) | flag);
+                    self.output[ch] = !active_low;
+                    if ccif_allowed {
+                        view.set(SR, view.get(SR) | flag);
+                    }
                 }
             }
             2 => {
                 // Inactive on match
                 if next == ccr_masked {
-                    self.output[ch] = false;
-                    let flag = match ch {
-                        0 => CC1IF,
-                        1 => CC2IF,
-                        2 => CC3IF,
-                        _ => CC4IF,
-                    };
-                    view.set(SR, view.get(SR) | flag);
+                    self.output[ch] = active_low;
+                    if ccif_allowed {
+                        view.set(SR, view.get(SR) | flag);
+                    }
                 }
             }
             3 => {
                 // Toggle on match
                 if next == ccr_masked {
                     self.output[ch] = !self.output[ch];
-                    let flag = match ch {
-                        0 => CC1IF,
-                        1 => CC2IF,
-                        2 => CC3IF,
-                        _ => CC4IF,
-                    };
-                    view.set(SR, view.get(SR) | flag);
+                    if ccif_allowed {
+                        view.set(SR, view.get(SR) | flag);
+                    }
                 }
             }
             _ => {
                 // Reserved 100,101: treat as frozen but set flag.
-                if next == ccr_masked {
-                    let flag = match ch {
-                        0 => CC1IF,
-                        1 => CC2IF,
-                        2 => CC3IF,
-                        _ => CC4IF,
-                    };
+                if next == ccr_masked && ccif_allowed {
                     view.set(SR, view.get(SR) | flag);
                 }
             }
@@ -577,11 +591,8 @@ impl Behavior for TimerBehavior {
                 if cr1 & ((1 << 2) | (1 << 1)) == 0 {
                     view.set(SR, view.get(SR) | UIF);
                 }
-                // OPM: if set, UG also clears CEN? On silicon update event
-                // clears CEN when OPM=1. For UG we also handle.
-                if view.get(CR1) & OPM != 0 {
-                    view.set(CR1, view.get(CR1) & !CEN);
-                }
+                // RM0008 §15.3.10: software EGR.UG does not clear CR1.CEN in OPM;
+                // only counter overflow/underflow stops a one-pulse timer.
                 if view.get(DIER) & UDE != 0 {
                     if let Some((reqs, ctrl, ch)) = self.dma_update.as_ref() {
                         let reqs = Arc::clone(reqs);
@@ -642,6 +653,12 @@ impl Behavior for TimerBehavior {
                     }
                 }
             }
+        }
+        if offset == SR {
+            // STM32 TIMx_SR is rc_w0: writing 0 clears a flag, writing 1 leaves it unchanged.
+            let old = view.get(SR);
+            let merged = view.merged(SR, val, shift);
+            return old & merged;
         }
         let word = view.merged(offset, val, shift);
         match offset {
@@ -748,7 +765,7 @@ impl Behavior for TimerBehavior {
             if view.get(SMCR) & 0x7 == 0b100 {
                 // Hall-sensor / reset mode: a rising TI1 edge captures the
                 // counter into CCR1 and clears it (RM0008 §17.3.14).
-                if (prev >> 2) & 1 == 0 && ti1 {
+                if (prev & 1) == 0 && ti1 {
                     let cnt = view.get(CNT);
                     if view.try_get(CCR1).is_some() {
                         view.set(CCR1, cnt);
@@ -1871,5 +1888,39 @@ mod tests {
         t.drive_inputs(0b10);
         t.tick(1);
         assert_eq!(read_word(&mut t, BASE + 0x24), 2, "digital TI ignored");
+    }
+
+    #[test]
+    fn center_aligned_cms_gates_cc1if_by_direction() {
+        use super::{CC1E, CC1IF};
+        // CMS=1 (down-counting only): match on up-count must NOT set CC1IF; down-count MUST.
+        let mut t = Timer::tim2();
+        write_word(&mut t, BASE + 0x2C, 4); // ARR = 4
+        write_word(&mut t, BASE + 0x34, 2); // CCR1 = 2
+        write_word(&mut t, BASE + 0x18, 6 << 4); // CCMR1: PWM1 on CH1
+        write_word(&mut t, BASE + 0x20, CC1E); // CCER: enable CH1
+        write_word(&mut t, BASE, CEN | (1 << 5)); // CR1: CEN | CMS=1
+        // Up: 0 -> 1 -> 2 (match while counting up)
+        t.tick(2);
+        assert_eq!(read_word(&mut t, BASE + 0x24), 2);
+        assert_eq!(read_word(&mut t, BASE + 0x10) & CC1IF, 0, "CMS=1 ignores up-count match");
+        // Continue to peak 4 -> 3 -> 2 (match while counting down)
+        t.tick(4);
+        assert_eq!(read_word(&mut t, BASE + 0x24), 2);
+        assert_ne!(read_word(&mut t, BASE + 0x10) & CC1IF, 0, "CMS=1 sets CC1IF on down-count");
+
+        // CMS=2 (up-counting only): match on up-count MUST set CC1IF; down-count must NOT.
+        let mut t2 = Timer::tim2();
+        write_word(&mut t2, BASE + 0x2C, 4);
+        write_word(&mut t2, BASE + 0x34, 2);
+        write_word(&mut t2, BASE + 0x18, 6 << 4);
+        write_word(&mut t2, BASE + 0x20, CC1E);
+        write_word(&mut t2, BASE, CEN | (2 << 5)); // CR1: CEN | CMS=2
+        t2.tick(2);
+        assert_ne!(read_word(&mut t2, BASE + 0x10) & CC1IF, 0, "CMS=2 sets CC1IF on up-count");
+        write_word(&mut t2, BASE + 0x10, 0); // clear SR
+        t2.tick(4);
+        assert_eq!(read_word(&mut t2, BASE + 0x24), 2);
+        assert_eq!(read_word(&mut t2, BASE + 0x10) & CC1IF, 0, "CMS=2 ignores down-count match");
     }
 }

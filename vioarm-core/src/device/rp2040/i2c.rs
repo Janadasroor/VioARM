@@ -246,8 +246,17 @@ impl DwI2c {
     pub fn for_device<D: Device>(svd_name: &'static str) -> Self {
         let def = D::peripheral(svd_name).expect("RP2040 I2C missing in SVD");
         let name = if svd_name == "I2C0" { "i2c0" } else { "i2c1" };
+        let is_rp2350 = D::peripheral("PIO2").is_some();
+        let fallback_irq = match (is_rp2350, svd_name) {
+            (false, "I2C0") => Some(16 + 23),
+            (false, "I2C1") => Some(16 + 24),
+            (true, "I2C0") => Some(16 + 36),
+            (true, "I2C1") => Some(16 + 37),
+            _ => None,
+        };
+        let exc = def.irqs.first().map(|irq| 16 + irq.number).or(fallback_irq);
         Self {
-            inner: AtomicRegisterFile::new(def, DwI2cBehavior::default()),
+            inner: AtomicRegisterFile::new(def, DwI2cBehavior::default()).with_exception(exc),
             name,
             latched_rx: 0,
         }

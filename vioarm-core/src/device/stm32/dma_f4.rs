@@ -438,10 +438,16 @@ impl Behavior for DmaF4Behavior {
             };
             // `DIR` selects the copy direction: `00` peripheral→memory,
             // `01` memory→peripheral, `10` memory-to-memory.
+            // In double-buffer mode (`DBM=1`), `CT=1` selects `SM1AR` as the active memory target.
+            let active_mar = if cr_word & DBM != 0 && cr_word & CT != 0 {
+                cr + SM1AR
+            } else {
+                cr + SM0AR
+            };
             let (mut src, mut dst) = match dir {
-                0 => (view.get(cr + SPAR), view.get(cr + SM0AR)),
-                1 => (view.get(cr + SM0AR), view.get(cr + SPAR)),
-                _ => (view.get(cr + SPAR), view.get(cr + SM0AR)),
+                0 => (view.get(cr + SPAR), view.get(active_mar)),
+                1 => (view.get(active_mar), view.get(cr + SPAR)),
+                _ => (view.get(cr + SPAR), view.get(active_mar)),
             };
             let src_inc = if dir == 1 { minc } else { pinc };
             let dst_inc = if dir == 1 { pinc } else { minc };
@@ -464,9 +470,10 @@ impl Behavior for DmaF4Behavior {
             } else {
                 ndt
             };
+            let xfer_len = unit.min(step);
             let mut units = Vec::with_capacity(chunk as usize);
             for _ in 0..chunk {
-                units.push((src, dst, unit));
+                units.push((src, dst, xfer_len));
                 if src_inc {
                     src = src.wrapping_add(u32::from(src_step));
                 }
@@ -488,7 +495,7 @@ impl Behavior for DmaF4Behavior {
             // when the FIFO holds it.
             if dir == 1 {
                 if minc {
-                    view.set(cr + SM0AR, src);
+                    view.set(active_mar, src);
                 }
                 if pinc {
                     view.set(cr + SPAR, dst);
@@ -498,14 +505,15 @@ impl Behavior for DmaF4Behavior {
                     view.set(cr + SPAR, src);
                 }
                 if minc {
-                    view.set(cr + SM0AR, dst);
+                    view.set(active_mar, dst);
                 }
             }
             view.set(cr + SNDTR, remain);
-            // Half-transfer: `NDTR` just reached half the programmed count
+            // Half-transfer: `NDTR` crossed or reached half the programmed count
             // (`ndt0 >= 2`, so single-item transfers only complete).
             let ndt0 = u32::from(self.period.get(stream as usize).map_or(0, |p| p.ndt0));
-            if ndt0 >= 2 && remain == ndt0 / 2 {
+            let half = ndt0 / 2;
+            if ndt0 >= 2 && ndt > half && remain <= half {
                 let isr = stream_isr(s);
                 view.set(isr, view.get(isr) | htif_bit(s));
             }
@@ -555,18 +563,12 @@ impl Behavior for DmaF4Behavior {
                         let mut active = view.get(cr);
                         if to_m1 {
                             active |= CT;
+                            view.set(cr + SM1AR, self.m1ar0[stream as usize]);
                         } else {
                             active &= !CT;
+                            view.set(cr + SM0AR, p.cmar0);
                         }
                         view.set(cr, active);
-                        view.set(
-                            cr + SM0AR,
-                            if to_m1 {
-                                self.m1ar0[stream as usize]
-                            } else {
-                                p.cmar0
-                            },
-                        );
                     } else {
                         view.set(cr + SM0AR, p.cmar0);
                     }

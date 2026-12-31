@@ -647,6 +647,19 @@ pub enum Inst32 {
         /// Rotation amount.
         rot: u8,
     },
+    /// FPv5 conditional floating-point select (`VSEL{EQ,VS,GE,GT}.F32/.F64`).
+    VfpSel {
+        /// Condition code: `0=EQ`, `1=VS`, `2=GE`, `3=GT`.
+        cc: u8,
+        /// Destination FP register.
+        vd: u8,
+        /// Selected when condition holds.
+        vn: u8,
+        /// Selected when condition fails.
+        vm: u8,
+        /// Double precision (`D` registers) vs single (`S` registers).
+        is_dp: bool,
+    },
     /// VFP three-operand arithmetic. `is_dp` selects `D` (double, FPv5)
     /// vs `S` (single) registers; `op` selects the operation.
     Vfp3 {
@@ -1358,6 +1371,9 @@ pub fn decode32_v8m_mainline(hi: u16, lo: u16) -> Result<Inst32, DecodeError> {
     if hi == 0xE97F && lo == 0xE97F {
         return Ok(Inst32::Sg);
     }
+    if let Some(result) = decode_vfp_sel(hi, lo, false) {
+        return result;
+    }
     match decode32_v7m(hi, lo) {
         Ok(inst) => Ok(inst),
         Err(_) => decode_lda_stl(hi, lo).unwrap_or_else(|| Err(err_for(hi))),
@@ -2018,7 +2034,7 @@ const fn decode_tbranch(hi: u16, lo: u16) -> Option<Result<Inst32, DecodeError>>
     let half = match lo & 0xFFF0 {
         0xF000 => false,
         0xF010 => true,
-        _ => return Some(Err(err_for(hi))),
+        _ => return None,
     };
     let rm = (lo & 0xF) as u8;
     Some(Ok(Inst32::TblBranch { rn, rm, half }))
@@ -2661,6 +2677,10 @@ fn decode_vfp_mov64_ldm(hi: u16, lo: u16, w: u32) -> Option<Result<Inst32, Decod
     if hi & 0x0FE0 == 0x0C40 && lo & 0x0FD0 == 0x0A10 {
         let to_gp = (w >> 20) & 1 == 1;
         let vm = vm_sp(w);
+        if vm >= 31 {
+            // Two-single-register VMOV accesses Sm and S(m+1); S32 does not exist.
+            return Some(Err(err_for(hi)));
+        }
         return Some(Ok(Inst32::VfpMov64 {
             to_gp,
             vm,
@@ -2833,7 +2853,35 @@ fn decode_vfp_dp(hi: u16, lo: u16, w: u32) -> Option<Result<Inst32, DecodeError>
     }
 }
 
+/// Decode FPv5 `VSEL{EQ,VS,GE,GT}.F32/.F64` (`1111 1110 0 D cc Vn | Vd 101 sz N 0 M 0 Vm`).
+fn decode_vfp_sel(hi: u16, lo: u16, allow_dp: bool) -> Option<Result<Inst32, DecodeError>> {
+    if hi & 0xFF80 != 0xFE00 || lo & 0x0E50 != 0x0A00 {
+        return None;
+    }
+    let w = (u32::from(hi) << 16) | u32::from(lo);
+    let is_dp = ((lo >> 8) & 1) != 0;
+    if is_dp && !allow_dp {
+        return Some(Err(err_for(hi)));
+    }
+    let cc = ((hi >> 4) & 3) as u8;
+    let (vd, vn, vm) = if is_dp {
+        let d = vd_dp(w);
+        let n = ((((w >> 7) & 1) << 4) | ((w >> 16) & 0xF)) as u8;
+        let m = vm_dp(w);
+        if d >= 16 || n >= 16 || m >= 16 {
+            return Some(Err(err_for(hi)));
+        }
+        (d, n, m)
+    } else {
+        (vd_sp(w), vn_sp(w), vm_sp(w))
+    };
+    Some(Ok(Inst32::VfpSel { cc, vd, vn, vm, is_dp }))
+}
+
 fn decode_vfp_v7em(hi: u16, lo: u16) -> Option<Result<Inst32, DecodeError>> {
+    if let Some(res) = decode_vfp_sel(hi, lo, true) {
+        return Some(res);
+    }
     if hi & 0xFC00 != 0xEC00 || hi & 0x0F00 == 0x0F00 {
         return None;
     }

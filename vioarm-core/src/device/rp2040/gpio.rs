@@ -58,6 +58,10 @@ pub struct Rp2040GpioState {
     pub pio1_out: u32,
     /// Live PIO1 output enables (`GP0..GP29`), driven when `FUNCSEL == 7`.
     pub pio1_oe: u32,
+    /// Live PIO2 output levels (`GP0..GP29`, RP2350), driven when `FUNCSEL == 8`.
+    pub pio2_out: u32,
+    /// Live PIO2 output enables (`GP0..GP29`, RP2350), driven when `FUNCSEL == 8`.
+    pub pio2_oe: u32,
     /// Per-pin `IO_BANK0.GPIO{n}_CTRL[4:0]` (`FUNCSEL`), reset to `31` (NULL).
     pub funcsel: [u8; NUM_GPIOS],
     /// Per-pin `OUTOVER` (`GPIO{n}_CTRL[9:8]`): 0=norm, 1=inv, 2=low, 3=high.
@@ -66,8 +70,10 @@ pub struct Rp2040GpioState {
     pub oeover: [u8; NUM_GPIOS],
     /// Per-pin `INOVER` (`GPIO{n}_CTRL[17:16]`): 0=norm, 1=inv, 2=low, 3=high.
     pub inover: [u8; NUM_GPIOS],
-    /// Per-pin `PADS_BANK0.GPIO{n}` control word, reset to `0x56`.
+    /// Per-pin `PADS_BANK0.GPIO{n}` control word (`0x56` on RP2040, `0x116` on RP2350).
     pub pad_ctrl: [u32; NUM_GPIOS],
+    /// Power-on reset value for `pad_ctrl` (`0x56` on RP2040, `0x116` on RP2350).
+    pub pad_reset: u32,
     /// Raw interrupt latches (`INTR0..3`), 4 bits per GPIO:
     /// `[0]=LEVEL_LOW, [1]=LEVEL_HIGH, [2]=EDGE_LOW, [3]=EDGE_HIGH`.
     pub intr: [u32; 4],
@@ -98,11 +104,14 @@ impl Rp2040GpioState {
             pio0_oe: 0,
             pio1_out: 0,
             pio1_oe: 0,
+            pio2_out: 0,
+            pio2_oe: 0,
             funcsel: [FUNCSEL_NULL; NUM_GPIOS],
             outover: [0; NUM_GPIOS],
             oeover: [0; NUM_GPIOS],
             inover: [0; NUM_GPIOS],
             pad_ctrl: [PAD_RESET; NUM_GPIOS],
+            pad_reset: PAD_RESET,
             intr: [0; 4],
             inte: [0; 4],
             intf: [0; 4],
@@ -118,7 +127,10 @@ impl Rp2040GpioState {
 
     /// Reset all GPIO state back to power-on defaults.
     pub fn reset(&mut self) {
+        let pad_reset = self.pad_reset;
         *self = Self::new();
+        self.pad_reset = pad_reset;
+        self.pad_ctrl = [pad_reset; NUM_GPIOS];
     }
 
     fn apply_override(val: bool, over: u8) -> bool {
@@ -142,6 +154,7 @@ impl Rp2040GpioState {
             FUNCSEL_SIO => (self.gpio_oe & bit) != 0,
             6 => (self.pio0_oe & bit) != 0,
             7 => (self.pio1_oe & bit) != 0,
+            8 => (self.pio2_oe & bit) != 0,
             _ => false,
         };
         Self::apply_override(oe_from_peri, self.oeover[pin])
@@ -155,6 +168,7 @@ impl Rp2040GpioState {
             FUNCSEL_SIO => (self.gpio_out & bit) != 0,
             6 => (self.pio0_out & bit) != 0,
             7 => (self.pio1_out & bit) != 0,
+            8 => (self.pio2_out & bit) != 0,
             _ => false,
         };
         Self::apply_override(out_from_peri, self.outover[pin])
@@ -373,29 +387,27 @@ impl Interp {
         let (sm0, ov0) = Self::shift_mask(in0, c0);
         let (sm1, ov1) = Self::shift_mask(in1, c1);
 
-        let r0 = if !is_interp1 && (c0 & (1 << 21)) != 0 {
-            // INTERP0 BLEND mode on lane 0: lane0 returns shifted accum0 + base0
-            if (c0 & (1 << 18)) != 0 {
-                sm0
-            } else {
-                sm0.wrapping_add(self.base[0])
-            }
+        let blend = !is_interp1 && (c0 & (1 << 21)) != 0;
+        let lane0_in = if (c0 & (1 << 18)) != 0 { in0 } else { sm0 };
+        let lane1_in = if (c1 & (1 << 18)) != 0 { in1 } else { sm1 };
+
+        let r0 = if blend {
+            // RP2040 Datasheet §2.3.1.6: in BLEND mode lane 0 outputs sm0/in0 directly (no BASE0 add).
+            lane0_in
         } else if is_interp1 && (c0 & (1 << 22)) != 0 {
-            // INTERP1 CLAMP mode on lane 0: clamp sm0 to [base0, base1]
+            // INTERP1 CLAMP mode on lane 0: clamp lane0_in to [base0, base1]
             if (c0 & (1 << 15)) != 0 {
-                (sm0 as i32).clamp(self.base[0] as i32, self.base[1] as i32) as u32
+                (lane0_in as i32).clamp(self.base[0] as i32, self.base[1] as i32) as u32
             } else {
-                sm0.clamp(self.base[0], self.base[1])
+                lane0_in.clamp(self.base[0], self.base[1])
             }
-        } else if (c0 & (1 << 18)) != 0 {
-            sm0
         } else {
-            sm0.wrapping_add(self.base[0])
+            lane0_in.wrapping_add(self.base[0])
         };
 
-        let r1 = if !is_interp1 && (c0 & (1 << 21)) != 0 {
-            // INTERP0 BLEND mode on lane 1: base0 + ((alpha * (base1 - base0)) >> 8)
-            let alpha = sm0 & 0xFF;
+        let r1 = if blend {
+            // RP2040 Datasheet §2.3.1.6: alpha comes from lane 1 (sm1 & 0xFF).
+            let alpha = sm1 & 0xFF;
             if (c1 & (1 << 15)) != 0 {
                 let b0 = self.base[0] as i32;
                 let b1 = self.base[1] as i32;
@@ -407,13 +419,16 @@ impl Interp {
                 let diff = b1.wrapping_sub(b0) as i64;
                 (b0 as i64 + ((i64::from(alpha) * diff) >> 8)) as u32
             }
-        } else if (c1 & (1 << 18)) != 0 {
-            sm1
         } else {
-            sm1.wrapping_add(self.base[1])
+            lane1_in.wrapping_add(self.base[1])
         };
 
-        let full = sm0.wrapping_add(sm1).wrapping_add(self.base[2]);
+        let full = if blend {
+            // In BLEND mode, FULL = BASE2 + sm0 (lane 1 drives blend alpha instead).
+            sm0.wrapping_add(self.base[2])
+        } else {
+            sm0.wrapping_add(sm1).wrapping_add(self.base[2])
+        };
         (r0, r1, full, ov0, ov1)
     }
 
@@ -449,6 +464,7 @@ pub struct Sio {
 #[derive(Debug)]
 struct SioBehavior {
     state: Arc<Mutex<Rp2040GpioState>>,
+    is_rp2350: bool,
     spinlocks: u32,
     div_signed: bool,
     div_dividend: u32,
@@ -504,7 +520,24 @@ impl Behavior for SioBehavior {
     ) -> u32 {
         let lane = u32::from(val) << shift;
         let lane_mask = 0xFFu32 << shift;
-        match offset {
+        // Map RP2350 SIO GPIO offsets (interleaved GPIO_HI_*) onto canonical RP2040 slots.
+        let eff_off = if self.is_rp2350 {
+            match offset {
+                0x018 => SIO_GPIO_OUT_SET,
+                0x020 => SIO_GPIO_OUT_CLR,
+                0x028 => SIO_GPIO_OUT_XOR,
+                0x030 => SIO_GPIO_OE,
+                0x038 => SIO_GPIO_OE_SET,
+                0x040 => SIO_GPIO_OE_CLR,
+                0x048 => SIO_GPIO_OE_XOR,
+                0x014 | 0x01C | 0x024 | 0x02C | 0x034 | 0x03C | 0x044 | 0x04C => 0xFFFF_FFFF, // GPIO_HI_* ignored for GP0..29
+                0x060..=0x078 => 0xFFFF_FFFF, // DIV_* removed on RP2350
+                _ => offset,
+            }
+        } else {
+            offset
+        };
+        match eff_off {
             SIO_GPIO_OUT => {
                 let mut st = self.state.lock().unwrap();
                 st.gpio_out = ((st.gpio_out & !lane_mask) | lane) & GPIO_MASK;
@@ -657,15 +690,17 @@ impl Behavior for SioBehavior {
             SIO_CPUID => 0,
             SIO_GPIO_IN => self.state.lock().unwrap().gpio_in_word(),
             SIO_GPIO_OUT => self.state.lock().unwrap().gpio_out,
-            SIO_GPIO_OE => self.state.lock().unwrap().gpio_oe,
+            off if off == (if self.is_rp2350 { 0x030 } else { SIO_GPIO_OE }) => {
+                self.state.lock().unwrap().gpio_oe
+            }
             SIO_FIFO_ST => 0x0000_0002, // RDY=1 (TX FIFO ready), VLD=0
             SIO_SPINLOCK_ST => self.spinlocks,
-            SIO_DIV_QUOTIENT => {
+            SIO_DIV_QUOTIENT if !self.is_rp2350 => {
                 self.div_dirty = false;
                 self.div_quotient
             }
-            SIO_DIV_REMAINDER => self.div_remainder,
-            SIO_DIV_CSR => 1u32 | (u32::from(self.div_dirty) << 1), // READY=1
+            SIO_DIV_REMAINDER if !self.is_rp2350 => self.div_remainder,
+            SIO_DIV_CSR if !self.is_rp2350 => 1u32 | (u32::from(self.div_dirty) << 1), // READY=1
             off if (SIO_INTERP0_BASE..SIO_INTERP1_END).contains(&off) && (off & 3) == 0 => {
                 let idx = ((off - SIO_INTERP0_BASE) / 0x40) as usize;
                 let reg = (off - SIO_INTERP0_BASE) % 0x40;
@@ -750,8 +785,10 @@ impl Sio {
     #[must_use]
     pub fn for_device<D: Device>(state: Arc<Mutex<Rp2040GpioState>>) -> Self {
         let def: &'static PeripheralDef = D::peripheral("SIO").expect("RP2040 SIO missing in SVD");
+        let is_rp2350 = def.registers.iter().any(|r| r.name == "GPIO_OUT_SET" && r.offset == 0x18);
         let behavior = SioBehavior {
             state: state.clone(),
+            is_rp2350,
             spinlocks: 0,
             div_signed: false,
             div_dividend: 0,
@@ -859,6 +896,10 @@ pub struct IoBank0 {
 #[derive(Debug)]
 struct IoBank0Behavior {
     state: Arc<Mutex<Rp2040GpioState>>,
+    intr0: u32,
+    inte0: u32,
+    intf0: u32,
+    ints0: u32,
 }
 
 impl Behavior for IoBank0Behavior {
@@ -886,20 +927,20 @@ impl Behavior for IoBank0Behavior {
             st.update_edges();
             return next;
         }
-        if (IO_INTR0..IO_INTR0 + 16).contains(&offset) {
+        if (self.intr0..self.intr0 + 16).contains(&offset) {
             // W1C edge latches
-            let reg = ((offset - IO_INTR0) / 4) as usize;
+            let reg = ((offset - self.intr0) / 4) as usize;
             let mut st = self.state.lock().unwrap();
             st.intr[reg] &= !lane;
             return st.intr[reg];
         }
-        if (IO_PROC0_INTE0..IO_PROC0_INTE0 + 16).contains(&offset) {
-            let reg = ((offset - IO_PROC0_INTE0) / 4) as usize;
+        if (self.inte0..self.inte0 + 16).contains(&offset) {
+            let reg = ((offset - self.inte0) / 4) as usize;
             self.state.lock().unwrap().inte[reg] = next;
             return next;
         }
-        if (IO_PROC0_INTF0..IO_PROC0_INTF0 + 16).contains(&offset) {
-            let reg = ((offset - IO_PROC0_INTF0) / 4) as usize;
+        if (self.intf0..self.intf0 + 16).contains(&offset) {
+            let reg = ((offset - self.intf0) / 4) as usize;
             self.state.lock().unwrap().intf[reg] = next;
             return next;
         }
@@ -925,12 +966,12 @@ impl Behavior for IoBank0Behavior {
                 | (in_pad << 17)
                 | (in_peri << 19);
         }
-        if (IO_INTR0..IO_INTR0 + 16).contains(&offset) {
-            let reg = ((offset - IO_INTR0) / 4) as usize;
+        if (self.intr0..self.intr0 + 16).contains(&offset) {
+            let reg = ((offset - self.intr0) / 4) as usize;
             return self.state.lock().unwrap().intr_word(reg);
         }
-        if (IO_PROC0_INTS0..IO_PROC0_INTS0 + 16).contains(&offset) {
-            let reg = ((offset - IO_PROC0_INTS0) / 4) as usize;
+        if (self.ints0..self.ints0 + 16).contains(&offset) {
+            let reg = ((offset - self.ints0) / 4) as usize;
             return self.state.lock().unwrap().proc0_ints(reg);
         }
         value
@@ -950,11 +991,33 @@ impl IoBank0 {
     #[must_use]
     pub fn for_device<D: Device>(state: Arc<Mutex<Rp2040GpioState>>) -> Self {
         let def = D::peripheral("IO_BANK0").expect("RP2040 IO_BANK0 missing in SVD");
+        let intr0 = def.registers.iter().find(|r| r.name == "INTR0").map_or(IO_INTR0, |r| r.offset);
+        let inte0 = def.registers.iter().find(|r| r.name == "PROC0_INTE0").map_or(IO_PROC0_INTE0, |r| r.offset);
+        let intf0 = def.registers.iter().find(|r| r.name == "PROC0_INTF0").map_or(IO_PROC0_INTF0, |r| r.offset);
+        let ints0 = def.registers.iter().find(|r| r.name == "PROC0_INTS0").map_or(IO_PROC0_INTS0, |r| r.offset);
         let behavior = IoBank0Behavior {
             state: state.clone(),
+            intr0,
+            inte0,
+            intf0,
+            ints0,
         };
+        let w1c = if intr0 == 0x230 {
+            &[0x230u32, 0x234, 0x238, 0x23C][..]
+        } else {
+            &[0x0F0u32, 0x0F4, 0x0F8, 0x0FC][..]
+        };
+        let is_rp2350 = D::peripheral("PIO2").is_some();
+        let exc = def
+            .irqs
+            .first()
+            .map(|irq| 16 + irq.number)
+            .or(Some(if is_rp2350 { 16 + 21 } else { 16 + 13 }));
         Self {
-            inner: AtomicRegisterFile::new(def, behavior).with_name("gpiob"),
+            inner: AtomicRegisterFile::new(def, behavior)
+                .with_name("gpiob")
+                .with_w1c_offsets(w1c)
+                .with_exception(exc),
             state,
         }
     }
@@ -1054,6 +1117,16 @@ impl PadsBank0 {
     #[must_use]
     pub fn for_device<D: Device>(state: Arc<Mutex<Rp2040GpioState>>) -> Self {
         let def = D::peripheral("PADS_BANK0").expect("RP2040 PADS_BANK0 missing in SVD");
+        let pad_reset = def
+            .registers
+            .iter()
+            .find(|r| r.offset == 0x04)
+            .map_or(PAD_RESET, |r| if r.reset != 0 { r.reset } else { PAD_RESET });
+        {
+            let mut st = state.lock().unwrap();
+            st.pad_reset = pad_reset;
+            st.pad_ctrl = [pad_reset; NUM_GPIOS];
+        }
         Self {
             inner: AtomicRegisterFile::new(def, PadsBank0Behavior { state }),
         }

@@ -53,9 +53,9 @@ pub struct Machine<M: PeripheralBus> {
     /// See [`Machine::set_fast_quantum`].
     fast_quantum: u64,
     /// Steps remaining until the next boundary.
-    fast_countdown: u64,
+    pub(crate) fast_countdown: u64,
     /// Device cycles owed by retired instructions, flushed on boundaries.
-    fast_debt: u64,
+    pub(crate) fast_debt: u64,
     /// Last-retired-instruction ring (observe-only host triage aid; never
     /// influences execution, so reruns stay byte-identical).
     retired: VecDeque<Retired>,
@@ -231,8 +231,8 @@ impl<M: PeripheralBus> Machine<M> {
             let is_valid_vt = |mem: &mut M, base: u32| -> bool {
                 let sp = read_u32(mem, base);
                 let pc = read_u32(mem, base + 4);
-                (0x2000_0000..=0x2004_2000).contains(&sp)
-                    && (RP2040_FLASH_BASE..RP2040_FLASH_END).contains(&(pc & !1))
+                (0x2000_0000..=0x2008_2000).contains(&sp)
+                    && (RP2040_FLASH_BASE..0x1100_0000).contains(&(pc & !1))
                     && (pc & 1) == 1
             };
             let vt_base = if is_valid_vt(mem, RP2040_FLASH_BASE) {
@@ -369,6 +369,9 @@ impl<M: PeripheralBus> Machine<M> {
                     .is_some()
                 {
                     self.core.sleeping = false;
+                    // Force an immediate exception-check boundary on wakeup so tight
+                    // `cpsid i; wfi; cpsie i; beq` loops cannot starve under fast_quantum.
+                    self.fast_countdown = 0;
                 }
             }
             if self.core.sleeping {
@@ -768,6 +771,9 @@ impl Machine<BoardMemory> {
             || name == "uno_r4_wifi"
         {
             Self::armv7em(mem)
+        } else if name == "rp2350" || name == "pico2" {
+            let fpu_ctx = mem.fpu_ctx();
+            Self::armv8m_mainline_with_fpu(mem, fpu_ctx)
         } else if name.starts_with("stm32u5")
             || name.starts_with("stm32h5")
             || name.starts_with("stm32wba")
@@ -955,8 +961,11 @@ impl Machine<BoardMemory> {
                 // STM32 ADC drive_inputs encodes bits 20:16 as `channel + 1`
                 // (0 = broadcast to all channels), whereas TI ADC uses 0-based
                 // channel numbers in bits 23:16.
+                if is_stm32_adc && channel > 17 {
+                    continue;
+                }
                 let ch_field = if is_stm32_adc {
-                    u32::from(channel).saturating_add(1)
+                    (u32::from(channel) + 1) & 0x1F
                 } else {
                     u32::from(channel)
                 };

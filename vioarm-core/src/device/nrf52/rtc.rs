@@ -118,7 +118,7 @@ impl Peripheral for Nrf52Rtc {
             EVTEN => self.evten = merge_byte(self.evten, val, shift),
             EVTENSET => self.evten |= lane,
             EVTENCLR => self.evten &= !lane,
-            PRESCALER => self.prescaler = merge_byte(self.prescaler, val, shift) & 0x0FFF,
+            PRESCALER if !self.running => self.prescaler = merge_byte(self.prescaler, val, shift) & 0x0FFF,
             r if (CC_BASE..CC_BASE + 16).contains(&r) => {
                 let idx = ((r - CC_BASE) / 4) as usize;
                 self.cc[idx] = merge_byte(self.cc[idx], val, shift) & COUNTER_MASK;
@@ -149,7 +149,7 @@ impl Peripheral for Nrf52Rtc {
         for i in 0..4 {
             let target = self.cc[i] & COUNTER_MASK;
             let dist = target.wrapping_sub(prev) & COUNTER_MASK;
-            if dist > 0 && u64::from(dist) <= steps {
+            if (dist > 0 && u64::from(dist) <= steps) || steps > u64::from(COUNTER_MASK) {
                 self.ev_compare[i] = 1;
             }
         }
@@ -161,6 +161,7 @@ impl Peripheral for Nrf52Rtc {
         self.prescaler = 0;
         self.frac_cycles = 0;
         self.inten = 0;
+        self.evten = 0;
         self.cc = [0; 4];
         self.ev_tick = 0;
         self.ev_ovrflw = 0;

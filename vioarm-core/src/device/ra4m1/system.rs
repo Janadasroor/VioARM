@@ -13,6 +13,7 @@ use crate::device::stm32::rcc::ClockState;
 use crate::device::{InterruptSource, Peripheral};
 use crate::error::BusError;
 use crate::mem::bus::Region;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 
 const SYS_BASE: u32 = 0x4001_E000;
@@ -39,7 +40,7 @@ pub struct Ra4m1System {
     sopccr: u8,
     moscwtcr: u8,
     hocowtcr: u8,
-    prcr: u16,
+    prcr: Arc<AtomicU16>,
     prcr_pending_lo: u8,
     rstsr0: u8,
     rstsr1: u16,
@@ -67,7 +68,7 @@ impl Ra4m1System {
             sopccr: 0x00,
             moscwtcr: 0x05,
             hocowtcr: 0x05,
-            prcr: 0x0000,
+            prcr: Arc::new(AtomicU16::new(0x0000)),
             prcr_pending_lo: 0x00,
             rstsr0: 0x01, // PORF
             rstsr1: 0x0000,
@@ -75,6 +76,12 @@ impl Ra4m1System {
         };
         s.sync_clock();
         s
+    }
+
+    /// Share `PRCR` register protection state with `Ra4m1Mstp`.
+    #[must_use]
+    pub fn prcr_handle(&self) -> Arc<AtomicU16> {
+        self.prcr.clone()
     }
 
     fn oscsf(&self) -> u8 {
@@ -134,7 +141,7 @@ impl Peripheral for Ra4m1System {
             0x0AA => self.sopccr,
             0x0C0 => (self.rstsr1 & 0xFF) as u8,
             0x0C1 => ((self.rstsr1 >> 8) & 0xFF) as u8,
-            0x3FE => (self.prcr & 0xFF) as u8,
+            0x3FE => (self.prcr.load(Ordering::Relaxed) & 0xFF) as u8,
             0x3FF => 0x00, // PRKEY always reads 0
             0x410 => self.rstsr0,
             0x411 => self.rstsr2,
@@ -149,47 +156,56 @@ impl Peripheral for Ra4m1System {
         let off = addr.wrapping_sub(SYS_BASE);
         match off {
             0x01C..=0x01F => {
-                self.mstpcra = merge_byte(self.mstpcra, val, (off - 0x01C) * 8);
+                if (self.prcr.load(Ordering::Relaxed) & 0x02) != 0 {
+                    self.mstpcra = merge_byte(self.mstpcra, val, (off - 0x01C) * 8);
+                }
             }
             0x020..=0x023 => {
-                self.sckdivcr = merge_byte(self.sckdivcr, val, (off - 0x020) * 8);
-                self.sync_clock();
+                if (self.prcr.load(Ordering::Relaxed) & 0x01) != 0 {
+                    self.sckdivcr = merge_byte(self.sckdivcr, val, (off - 0x020) * 8);
+                    self.sync_clock();
+                }
             }
             0x026 => {
-                self.sckscr = val & 7;
-                self.sync_clock();
+                if (self.prcr.load(Ordering::Relaxed) & 0x01) != 0 {
+                    self.sckscr = val & 7;
+                    self.sync_clock();
+                }
             }
-            0x02A => self.pllcr = val & 1,
-            0x02B => self.pllccr2 = val,
-            0x032 => self.mosccr = val & 1,
-            0x036 => self.hococr = val & 1,
-            0x038 => self.mococr = val & 1,
-            0x0A0 => self.opccr = val & 0x03, // OPCMTSF bit 4 stays 0 (instant transition)
-            0x0A2 => self.moscwtcr = val & 0x0F,
-            0x0A5 => self.hocowtcr = val & 0x07,
-            0x0AA => self.sopccr = val & 0x01,
-            0x0C0 => self.rstsr1 = (self.rstsr1 & 0xFF00) | u16::from(val),
-            0x0C1 => self.rstsr1 = (self.rstsr1 & 0x00FF) | (u16::from(val) << 8),
+            0x02A => if (self.prcr.load(Ordering::Relaxed) & 0x01) != 0 { self.pllcr = val & 1; },
+            0x02B => if (self.prcr.load(Ordering::Relaxed) & 0x01) != 0 { self.pllccr2 = val; },
+            0x032 => if (self.prcr.load(Ordering::Relaxed) & 0x01) != 0 { self.mosccr = val & 1; },
+            0x036 => if (self.prcr.load(Ordering::Relaxed) & 0x01) != 0 { self.hococr = val & 1; },
+            0x038 => if (self.prcr.load(Ordering::Relaxed) & 0x01) != 0 { self.mococr = val & 1; },
+            0x0A0 => if (self.prcr.load(Ordering::Relaxed) & 0x02) != 0 { self.opccr = val & 0x03; },
+            0x0A2 => if (self.prcr.load(Ordering::Relaxed) & 0x01) != 0 { self.moscwtcr = val & 0x0F; },
+            0x0A5 => if (self.prcr.load(Ordering::Relaxed) & 0x01) != 0 { self.hocowtcr = val & 0x07; },
+            0x0AA => if (self.prcr.load(Ordering::Relaxed) & 0x02) != 0 { self.sopccr = val & 0x01; },
+            0x0C0 => self.rstsr1 &= u16::from(val) | 0xFF00, // W0C
+            0x0C1 => self.rstsr1 &= (u16::from(val) << 8) | 0x00FF, // W0C
             0x3FE => {
                 self.prcr_pending_lo = val & 0x0B;
             }
             0x3FF => {
                 if val == 0xA5 {
-                    self.prcr = u16::from(self.prcr_pending_lo);
+                    self.prcr.store(u16::from(self.prcr_pending_lo), Ordering::Relaxed);
                 }
             }
-            0x410 => self.rstsr0 &= val,
-            0x411 => self.rstsr2 &= val,
-            0x480 => self.sosccr = val & 1,
-            0x490 => self.lococr = val & 1,
+            0x410 => self.rstsr0 &= val,        // W0C
+            0x411 => self.rstsr2 |= val & 0x01, // W1S (CWSF)
+            0x480 => if (self.prcr.load(Ordering::Relaxed) & 0x01) != 0 { self.sosccr = val & 1; },
+            0x490 => if (self.prcr.load(Ordering::Relaxed) & 0x01) != 0 { self.lococr = val & 1; },
             _ => {}
         }
         Ok(())
     }
 
     fn reset(&mut self) {
+        let prcr = self.prcr.clone();
+        prcr.store(0x0000, Ordering::Relaxed);
         let clk = self.clock.clone();
         *self = Self::new(clk);
+        self.prcr = prcr;
     }
 
     fn name(&self) -> &'static str {
@@ -201,6 +217,7 @@ impl Peripheral for Ra4m1System {
 #[derive(Debug)]
 pub struct Ra4m1Mstp {
     ranges: [Region; 1],
+    prcr: Option<Arc<AtomicU16>>,
     mstpcrb: u32,
     mstpcrc: u32,
     mstpcrd: u32,
@@ -218,10 +235,18 @@ impl Ra4m1Mstp {
     pub fn new() -> Self {
         Self {
             ranges: [Region::new(MSTP_BASE, MSTP_SIZE)],
+            prcr: None,
             mstpcrb: 0xFFFF_FFFF,
             mstpcrc: 0xFFFF_FFFF,
             mstpcrd: 0xFFFF_FFFF,
         }
+    }
+
+    /// Share `SYSTEM.PRCR` protection handle (`PRC1` gates `MSTPCRB/C/D`).
+    #[must_use]
+    pub fn with_prcr(mut self, prcr: Arc<AtomicU16>) -> Self {
+        self.prcr = Some(prcr);
+        self
     }
 }
 
@@ -244,6 +269,11 @@ impl Peripheral for Ra4m1Mstp {
     }
 
     fn write(&mut self, addr: u32, val: u8) -> Result<(), BusError> {
+        if let Some(ref prcr) = self.prcr {
+            if (prcr.load(Ordering::Relaxed) & 0x02) == 0 {
+                return Ok(());
+            }
+        }
         let off = addr.wrapping_sub(MSTP_BASE);
         let reg = off & !3;
         let shift = (off & 3) * 8;
@@ -257,7 +287,9 @@ impl Peripheral for Ra4m1Mstp {
     }
 
     fn reset(&mut self) {
+        let prcr = self.prcr.take();
         *self = Self::new();
+        self.prcr = prcr;
     }
 
     fn name(&self) -> &'static str {

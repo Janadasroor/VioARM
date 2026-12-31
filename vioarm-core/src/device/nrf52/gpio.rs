@@ -481,13 +481,15 @@ impl Peripheral for Nrf52Gpiote {
                 if (cfg & 3) == 3 {
                     let psel = ((cfg >> 8) & 0x1F) as usize;
                     let port = ((cfg >> 13) & 1) as usize;
-                    let pol = (cfg >> 16) & 3;
-                    let bit = 1u32 << psel;
-                    match pol {
-                        1 => st.out[port] |= bit,
-                        2 => st.out[port] &= !bit,
-                        3 => st.out[port] ^= bit,
-                        _ => {}
+                    if port * 32 + psel < NUM_GPIOS {
+                        let pol = (cfg >> 16) & 3;
+                        let bit = 1u32 << psel;
+                        match pol {
+                            1 => st.out[port] |= bit,
+                            2 => st.out[port] &= !bit,
+                            3 => st.out[port] ^= bit,
+                            _ => {}
+                        }
                     }
                 }
             }
@@ -497,7 +499,9 @@ impl Peripheral for Nrf52Gpiote {
                 if (cfg & 3) == 3 {
                     let psel = ((cfg >> 8) & 0x1F) as usize;
                     let port = ((cfg >> 13) & 1) as usize;
-                    st.out[port] |= 1u32 << psel;
+                    if port * 32 + psel < NUM_GPIOS {
+                        st.out[port] |= 1u32 << psel;
+                    }
                 }
             }
             r if (0x060..0x080).contains(&r) && shift == 0 && (val & 1) != 0 => {
@@ -506,7 +510,9 @@ impl Peripheral for Nrf52Gpiote {
                 if (cfg & 3) == 3 {
                     let psel = ((cfg >> 8) & 0x1F) as usize;
                     let port = ((cfg >> 13) & 1) as usize;
-                    st.out[port] &= !(1u32 << psel);
+                    if port * 32 + psel < NUM_GPIOS {
+                        st.out[port] &= !(1u32 << psel);
+                    }
                 }
             }
             r if (0x100..0x120).contains(&r) => {
@@ -524,13 +530,16 @@ impl Peripheral for Nrf52Gpiote {
                     // MODE=Task: configure pin as output with OUTINIT
                     let psel = ((cfg >> 8) & 0x1F) as usize;
                     let port = ((cfg >> 13) & 1) as usize;
-                    let bit = 1u32 << psel;
-                    st.dir[port] |= bit;
-                    st.pin_cnf[port * 32 + psel] |= 1;
-                    if (cfg & (1 << 20)) != 0 {
-                        st.out[port] |= bit;
-                    } else {
-                        st.out[port] &= !bit;
+                    let abs_pin = port * 32 + psel;
+                    if abs_pin < NUM_GPIOS {
+                        let bit = 1u32 << psel;
+                        st.dir[port] |= bit;
+                        st.pin_cnf[abs_pin] |= 1;
+                        if (cfg & (1 << 20)) != 0 {
+                            st.out[port] |= bit;
+                        } else {
+                            st.out[port] &= !bit;
+                        }
                     }
                 }
             }

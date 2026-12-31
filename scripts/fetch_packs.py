@@ -150,6 +150,14 @@ PACKS: dict[str, dict[str, str]] = {
         "svd_file": "RP2040.svd",
         "sha256": "49f53398e0496b6de0849faf17a9f4e58565af311b98b727e4ebeee964619bc6",
     },
+    "RP2350": {
+        "vendor": "RaspberryPi",
+        "name": "RP2350_DFP",
+        "version": "2.2.0",
+        "url": "https://raw.githubusercontent.com/raspberrypi/pico-sdk/2.2.0/src/rp2350/hardware_regs/RP2350.svd",
+        "svd_file": "RP2350.svd",
+        "sha256": "f1180d39bbc0e7c01b1a418bc61493c8450e25732f33bf2b0df381255078014c",
+    },
     "NRF52840": {
         "vendor": "NordicSemiconductor",
         "name": "nRF52840_DFP",

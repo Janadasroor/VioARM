@@ -1723,6 +1723,11 @@ impl<B: PeripheralBus> Core<B> {
         s
     }
 
+    /// Flush the decoded-instruction cache (e.g. after snapshot restore).
+    pub(crate) fn clear_decode_cache(&mut self) {
+        self.decode_cache.clear();
+    }
+
     /// Read a system register for `mrs`.
     fn sysreg_read(&self, sys: SysReg) -> Result<u32, HaltCause> {
         // In an unprivileged (Thread, nPRIV=1) context only the xPSR subfields
@@ -1734,15 +1739,15 @@ impl<B: PeripheralBus> Core<B> {
             // constrain the *write* mask.
             SysReg::Apsr | SysReg::ApsrG | SysReg::ApsrNzvCqg => self.xpsr.get() & APSR_QFLAGS,
             SysReg::Xpsr => {
-                // xPSR also carries ITSTATE at bits [15:10] and [26:25].
-                let mut v = self.xpsr.get() & (APSR_QFLAGS | XPSR_T);
+                // xPSR carries APSR, IPSR[8:0], T bit, and ITSTATE[15:10]/[26:25].
+                let mut v = (self.xpsr.get() & (APSR_QFLAGS | XPSR_T)) | u32::from(self.ipsr);
                 let it = u32::from(self.itstate);
                 v |= (it & 0xFC) << 8;
                 v |= (it & 0x03) << 25;
                 v
             }
             SysReg::Ipsr => u32::from(self.ipsr),
-            SysReg::Epsr => XPSR_T,
+            SysReg::Epsr => 0,
             // ARMv6-M (Cortex-M0/M0+) and ARMv8-M baseline (Cortex-M23) have
             // no BASEPRI or FAULTMASK register: reads of their sysreg
             // encodings are UNPREDICTABLE on silicon, and the QEMU M0/M33
@@ -2122,7 +2127,7 @@ impl<B: PeripheralBus> Core<B> {
             I::MovImm { rd, imm } => {
                 let res = u32::from(imm);
                 self.regs.write(rd, res);
-                self.set_nz_it(res, false);
+                self.set_nz_it(res, self.xpsr.v());
                 Ok(Next::Advance(pc + 2))
             }
             I::CmpImm { rn, imm } => {
@@ -2155,7 +2160,11 @@ impl<B: PeripheralBus> Core<B> {
                 Ok(Next::Advance(pc + 2))
             }
             I::SpecialAdd { rd, rm } => {
-                let b = self.regs.read(rm);
+                let b = if rm == 15 {
+                    pc.wrapping_add(4)
+                } else {
+                    self.regs.read(rm)
+                };
                 if rd == 15 {
                     return self.branch(pc.wrapping_add(4).wrapping_add(b));
                 }
@@ -2168,7 +2177,11 @@ impl<B: PeripheralBus> Core<B> {
                 Ok(Next::Advance(pc + 2))
             }
             I::SpecialMov { rd, rm } => {
-                let b = self.regs.read(rm);
+                let b = if rm == 15 {
+                    pc.wrapping_add(4)
+                } else {
+                    self.regs.read(rm)
+                };
                 if rd == 15 {
                     return self.branch(b);
                 }
@@ -2464,14 +2477,6 @@ impl<B: PeripheralBus> Core<B> {
                             .write(rn, base.wrapping_add(4 * regs.count_ones()));
                     }
                 } else {
-                    // A store to SP (STMDB sp!...) is a PUSH.W; the ARMv8-M
-                    // stack-limit check applies to the new SP value.
-                    if rn == 13 {
-                        let new_sp = base.wrapping_sub(4 * regs.count_ones());
-                        if self.stack_limit_violation(new_sp) {
-                            return self.stack_fault(pc);
-                        }
-                    }
                     for r in 0..8 {
                         if regs & (1 << r) != 0 {
                             let v = self.regs.read(r);
@@ -2493,7 +2498,8 @@ impl<B: PeripheralBus> Core<B> {
         use Inst32 as I;
         matches!(
             inst,
-            I::Vfp3 { .. }
+            I::VfpSel { .. }
+            | I::Vfp3 { .. }
                 | I::Vfp2 { .. }
                 | I::VfpCmp { .. }
                 | I::VfpVrint { .. }
@@ -2891,7 +2897,7 @@ impl<B: PeripheralBus> Core<B> {
                 };
                 let (res, c) = shift_reg(kind, self.regs.read(rn), self.regs.read(rm) & 0xFF);
                 if set_flags {
-                    self.write_shift_flags_it(res, c);
+                    self.write_shift_flags(res, c);
                 }
                 self.regs.write(rd, res);
                 Ok(Next::Advance(pc + 4))
@@ -2965,7 +2971,7 @@ impl<B: PeripheralBus> Core<B> {
                 // other two access the stepped address.
                 let address = if index { offset_addr } else { base };
                 let next = self.exec_ls_at(address, rt, access.into(), pc, 4)?;
-                if writeback {
+                if writeback && matches!(next, Next::Advance(npc) if npc == pc.wrapping_add(4)) {
                     self.regs.write(rn, offset_addr);
                 }
                 Ok(next)
@@ -2992,6 +2998,9 @@ impl<B: PeripheralBus> Core<B> {
                 // transfer, but a non-zero value is an alignment fault.
                 if addr & 3 != 0 {
                     return self.data_fault(addr, pc);
+                }
+                if !is_load && rn == 13 && writeback && dec_before && self.stack_limit_violation(wb_addr) {
+                    return self.stack_fault(pc);
                 }
                 for i in 0..words {
                     let a = addr.wrapping_add(4 * i);
@@ -3118,18 +3127,17 @@ impl<B: PeripheralBus> Core<B> {
                 if !self.mpu_allows(table_addr, MpuAccess::Read) {
                     return self.mpu_fault(table_addr, pc, false);
                 }
-                let index: u32 =
-                    if half {
-                        u32::from(self.mem.read_half(table_addr).map_err(|_| {
-                            HaltCause::BusFault {
-                                address: table_addr,
-                            }
-                        })?)
-                    } else {
-                        u32::from(self.mem.read(table_addr).map_err(|_| HaltCause::BusFault {
-                            address: table_addr,
-                        })?)
-                    };
+                let index: u32 = if half {
+                    match self.mem.read_half(table_addr) {
+                        Ok(v) => u32::from(v),
+                        Err(_) => return self.data_fault(table_addr, pc),
+                    }
+                } else {
+                    match self.mem.read(table_addr) {
+                        Ok(v) => u32::from(v),
+                        Err(_) => return self.data_fault(table_addr, pc),
+                    }
+                };
                 let target = pc.wrapping_add(4).wrapping_add(index << 1);
                 self.itstate = 0;
                 Ok(Next::Advance(target & !1))
@@ -3771,6 +3779,28 @@ impl<B: PeripheralBus> Core<B> {
                 Ok(Next::Advance(pc + 4))
             }
             // ---- VFP (FPv4-SP) ----
+            I::VfpSel {
+                cc,
+                vd,
+                vn,
+                vm,
+                is_dp,
+            } => {
+                let take_vn = match cc {
+                    0 => self.xpsr.z(),                          // EQ
+                    1 => self.xpsr.v(),                          // VS
+                    2 => self.xpsr.n() == self.xpsr.v(),         // GE
+                    _ => !self.xpsr.z() && (self.xpsr.n() == self.xpsr.v()), // GT
+                };
+                if is_dp {
+                    let val = if take_vn { self.vfp.read_d(vn) } else { self.vfp.read_d(vm) };
+                    self.vfp.write_d(vd, val);
+                } else {
+                    let val = if take_vn { self.vfp.read_s(vn) } else { self.vfp.read_s(vm) };
+                    self.vfp.write_s(vd, val);
+                }
+                Ok(Next::Advance(pc + 4))
+            }
             I::Vfp3 {
                 op,
                 vd,
@@ -3812,11 +3842,19 @@ impl<B: PeripheralBus> Core<B> {
                         Vfp3Op::Vsub => fpu::sub_f64(a, b, &mut st),
                         Vfp3Op::Vdiv => fpu::div_f64(a, b, &mut st),
                         Vfp3Op::Vfma => fpu::muladd_neg_f64(a, b, c, 0, &mut st),
-                        Vfp3Op::Vfms => fpu::muladd_neg_f64(a, b, c, 0x8000_0000, &mut st),
-                        Vfp3Op::Vfnma => {
-                            fpu::muladd_neg_f64(a, b, c, 0x8000_0000 | 0x4000_0000, &mut st)
+                        Vfp3Op::Vfms => {
+                            fpu::muladd_neg_f64(a, b, c, fpu::MULADD_NEGATE_PRODUCT, &mut st)
                         }
-                        Vfp3Op::Vfnms => fpu::muladd_neg_f64(a, b, c, 0x4000_0000, &mut st),
+                        Vfp3Op::Vfnma => fpu::muladd_neg_f64(
+                            a,
+                            b,
+                            c,
+                            fpu::MULADD_NEGATE_PRODUCT | fpu::MULADD_NEGATE_C,
+                            &mut st,
+                        ),
+                        Vfp3Op::Vfnms => {
+                            fpu::muladd_neg_f64(a, b, c, fpu::MULADD_NEGATE_C, &mut st)
+                        }
                     };
                     self.vfp.write_d(vd, result);
                     self.vfp.fold_flags(st.flags);
@@ -4434,18 +4472,20 @@ impl<B: PeripheralBus> Core<B> {
                 } else {
                     base
                 };
-                if start & 7 != 0 {
+                // ARMv7-M/v8-M VLDM/VSTM/VPUSH/VPOP require word (4-byte) alignment, not 8-byte.
+                if start & 3 != 0 {
                     return self.data_fault(start, pc);
                 }
-                if !self.mpu_allows(
-                    start,
-                    if is_load {
-                        MpuAccess::Read
-                    } else {
-                        MpuAccess::Write
-                    },
-                ) {
-                    return self.mpu_fault(start, pc, false);
+                let access = if is_load {
+                    MpuAccess::Read
+                } else {
+                    MpuAccess::Write
+                };
+                for i in 0..(2 * u32::from(n)) {
+                    let a = start.wrapping_add(4 * i);
+                    if !self.mpu_allows(a, access) {
+                        return self.mpu_fault(a, pc, false);
+                    }
                 }
                 let mut addr = start;
                 for i in 0..u32::from(n) {
@@ -4555,14 +4595,14 @@ impl<B: PeripheralBus> Core<B> {
                 let res = a & b;
                 self.regs.write(rd, res);
                 if set_flags {
-                    self.set_nz(res, false);
+                    self.set_nz(res, self.xpsr.v());
                 }
             }
             AluOp::Eor => {
                 let res = a ^ b;
                 self.regs.write(rd, res);
                 if set_flags {
-                    self.set_nz(res, false);
+                    self.set_nz(res, self.xpsr.v());
                 }
             }
             AluOp::Lsl => {
@@ -4609,7 +4649,7 @@ impl<B: PeripheralBus> Core<B> {
             }
             AluOp::Tst => {
                 let res = a & b;
-                self.set_nz(res, false);
+                self.set_nz(res, self.xpsr.v());
             }
             AluOp::Neg => {
                 let (res, c, v) = sub_flags(0, b, false);
@@ -4630,7 +4670,7 @@ impl<B: PeripheralBus> Core<B> {
                 let res = a | b;
                 self.regs.write(rd, res);
                 if set_flags {
-                    self.set_nz(res, false);
+                    self.set_nz(res, self.xpsr.v());
                 }
             }
             AluOp::Mul => {
@@ -4638,21 +4678,21 @@ impl<B: PeripheralBus> Core<B> {
                 self.regs.write(rd, res);
                 if set_flags {
                     // MULS on ARMv7-M sets N/Z but leaves C alone.
-                    self.set_nz(res, false);
+                    self.set_nz(res, self.xpsr.v());
                 }
             }
             AluOp::Bic => {
                 let res = a & !b;
                 self.regs.write(rd, res);
                 if set_flags {
-                    self.set_nz(res, false);
+                    self.set_nz(res, self.xpsr.v());
                 }
             }
             AluOp::Mvn => {
                 let res = !b;
                 self.regs.write(rd, res);
                 if set_flags {
-                    self.set_nz(res, false);
+                    self.set_nz(res, self.xpsr.v());
                 }
             }
         }
@@ -5748,7 +5788,7 @@ impl<B: PeripheralBus> Core<B> {
 
     fn write_shift_flags(&mut self, res: u32, c: Option<bool>) {
         let c = c.unwrap_or_else(|| self.xpsr.c());
-        self.xpsr.set_nzcv(res >> 31 == 1, res == 0, c, false);
+        self.xpsr.set_nzcv(res >> 31 == 1, res == 0, c, self.xpsr.v());
     }
 
     /// `set_nzcv` gated on IT-block state: the 16-bit data-processing
@@ -5980,12 +6020,16 @@ const fn par_lane(a: u32, b: u32, add: bool, sat: ParSat, bits: u8) -> (u32, boo
     (result, ge)
 }
 
-/// Shift `v` by an immediate 5-bit `amount` (LSL/LSR/ASR #n). Returns
-/// `(result, new_carry)`. A `None` carry means the flag is unchanged (shift by
-/// zero).
+/// Shift `v` by an immediate shift `amount` (LSL #0..=31, LSR/ASR #1..=32;
+/// an encoded `0` for LSR/ASR maps to `#32` per ARM `DecodeImmShift`).
+/// Returns `(result, new_carry)`. A `None` carry means the flag is unchanged
+/// (`LSL #0`).
 const fn shift_imm(kind: ShiftImm, v: u32, amount: u32) -> (u32, Option<bool>) {
-    let amount = amount & 0x1F;
-    shift_by_count(kind, v, amount)
+    let count = match (kind, amount) {
+        (ShiftImm::Lsr | ShiftImm::Asr, 0) => 32,
+        (_, n) => n,
+    };
+    shift_by_count(kind, v, count)
 }
 
 /// Shift `v` by a register `count` (LSL/LSR/ASR/ROR by register).
@@ -6097,6 +6141,20 @@ mod tests {
         let (r, c) = shift_imm(ShiftImm::Lsl, 0x0000_0001, 31);
         assert_eq!(r, 0x8000_0000);
         assert_eq!(c, Some(false));
+    }
+
+    #[test]
+    fn lsr_asr_imm_zero_encodes_32() {
+        // LSR #0 / #32 -> 0, C = bit 31
+        assert_eq!(shift_imm(ShiftImm::Lsr, 0x8000_0000, 0), (0, Some(true)));
+        assert_eq!(shift_imm(ShiftImm::Lsr, 0x7FFF_FFFF, 0), (0, Some(false)));
+        assert_eq!(shift_imm(ShiftImm::Lsr, 0x8000_0000, 32), (0, Some(true)));
+        // ASR #0 / #32 -> sign-fill, C = bit 31
+        assert_eq!(shift_imm(ShiftImm::Asr, 0x8000_0000, 0), (0xFFFF_FFFF, Some(true)));
+        assert_eq!(shift_imm(ShiftImm::Asr, 0x7FFF_FFFF, 0), (0, Some(false)));
+        assert_eq!(shift_imm(ShiftImm::Asr, 0x8000_0000, 32), (0xFFFF_FFFF, Some(true)));
+        // LSL #0 stays shift-by-0 with C unchanged
+        assert_eq!(shift_imm(ShiftImm::Lsl, 0x8000_0001, 0), (0x8000_0001, None));
     }
 
     fn core() -> Core<crate::mem::flat::FlatMemory> {

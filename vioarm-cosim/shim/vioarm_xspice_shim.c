@@ -130,7 +130,7 @@ static inline void vioarm_jit_dac_ch(
     if (!output) return;
     ShimCtx *ctx = g_active_ctx;
     double v = (ctx && ch < NUM_DAC_CH) ? ctx->cached_dac[ch] : 0.0;
-    struct VioArmHandle *h = vioarm_cosim_get_active_handle();
+    struct VioArmHandle *h = (ctx && ctx->vio) ? ctx->vio : vioarm_cosim_get_active_handle();
     if (h) {
         if (vioarm_cosim_get_dac_voltage(h, ch, &v) == 0 && ctx && ch < NUM_DAC_CH) {
             ctx->cached_dac[ch] = v;
@@ -146,8 +146,9 @@ static inline void vioarm_jit_adc_ch(
     double *output,
     double *jacobian) {
     if (!output) return;
+    ShimCtx *ctx = g_active_ctx;
     double vin = inputs ? inputs[0] : 0.0;
-    struct VioArmHandle *h = vioarm_cosim_get_active_handle();
+    struct VioArmHandle *h = (ctx && ctx->vio) ? ctx->vio : vioarm_cosim_get_active_handle();
     if (h) {
         (void)vioarm_cosim_set_external_voltage(h, ch, vin);
     }
@@ -263,9 +264,12 @@ static int parse_one_pin(const char *tok, PinSpec *out) {
     if (!tok || !*tok) return -1;
     if ((tok[0] == 'P' || tok[0] == 'p') && isalpha((unsigned char)tok[1])) {
         int port = toupper((unsigned char)tok[1]) - 'A';
+        if (!isdigit((unsigned char)tok[2])) {
+            return -1;
+        }
         char *end = NULL;
         long pin = strtol(tok + 2, &end, 10);
-        if (end == tok + 2 || *end != '\0' || port < 0 || pin < 0 || pin > 31) {
+        if (end == tok + 2 || *end != '\0' || port < 0 || port >= 16 || pin < 0 || pin > 31) {
             return -1;
         }
         out->port = (uint32_t)port;
@@ -274,10 +278,13 @@ static int parse_one_pin(const char *tok, PinSpec *out) {
     }
     const char *colon = strchr(tok, ':');
     if (colon) {
+        if (!isdigit((unsigned char)tok[0]) || !isdigit((unsigned char)colon[1])) {
+            return -1;
+        }
         char *end1 = NULL, *end2 = NULL;
         long port = strtol(tok, &end1, 10);
         long pin = strtol(colon + 1, &end2, 10);
-        if (end1 != colon || end2 == colon + 1 || *end2 != '\0' || port < 0 || pin < 0 || pin > 31) {
+        if (end1 != colon || end2 == colon + 1 || *end2 != '\0' || port < 0 || port >= 16 || pin < 0 || pin > 31) {
             return -1;
         }
         out->port = (uint32_t)port;
@@ -296,8 +303,13 @@ static int parse_pin_list(const char *spec, PinSpec *dst, unsigned int max_pins,
     if (!copy) return -1;
     unsigned int count = 0;
     char *save = NULL;
-    for (char *tok = strtok_r(copy, ",; ", &save); tok && count < max_pins;
+    for (char *tok = strtok_r(copy, ",; ", &save); tok;
          tok = strtok_r(NULL, ",; ", &save)) {
+        if (count >= max_pins) {
+            fprintf(stderr, "vioarm_xspice_shim: too many pins (max %u) at '%s'\n", max_pins, tok);
+            free(copy);
+            return -1;
+        }
         if (parse_one_pin(tok, &dst[count]) == 0) {
             count++;
         } else {
@@ -344,7 +356,7 @@ static uint8_t *read_file_all(const char *path, size_t *out_len) {
         return NULL;
     }
     long sz = ftell(f);
-    if (sz <= 0) {
+    if (sz <= 0 || sz > (64L * 1024L * 1024L)) {
         fclose(f);
         return NULL;
     }
@@ -388,6 +400,7 @@ static void vioarm_step(struct co_info *pinfo) {
     if (!pinfo) return;
     ShimCtx *ctx = (ShimCtx *)pinfo->handle;
     if (!ctx || !ctx->vio) return;
+    g_active_ctx = ctx;
 
     double target = pinfo->vtime;
     uint32_t hz_before = vioarm_cosim_cpu_hz(ctx->vio);
@@ -420,7 +433,7 @@ static void vioarm_step(struct co_info *pinfo) {
         }
         uint32_t hz_after = vioarm_cosim_cpu_hz(ctx->vio);
         uint64_t cyc_after = vioarm_cosim_get_cycles(ctx->vio);
-        if (hz_before > 0 && hz_after == hz_before && cyc_after >= cyc_before) {
+        if (rc == 0 && hz_before > 0 && hz_after == hz_before && cyc_after >= cyc_before) {
             ctx->last_time += (double)(cyc_after - cyc_before) / (double)hz_before;
         } else {
             ctx->last_time = target;
@@ -477,6 +490,13 @@ VIOARM_COSIM_EXPORT
 #endif
 void Cosim_setup(struct co_info *pinfo) {
     if (!pinfo) return;
+    pinfo->in_count = 0;
+    pinfo->out_count = 0;
+    pinfo->inout_count = 0;
+    pinfo->step = NULL;
+    pinfo->in_fn = NULL;
+    pinfo->cleanup = NULL;
+    pinfo->handle = NULL;
     if (pinfo->lib_argc < 4) {
         fprintf(stderr,
                 "vioarm_xspice_shim: expected lib_args=[board fw_path in_pins out_pins [inout_pins]]\n");

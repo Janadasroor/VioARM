@@ -415,11 +415,31 @@ pub(crate) fn exit_shape_for(
 pub(crate) struct SlotTape<'a> {
     slots: &'a [LinkSlot],
     next: usize,
+    self_loop: Option<(u32, dynasmrt::DynamicLabel)>,
 }
 
 impl<'a> SlotTape<'a> {
     pub(crate) fn new(slots: &'a [LinkSlot]) -> Self {
-        Self { slots, next: 0 }
+        Self {
+            slots,
+            next: 0,
+            self_loop: None,
+        }
+    }
+
+    pub(crate) fn with_self_loop(
+        slots: &'a [LinkSlot],
+        self_loop: Option<(u32, dynasmrt::DynamicLabel)>,
+    ) -> Self {
+        Self {
+            slots,
+            next: 0,
+            self_loop,
+        }
+    }
+
+    pub(crate) fn self_loop(&self) -> Option<(u32, dynasmrt::DynamicLabel)> {
+        self.self_loop
     }
 
     pub(crate) fn take(&mut self) -> u64 {
@@ -520,7 +540,7 @@ fn flag_producer(op: &TbOp) -> bool {
             | Inst16::SubImm8 { .. }
             | Inst16::CmpImm { .. }
             | Inst16::SpecialCmp { .. } => true,
-            Inst16::ShiftImm { amount, .. } => amount != 0,
+            // Shifts preserve APSR.V, so they do not cover a prior full NZCV producer.
             Inst16::Alu { op, .. } => {
                 matches!(
                     op,
@@ -570,10 +590,42 @@ fn flag_observe(op: &TbOp) -> bool {
 /// Skipped ops are always full-mergers with a later full-merger standing
 /// between them and every observation — C/V preservation in between
 /// (merge_nz, shifts) then flows from fresh state by induction.
-fn flag_merge_bits(ops: &[TbOp]) -> Vec<bool> {
+fn flag_merge_bits(ops: &[TbOp], it_entry: u8) -> Vec<bool> {
+    use crate::cpu::decode16::Inst16;
+    let mut it_at = vec![0u8; ops.len()];
+    let mut it = it_entry;
+    for (i, op) in ops.iter().enumerate() {
+        if let TbOp::V16(Inst16::It { cond, mask }) = *op {
+            it = (cond << 4) | mask;
+        } else if it != 0 {
+            it_at[i] = it;
+            it = it_advance(it);
+        }
+    }
     let mut needs = vec![false; ops.len()];
     let mut pending = true;
     for (i, op) in ops.iter().enumerate().rev() {
+        if it_at[i] != 0 {
+            // Predicated ops read APSR for cond_bit and either suppress flags
+            // (16-bit S-forms) or execute conditionally (CMP/CMN), so they
+            // never kill liveness of earlier flag producers.
+            pending = true;
+            if flag_producer(op) {
+                needs[i] = true;
+            }
+            continue;
+        }
+        if matches!(
+            op,
+            TbOp::V16(Inst16::ShiftImm { kind, amount, .. })
+                if *amount != 0 || !matches!(kind, crate::cpu::decode16::ShiftImm::Lsl)
+        ) {
+            // Shifts update N/Z/C while preserving V: merge whenever flags are
+            // live, and keep `pending = true` so a prior V-setter still merges.
+            needs[i] = pending;
+            pending = true;
+            continue;
+        }
         if flag_observe(op) {
             pending = true;
         }
@@ -628,7 +680,7 @@ pub(crate) fn assemble_single(
         load_mask: u64::from(super::builder::op_reads_memory(op)),
         it_entry: 0,
     };
-    emit_block(&body, unalign_trap, slots)
+    emit_block_inner(&body, unalign_trap, slots, false)
 }
 
 /// Emit a whole block natively: prologue, the chained-entry stub (P2-4),
@@ -644,10 +696,19 @@ pub fn emit_block(
     unalign_trap: bool,
     slots: &[LinkSlot],
 ) -> Result<super::native::NativeBlock, super::EmitError> {
+    emit_block_inner(body, unalign_trap, slots, true)
+}
+
+fn emit_block_inner(
+    body: &super::TbBody,
+    unalign_trap: bool,
+    slots: &[LinkSlot],
+    allow_self_loop: bool,
+) -> Result<super::native::NativeBlock, super::EmitError> {
     use super::native::NativeBlock;
 
     let mut ops = arch::Assembler::new()?;
-    let (entry, chain_entry) = emit_one(&mut ops, body, unalign_trap, slots)?;
+    let (entry, chain_entry) = emit_one(&mut ops, body, unalign_trap, slots, allow_self_loop)?;
     let (statics, has_dynamic) = exit_shape(body);
     ops.finalize()
         .map(|buf| {
@@ -679,7 +740,7 @@ pub fn emit_group(
     let mut ops = arch::Assembler::new()?;
     let mut offs = Vec::with_capacity(bodies.len());
     for (body, slots) in bodies {
-        offs.push(emit_one(&mut ops, body, unalign_trap, slots)?);
+        offs.push(emit_one(&mut ops, body, unalign_trap, slots, true)?);
     }
     let buf = ops.finalize().map_err(|_| super::EmitError::Finalize)?;
     let shared = Arc::new(buf);
@@ -711,6 +772,7 @@ fn emit_one(
     body: &super::TbBody,
     unalign_trap: bool,
     slots: &[LinkSlot],
+    allow_self_loop: bool,
 ) -> Result<(dynasmrt::AssemblyOffset, dynasmrt::AssemblyOffset), super::EmitError> {
     use super::native::{emit_chain_entry, emit_epilogue, emit_prologue, EXIT_FALL};
 
@@ -751,12 +813,18 @@ fn emit_one(
     if exit_it != body.it_entry {
         super::native::emit_itstate_store(&mut *ops, exit_it);
     }
-    let mut tape = SlotTape::new(slots);
+    // Store-free, non-IT blocks can branch directly to `chain_lbl` on
+    // self-loops (no indirect slot lookup; `chain_entry` still enforces
+    // op/block budgets and hook-armed budget_blocks == 0).
+    let self_loop = (allow_self_loop && body.store_mask == 0 && body.it_entry == 0)
+        .then_some((body.pc, chain_lbl));
+    let mut tape = SlotTape::with_self_loop(slots, self_loop);
+    let _mmio_guard = arch::SharedMmioGuard::begin(&mut *ops);
     let mut pc = body.pc;
     let mut it = body.it_entry;
     let mut edged = false;
     let n = body.ops.len();
-    let merges = flag_merge_bits(&body.ops);
+    let merges = flag_merge_bits(&body.ops, body.it_entry);
     for (i, op) in body.ops.iter().enumerate() {
         if let TbOp::V16(Inst16::It { cond, mask }) = *op {
             // No-op template (the exit store materializes the set).
@@ -793,6 +861,7 @@ fn emit_one(
     // (the driver re-runs it with fresh budgets).
     arch::mark_label(&mut *ops, brk);
     emit_epilogue(&mut *ops, EXIT_FALL, body.pc);
+    _mmio_guard.finish(&mut *ops);
     Ok((entry, chain_entry))
 }
 
@@ -1204,16 +1273,16 @@ mod tests {
         });
         // Run covered by the last: only it merges.
         assert_eq!(
-            flag_merge_bits(&[adds(0), adds(1), bne]),
+            flag_merge_bits(&[adds(0), adds(1), bne], 0),
             vec![false, true, false]
         );
         // A memory observation forces the merge before it.
         assert_eq!(
-            flag_merge_bits(&[adds(0), ldr, bne]),
+            flag_merge_bits(&[adds(0), ldr, bne], 0),
             vec![true, false, false]
         );
         // Lone producer before an exit merges.
-        assert_eq!(flag_merge_bits(&[adds(0)]), vec![true]);
+        assert_eq!(flag_merge_bits(&[adds(0)], 0), vec![true]);
     }
 
     #[test]
@@ -1268,7 +1337,8 @@ mod tests {
     fn shift_imm_matches_all_amounts() {
         use crate::cpu::decode16::ShiftImm as K;
         for kind in [K::Lsl, K::Lsr, K::Asr] {
-            for amount in 0..32u8 {
+            let max = if matches!(kind, K::Lsl) { 31 } else { 32 };
+            for amount in 0..=max {
                 let op = TbOp::V16(Inst16::ShiftImm {
                     rd: 1,
                     rm: 4,
@@ -2295,7 +2365,11 @@ mod tests {
             let ((nr, nx), code) = run_native(&op, &regs, &xpsr, 0x1000, false);
             assert_eq!(exit_reason(code), EXIT_HALT, "{op:?} even target");
             assert_eq!(exit_pc(code), 0x1000, "HALT carries the op PC");
-            assert_eq!((nr, nx), (regs, xpsr), "halt is effect-free");
+            let mut expected = regs;
+            if mk == 1 {
+                expected.lr = 0x1000u32.wrapping_add(2) | 1;
+            }
+            assert_eq!((nr, nx), (expected, xpsr), "halt matches interpreter state");
         }
     }
 
@@ -3255,7 +3329,7 @@ mod tests {
             0x1000,
             false,
         );
-        assert_eq!(nr.r[0], crate::cpu::registers::XPSR_T);
+        assert_eq!(nr.r[0], 0);
     }
 
     #[test]

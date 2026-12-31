@@ -33,25 +33,25 @@ pub mod elc {
     /// `ADC140` scan end.
     pub const ADC0_SCAN_END: u8 = 0x29;
     /// `IIC0` receive data full.
-    pub const IIC0_RXI: u8 = 0x2F;
+    pub const IIC0_RXI: u8 = 0x35;
     /// `IIC0` transmit data empty.
-    pub const IIC0_TXI: u8 = 0x30;
+    pub const IIC0_TXI: u8 = 0x36;
     /// `IIC0` transmit end.
-    pub const IIC0_TEI: u8 = 0x31;
+    pub const IIC0_TEI: u8 = 0x37;
     /// `IIC0` transfer error / event (START/STOP/NACK).
-    pub const IIC0_ERI: u8 = 0x32;
+    pub const IIC0_ERI: u8 = 0x38;
     /// `IIC1` receive data full.
-    pub const IIC1_RXI: u8 = 0x34;
+    pub const IIC1_RXI: u8 = 0x3A;
     /// `IIC1` transmit data empty.
-    pub const IIC1_TXI: u8 = 0x35;
+    pub const IIC1_TXI: u8 = 0x3B;
     /// `IIC1` transmit end.
-    pub const IIC1_TEI: u8 = 0x36;
+    pub const IIC1_TEI: u8 = 0x3C;
     /// `IIC1` transfer error / event.
-    pub const IIC1_ERI: u8 = 0x37;
-    /// `GPT0` capture/compare A (`GPTn` = `0x46 + 8*n`).
-    pub const GPT0_CCMPA: u8 = 0x46;
-    /// `GPT0` counter overflow (`GPTn` = `0x4C + 8*n`).
-    pub const GPT0_OVF: u8 = 0x4C;
+    pub const IIC1_ERI: u8 = 0x3D;
+    /// `GPT0` capture/compare A (`GPTn` = `0x57 + 8*n`).
+    pub const GPT0_CCMPA: u8 = 0x57;
+    /// `GPT0` counter overflow (`GPTn` = `0x5D + 8*n`).
+    pub const GPT0_OVF: u8 = 0x5D;
     /// `SCI0` RXI / TXI / TEI.
     pub const SCI0_RXI: u8 = 0x98;
     /// `SCI0` TXI.
@@ -69,17 +69,17 @@ pub mod elc {
     /// `SCI9` TXI.
     pub const SCI9_TXI: u8 = 0xA9;
     /// `SPI0` receive buffer full.
-    pub const SPI0_RXI: u8 = 0xAE;
+    pub const SPI0_RXI: u8 = 0xAD;
     /// `SPI0` transmit buffer empty.
-    pub const SPI0_TXI: u8 = 0xAF;
+    pub const SPI0_TXI: u8 = 0xAE;
     /// `SPI0` idle.
-    pub const SPI0_IDLE: u8 = 0xB0;
+    pub const SPI0_IDLE: u8 = 0xAF;
     /// `SPI1` receive buffer full.
-    pub const SPI1_RXI: u8 = 0xB3;
+    pub const SPI1_RXI: u8 = 0xB2;
     /// `SPI1` transmit buffer empty.
-    pub const SPI1_TXI: u8 = 0xB4;
+    pub const SPI1_TXI: u8 = 0xB3;
     /// `SPI1` idle.
-    pub const SPI1_IDLE: u8 = 0xB5;
+    pub const SPI1_IDLE: u8 = 0xB4;
 }
 
 /// Shared `ICU` state allowing RA4M1 peripherals to fire ELC events.

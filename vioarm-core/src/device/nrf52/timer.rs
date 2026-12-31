@@ -86,18 +86,27 @@ impl Nrf52Timer {
         let next = ((u64::from(prev).wrapping_add(steps)) % period) as u32;
         self.counter = next;
 
-        for i in 0..6 {
+        let mut order: [(u64, usize); 6] = core::array::from_fn(|i| {
             let target = self.cc[i] & mask;
-            let dist = target.wrapping_sub(prev) & mask;
-            if (dist > 0 && u64::from(dist) <= steps) || (steps >= period) {
+            let raw = u64::from(target.wrapping_sub(prev) & mask);
+            let dist = if raw == 0 { period } else { raw };
+            (dist, i)
+        });
+        order.sort_by_key(|&(d, i)| (d, i));
+        let mut effective_steps = steps;
+        for (dist, i) in order {
+            if dist <= effective_steps {
                 self.ev_compare[i] = 1;
-                if (self.shorts & (1u32 << i)) != 0 {
-                    // COMPARE[i]_CLEAR
-                    self.counter = 0;
-                }
-                if (self.shorts & (1u32 << (i + 8))) != 0 {
-                    // COMPARE[i]_STOP
+                let clears = (self.shorts & (1u32 << i)) != 0;
+                let stops = (self.shorts & (1u32 << (i + 8))) != 0;
+                if stops {
                     self.running = false;
+                    self.counter = if clears { 0 } else { self.cc[i] & mask };
+                    effective_steps = dist;
+                } else if clears {
+                    let rem = steps.saturating_sub(dist);
+                    self.counter = (rem % period) as u32;
+                    effective_steps = dist;
                 }
             }
         }
@@ -140,7 +149,7 @@ impl Peripheral for Nrf52Timer {
                 self.counter = 0;
                 self.frac_cycles = 0;
             }
-            TASKS_COUNT if shift == 0 && (val & 1) != 0 && (self.mode & 3) != 0 => {
+            TASKS_COUNT if shift == 0 && (val & 1) != 0 && self.running && matches!(self.mode & 3, 1 | 2) => {
                 self.advance_ticks(1);
             }
             r if (TASKS_CAPTURE_BASE..TASKS_CAPTURE_BASE + 24).contains(&r)
@@ -159,7 +168,7 @@ impl Peripheral for Nrf52Timer {
             INTENCLR => self.inten &= !lane,
             MODE => self.mode = merge_byte(self.mode, val, shift) & 3,
             BITMODE => self.bitmode = merge_byte(self.bitmode, val, shift) & 3,
-            PRESCALER => self.prescaler = merge_byte(self.prescaler, val, shift) & 0xF,
+            PRESCALER if !self.running => self.prescaler = merge_byte(self.prescaler, val, shift) & 0xF,
             r if (CC_BASE..CC_BASE + 24).contains(&r) => {
                 let idx = ((r - CC_BASE) / 4) as usize;
                 self.cc[idx] = merge_byte(self.cc[idx], val, shift);

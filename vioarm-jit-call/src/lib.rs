@@ -61,8 +61,12 @@
 #[must_use]
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub fn call0(entry: *const u8) -> u64 {
+    assert!(!entry.is_null(), "vioarm-jit-call: null entry pointer");
     // THREE LINES OF UNSAFE (1/2): transmute the entry pointer and jump.
-    // `extern "C" fn() -> u64`: no arguments, `u64` in RAX/X0.
+    // `sysv64` on x86_64 matches the SysV-only emitter (including Win64).
+    #[cfg(target_arch = "x86_64")]
+    let target: extern "sysv64" fn() -> u64 = unsafe { core::mem::transmute(entry) };
+    #[cfg(not(target_arch = "x86_64"))]
     let target: extern "C" fn() -> u64 = unsafe { core::mem::transmute(entry) };
     target()
 }
@@ -80,6 +84,7 @@ pub fn call0(entry: *const u8) -> u64 {
 #[must_use]
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub fn call1(entry: *const u8, arg: u64) -> u64 {
+    assert!(!entry.is_null(), "vioarm-jit-call: null entry pointer");
     // THREE LINES OF UNSAFE (2/2): transmute the entry pointer and jump.
     #[cfg(target_arch = "x86_64")]
     let target: extern "sysv64" fn(u64) -> u64 = unsafe { core::mem::transmute(entry) };

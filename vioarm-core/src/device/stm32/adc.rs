@@ -687,19 +687,26 @@ impl Behavior for AdcBehavior {
             } else {
                 self.config.jdr1_off
             };
+            let len = self.injected_len(view);
+            let next = self.jindex + 1;
+            let end_of_seq = next >= len;
             let jeoc_flags = if self.config.is_v3 {
-                (1 << 5) | (1 << 6) // JEOC@5 | JEOS@6
-            } else {
+                if end_of_seq {
+                    (1 << 5) | (1 << 6) // JEOC@5 | JEOS@6
+                } else {
+                    1 << 5 // JEOC@5 only until end of injected sequence
+                }
+            } else if end_of_seq {
                 JEOC | JSTRT
+            } else {
+                JSTRT
             };
             view.set(jdr_base + self.jindex * 4, aligned);
             view.set(
                 self.config.sr_off,
                 view.get(self.config.sr_off) | jeoc_flags,
             );
-            let len = self.injected_len(view);
-            let next = self.jindex + 1;
-            if next < len {
+            if !end_of_seq {
                 // Walk the rest of the injected sequence.
                 self.jindex = next;
                 self.jconverting = Some(Conversion {
@@ -754,10 +761,12 @@ impl Behavior for AdcBehavior {
             )
         };
         let len = self.sequence_len(view);
-        let at_end = !continuous && (!scan || self.sq_index + 1 >= len);
+        let at_end = !scan || self.sq_index + 1 >= len;
         if at_end && jauto {
             self.start_injected(view);
-            return;
+            if !continuous {
+                return;
+            }
         }
         // Continuous or scan mode re-arms the next conversion immediately.
         let next = if continuous && scan {
@@ -792,9 +801,14 @@ impl Behavior for AdcBehavior {
             return u32::from((sr & ier & mask) != 0);
         }
         let cr1 = view.get(CR1);
-        // H7 uses IER at sr_off+4 with EOCIE at bit 2, while F1/F4 use CR1 at 0x04 with EOCIE at bit 5
-        let ier = view.get(self.config.sr_off + 4);
-        let eocie = (cr1 & EOCIE != 0) || (ier & (1 << 2) != 0);
+        // H7/F0 use IER at sr_off+4 (has_adrdy) with EOCIE at bit 2; F1/F4/L1 use CR1.EOCIE at bit 5
+        // (on F1/F4, bit 2 of offset 0x04 is CR1.AWDCH[2], not EOCIE).
+        let eocie = if self.config.has_adrdy {
+            let ier = view.get(self.config.sr_off + 4);
+            (cr1 & EOCIE != 0) || (ier & (1 << 2) != 0)
+        } else {
+            cr1 & EOCIE != 0
+        };
         u32::from(
             (sr & self.config.eoc_bit != 0 && eocie)
                 || (sr & JEOC != 0 && cr1 & JEOCIE != 0)
@@ -1679,7 +1693,7 @@ mod tests {
         write_word(
             &mut adc,
             super::JSQR_OFFSET,
-            (1 << 21) | (3 << 15) | (8 << 10),
+            (1 << 20) | (3 << 15) | (8 << 10),
         );
         write_word(&mut adc, CR2, ADON | JSWSTART_F1);
         assert_eq!(adc.pending(), 0, "JEOCIE off");

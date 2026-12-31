@@ -48,8 +48,71 @@ pub fn emit_fall_edge(ops: &mut A, end_pc: u32, slot: u64) {
     super::native::emit_static_edge(ops, super::native::EXIT_FALL, end_pc, slot, 0);
 }
 
-fn regs_off() -> i32 {
-    core::mem::offset_of!(crate::jit::NativeCtx, regs) as i32
+/// Static branch edge with direct self-loop fast path (#4): when the
+/// target equals the current store-free block's PC, jump straight to
+/// `chain_lbl` instead of checking `LinkSlot`/`link_epoch`/`write_gen`.
+fn emit_edge(
+    ops: &mut A,
+    reason: u32,
+    target: u32,
+    tape: &mut super::templates::SlotTape<'_>,
+    taken_extra: u32,
+) {
+    let slot = tape.take();
+    if let Some((loop_pc, chain_lbl)) = tape.self_loop() {
+        if target == loop_pc {
+            if taken_extra != 0 {
+                let acc_cc = core::mem::offset_of!(crate::jit::NativeCtx, acc_cyccnt) as i32;
+                let extra = taken_extra as i32;
+                dynasm!(ops
+                    ; .arch x64
+                    ; mov rdi, [rsp]
+                    ; add QWORD [rdi + acc_cc], extra
+                );
+            }
+            dynasm!(ops ; .arch x64 ; jmp =>chain_lbl);
+            return;
+        }
+    }
+    super::native::emit_static_edge(ops, reason, target, slot, taken_extra);
+}
+
+std::thread_local! {
+    /// Active per-block shared MMIO side-exit label (`(label, used)`).
+    static SHARED_MMIO: std::cell::Cell<Option<(dynasmrt::DynamicLabel, bool)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// RAII scope for a per-block shared `mem_side_exit` tail (#5).
+pub(crate) struct SharedMmioGuard;
+
+impl SharedMmioGuard {
+    pub(crate) fn begin(ops: &mut A) -> Self {
+        let lbl = ops.new_dynamic_label();
+        SHARED_MMIO.with(|c| c.set(Some((lbl, false))));
+        Self
+    }
+
+    pub(crate) fn finish(self, ops: &mut A) {
+        let entry = SHARED_MMIO.with(|c| c.take());
+        if let Some((lbl, true)) = entry {
+            use super::native::{emit_epilogue_dynamic, EXIT_MMIO};
+            let fault = fault_off();
+            dynasm!(ops
+                ; .arch x64
+                ; =>lbl
+                ; mov rdi, [rsp]
+                ; mov [rdi + fault], r10d
+            );
+            emit_epilogue_dynamic(ops, EXIT_MMIO);
+        }
+    }
+}
+
+impl Drop for SharedMmioGuard {
+    fn drop(&mut self) {
+        SHARED_MMIO.with(|c| c.set(None));
+    }
 }
 
 fn reg_off(i: usize) -> i32 {
@@ -81,21 +144,10 @@ fn load(ops: &mut A, guest: u8, into_eax: bool) {
         (2, false) => dynasm!(ops ; .arch x64 ; mov ecx, r13d),
         (3, false) => dynasm!(ops ; .arch x64 ; mov ecx, r14d),
         _ => {
-            let ctx = regs_off();
             if into_eax {
-                dynasm!(ops
-                    ; .arch x64
-                    ; mov rsi, [rsp]
-                    ; mov rsi, [rsi + ctx]
-                    ; mov eax, [rsi + off]
-                );
+                dynasm!(ops ; .arch x64 ; mov eax, [rbp + off]);
             } else {
-                dynasm!(ops
-                    ; .arch x64
-                    ; mov rsi, [rsp]
-                    ; mov rsi, [rsi + ctx]
-                    ; mov ecx, [rsi + off]
-                );
+                dynasm!(ops ; .arch x64 ; mov ecx, [rbp + off]);
             }
         }
     }
@@ -109,60 +161,57 @@ fn store(ops: &mut A, guest: u8) {
         1 => dynasm!(ops ; .arch x64 ; mov r12d, eax),
         2 => dynasm!(ops ; .arch x64 ; mov r13d, eax),
         3 => dynasm!(ops ; .arch x64 ; mov r14d, eax),
-        _ => {
-            let ctx = regs_off();
-            dynasm!(ops
-                ; .arch x64
-                ; mov rsi, [rsp]
-                ; mov rsi, [rsi + ctx]
-                ; mov [rsi + off], eax
-            );
-        }
+        _ => dynasm!(ops ; .arch x64 ; mov [rbp + off], eax),
     }
 }
 
-/// Merge full NZCV from `ah` ( LAHF image) + `dl` (V) into `r15d`.
+/// Merge full NZCV from `ah` (LAHF image) + `dl` (V) into `r15d`.
 /// Clobbers `ecx`, `esi`; preserves `eax`.
 fn merge_nzcv(ops: &mut A) {
     dynasm!(ops
         ; .arch x64
         ; movzx ecx, ah
         ; mov esi, ecx
-        ; and esi, 0x80
+        ; and esi, 0xC0
         ; shl esi, 24
-        ; and ecx, 0x40
-        ; shl ecx, 24
-        ; or esi, ecx
-        ; movzx ecx, ah
         ; and ecx, 1
         ; shl ecx, 29
         ; or esi, ecx
         ; movzx ecx, dl
         ; shl ecx, 28
         ; or esi, ecx
-        ; mov ecx, r15d
-        ; and ecx, 0x0FFFFFFF
-        ; or ecx, esi
-        ; mov r15d, ecx
+        ; and r15d, 0x0FFFFFFF
+        ; or r15d, esi
     );
 }
 
-/// Merge N/Z from `ah`, preserve C, clear V (matches `set_nz(res, false)`).
-/// Clobbers `ecx`, `esi`.
-fn merge_nz(ops: &mut A) {
+/// Merge N/Z/C from `ah` (LAHF image), preserve V (matches `write_shift_flags`).
+/// Clobbers `ecx`, `esi`; preserves `eax`.
+fn merge_nzc(ops: &mut A) {
     dynasm!(ops
         ; .arch x64
         ; movzx ecx, ah
         ; mov esi, ecx
-        ; and esi, 0x80
+        ; and esi, 0xC0
         ; shl esi, 24
-        ; and ecx, 0x40
-        ; shl ecx, 24
+        ; and ecx, 1
+        ; shl ecx, 29
         ; or esi, ecx
-        ; mov ecx, r15d
-        ; and ecx, 0x2FFFFFFF
-        ; or ecx, esi
-        ; mov r15d, ecx
+        ; and r15d, 0x1FFFFFFF
+        ; or r15d, esi
+    );
+}
+
+/// Merge N/Z from `ah`, preserve C and V (matches `set_nz(res, xpsr.v())`).
+/// Clobbers `ecx`.
+fn merge_nz(ops: &mut A) {
+    dynasm!(ops
+        ; .arch x64
+        ; movzx ecx, ah
+        ; and ecx, 0xC0
+        ; shl ecx, 24
+        ; and r15d, 0x3FFFFFFF
+        ; or r15d, ecx
     );
 }
 
@@ -418,11 +467,11 @@ fn emit16_term(
     pc: u32,
     tape: &mut super::templates::SlotTape<'_>,
 ) -> bool {
-    use super::native::{emit_static_edge, EXIT_BRANCH};
+    use super::native::EXIT_BRANCH;
     use crate::cpu::decode16::Inst16 as I;
     match *inst {
         I::Branch { off } => {
-            emit_static_edge(ops, EXIT_BRANCH, b_target(pc, off), tape.take(), 0);
+            emit_edge(ops, EXIT_BRANCH, b_target(pc, off), tape, 0);
             true
         }
         I::BranchCond { cond, off } => {
@@ -445,15 +494,15 @@ fn emit16_term(
             } else {
                 dynasm!(ops ; .arch x64 ; test eax, eax ; jnz =>fall);
             }
-            emit_static_edge(
+            emit_edge(
                 ops,
                 EXIT_BRANCH,
                 b_target(pc, off),
-                tape.take(),
+                tape,
                 super::native::BRANCH_TAKEN_EXTRA,
             );
             dynasm!(ops ; .arch x64 ; =>fall);
-            emit_static_edge(ops, EXIT_BRANCH, pc.wrapping_add(2), tape.take(), 0);
+            emit_edge(ops, EXIT_BRANCH, pc.wrapping_add(2), tape, 0);
             true
         }
         I::Bx { rm } => emit_bx(ops, rm, pc, false, tape),
@@ -475,18 +524,18 @@ fn emit32_term(
     trap: bool,
     tape: &mut super::templates::SlotTape<'_>,
 ) -> bool {
-    use super::native::{emit_static_edge, EXIT_BRANCH};
+    use super::native::EXIT_BRANCH;
     use crate::cpu::decode32::Inst32 as I;
     match *inst {
         I::Bl { off } => {
             let lr = pc.wrapping_add(4) | 1;
             dynasm!(ops ; .arch x64 ; mov eax, lr as i32);
             store_lr(ops);
-            emit_static_edge(ops, EXIT_BRANCH, b_target(pc, off), tape.take(), 0);
+            emit_edge(ops, EXIT_BRANCH, b_target(pc, off), tape, 0);
             true
         }
         I::BranchWide { off } => {
-            emit_static_edge(ops, EXIT_BRANCH, b_target(pc, off), tape.take(), 0);
+            emit_edge(ops, EXIT_BRANCH, b_target(pc, off), tape, 0);
             true
         }
         I::BranchCondWide { cond, off } => {
@@ -520,14 +569,8 @@ fn emit32_term(
 /// Store `eax` to the guest `LR` (memory path — `lr` is never pinned).
 /// Clobbers `rsi`; preserves `edx` (the dynamic-edge target register).
 fn store_lr(ops: &mut A) {
-    let ctx = regs_off();
     let off = lr_off();
-    dynasm!(ops
-        ; .arch x64
-        ; mov rsi, [rsp]
-        ; mov rsi, [rsi + ctx]
-        ; mov [rsi + off], eax
-    );
+    dynasm!(ops ; .arch x64 ; mov [rbp + off], eax);
 }
 
 /// Register-indirect branch (P2-4): fast path for plain Thumb targets
@@ -572,6 +615,11 @@ fn emit_bx(
     dynasm!(ops ; .arch x64 ; and edx, 0xFFFFFFFEu32 as i32);
     emit_dynamic_edge(ops, tape.take());
     dynasm!(ops ; .arch x64 ; =>halt);
+    if link {
+        let lr = pc.wrapping_add(2) | 1;
+        dynasm!(ops ; .arch x64 ; mov eax, lr as i32);
+        store_lr(ops);
+    }
     emit_epilogue(ops, EXIT_HALT, pc);
     dynasm!(ops ; .arch x64 ; =>side);
     // `fault_addr` is unread on this path (`mem_access` is `None` for
@@ -692,8 +740,7 @@ fn emit_mrs(ops: &mut A, rd: u8, sys: crate::cpu::decode32::SysReg, pc: u32) -> 
             true
         }
         S::Epsr => {
-            let t = XPSR_T as i32;
-            dynasm!(ops ; .arch x64 ; mov eax, t);
+            dynasm!(ops ; .arch x64 ; xor eax, eax);
             store(ops, rd);
             true
         }
@@ -786,7 +833,6 @@ fn mrs_unpriv(ops: &mut A, present: impl FnOnce(&mut A)) {
 fn mrs_sp_bank(ops: &mut A, main: bool) {
     let use_sp = ops.new_dynamic_label();
     let done = ops.new_dynamic_label();
-    let ctx = regs_off();
     let sp_off = core::mem::offset_of!(Registers, sp) as i32;
     let msp = core::mem::offset_of!(Registers, msp) as i32;
     let psp = core::mem::offset_of!(Registers, psp) as i32;
@@ -805,38 +851,16 @@ fn mrs_sp_bank(ops: &mut A, main: bool) {
     );
     // Process mode.
     if main {
-        dynasm!(ops
-            ; .arch x64
-            ; mov rsi, [rsp]
-            ; mov rsi, [rsi + ctx]
-            ; mov eax, [rsi + msp]
-            ; jmp =>done
-        );
+        dynasm!(ops ; .arch x64 ; mov eax, [rbp + msp] ; jmp =>done);
     } else {
-        dynasm!(ops
-            ; .arch x64
-            ; mov rsi, [rsp]
-            ; mov rsi, [rsi + ctx]
-            ; mov eax, [rsi + sp_off]
-            ; jmp =>done
-        );
+        dynasm!(ops ; .arch x64 ; mov eax, [rbp + sp_off] ; jmp =>done);
     }
     // Handler mode and unprivileged-thread SPSEL: the active `sp` side.
     dynasm!(ops ; .arch x64 ; =>use_sp);
     if main {
-        dynasm!(ops
-            ; .arch x64
-            ; mov rsi, [rsp]
-            ; mov rsi, [rsi + ctx]
-            ; mov eax, [rsi + sp_off]
-        );
+        dynasm!(ops ; .arch x64 ; mov eax, [rbp + sp_off]);
     } else {
-        dynasm!(ops
-            ; .arch x64
-            ; mov rsi, [rsp]
-            ; mov rsi, [rsi + ctx]
-            ; mov eax, [rsi + psp]
-        );
+        dynasm!(ops ; .arch x64 ; mov eax, [rbp + psp]);
     }
     dynasm!(ops ; .arch x64 ; =>done);
 }
@@ -892,12 +916,26 @@ fn emit_msr(ops: &mut A, rn: u8, sys: crate::cpu::decode32::SysReg, pc: u32) -> 
             true
         }
         S::Primask => {
+            let allow = ops.new_dynamic_label();
+            let done = ops.new_dynamic_label();
             dynasm!(ops
                 ; .arch x64
+                ; mov rsi, [rsp]
+                ; mov rsi, [rsi + ipsr_off()]
+                ; movzx ecx, BYTE [rsi]
+                ; test ecx, ecx
+                ; jnz =>allow
+                ; mov rsi, [rsp]
+                ; mov rsi, [rsi + control_off()]
+                ; mov ecx, [rsi]
+                ; test ecx, 1
+                ; jnz =>done
+                ; =>allow
                 ; and eax, 1
                 ; mov rsi, [rsp]
                 ; mov rsi, [rsi + primask_off()]
                 ; mov [rsi], al
+                ; =>done
             );
             true
         }
@@ -917,19 +955,19 @@ fn emit_cond_pair(
     fall: u32,
     tape: &mut super::templates::SlotTape<'_>,
 ) {
-    use super::native::{emit_static_edge, EXIT_BRANCH};
+    use super::native::EXIT_BRANCH;
     cond_bit(ops, cond);
     let fall_lbl = ops.new_dynamic_label();
     dynasm!(ops ; .arch x64 ; jz =>fall_lbl);
-    emit_static_edge(
+    emit_edge(
         ops,
         EXIT_BRANCH,
         taken,
-        tape.take(),
+        tape,
         super::native::BRANCH_TAKEN_EXTRA,
     );
     dynasm!(ops ; .arch x64 ; =>fall_lbl);
-    emit_static_edge(ops, EXIT_BRANCH, fall, tape.take(), 0);
+    emit_edge(ops, EXIT_BRANCH, fall, tape, 0);
 }
 
 /// Condition select: evaluate `cond` (0-13) against the pinned NZCV
@@ -1085,6 +1123,7 @@ fn cmp_ri(ops: &mut A, rn: u8, imm: i32, merge: bool) -> bool {
 /// fast path pays one extra `jmp` over the probe; colliding hot pages
 /// settle instead of side-exiting every access.
 fn mem_guard(ops: &mut A, size: u32, is_write: bool, trap: bool, side: dynasmrt::DynamicLabel) {
+    dynasm!(ops ; .arch x64 ; mov r10d, ecx);
     if size > 1 {
         // Page-cross check (host pages need not be adjacent).
         let limit = (0x1000 - size) as i32;
@@ -1114,7 +1153,6 @@ fn mem_guard(ops: &mut A, size: u32, is_write: bool, trap: bool, side: dynasmrt:
     let vptr = vtag + 8;
     dynasm!(ops
         ; .arch x64
-        ; mov r10d, ecx
         ; mov rsi, [rsp]
         ; mov rsi, [rsi + tlb]
         ; mov eax, r10d
@@ -1152,9 +1190,23 @@ fn mem_guard(ops: &mut A, size: u32, is_write: bool, trap: bool, side: dynasmrt:
 /// (saved in `R10D` by the guard contract) and exit with `(MMIO, op_pc)`
 /// for driver handling (interp re-execution + TLB fill attempt).
 fn mem_side_exit(ops: &mut A, op_pc: u32) {
-    use super::native::{emit_epilogue, emit_pin_flush, EXIT_MMIO};
+    let shared = SHARED_MMIO.with(|c| {
+        c.get().map(|(lbl, _)| {
+            c.set(Some((lbl, true)));
+            lbl
+        })
+    });
+    if let Some(lbl) = shared {
+        let pc = op_pc as i32;
+        dynasm!(ops
+            ; .arch x64
+            ; mov edx, pc
+            ; jmp =>lbl
+        );
+        return;
+    }
+    use super::native::{emit_epilogue, EXIT_MMIO};
     let fault = fault_off();
-    emit_pin_flush(ops);
     dynasm!(ops
         ; .arch x64
         ; mov rdi, [rsp]
@@ -1193,14 +1245,8 @@ fn mem_site(
 /// Store `r8d` to the guest `sp` field (memory path — `sp` is never
 /// pinned). Clobbers `rsi`.
 fn store_sp_r8(ops: &mut A) {
-    let ctx = regs_off();
     let off = core::mem::offset_of!(Registers, sp) as i32;
-    dynasm!(ops
-        ; .arch x64
-        ; mov rsi, [rsp]
-        ; mov rsi, [rsi + ctx]
-        ; mov [rsi + off], r8d
-    );
+    dynasm!(ops ; .arch x64 ; mov [rbp + off], r8d);
 }
 
 /// One multi-word transfer slot (P2-5, S3): word index from the cursor
@@ -1244,23 +1290,40 @@ fn multi_tail(ops: &mut A, op_pc: u32, side: dynasmrt::DynamicLabel) {
 /// `R8D`–`R11D`, and `R10D`.
 fn bump_if_code(ops: &mut A) {
     let tlb = tlb_off();
+    let priv_off = priv_off();
     let epoch = epoch_off();
     let code = super::tlb::TLB_CODE as i8;
-    let bump = ops.new_dynamic_label();
+    let vtag = super::tlb::TLB_VICTIM_OFF as i32;
+    let vperms = vtag + 4;
+    let check_victim = ops.new_dynamic_label();
+    let do_bump = ops.new_dynamic_label();
+    let done = ops.new_dynamic_label();
     dynasm!(ops
         ; .arch x64
         ; mov edx, r10d
         ; shr edx, 12
+        ; mov edi, edx
         ; and edx, 63
         ; shl edx, 4
+        ; shl edi, 1
         ; mov rsi, [rsp]
+        ; or edi, [rsi + priv_off]
         ; mov rsi, [rsi + tlb]
+        ; cmp DWORD [rsi + rdx], edi
+        ; jne =>check_victim
         ; test BYTE [rsi + rdx + 4], code
-        ; jz =>bump
+        ; jnz =>do_bump
+        ; jmp =>done
+        ; =>check_victim
+        ; cmp DWORD [rsi + vtag], edi
+        ; jne =>done
+        ; test BYTE [rsi + vperms], code
+        ; jz =>done
+        ; =>do_bump
         ; mov rdi, [rsp]
         ; mov rdi, [rdi + epoch]
         ; inc QWORD [rdi]
-        ; =>bump
+        ; =>done
     );
 }
 
@@ -1288,7 +1351,7 @@ fn emit_push(ops: &mut A, regs: u8, include_lr: bool, pc: u32) -> bool {
     // Cursor: `R8D = sp - 4n`.
     load(ops, 13, false);
     dynasm!(ops ; .arch x64 ; mov r8d, ecx ; sub r8d, 4 * n);
-    dynasm!(ops ; .arch x64 ; test r8d, 3 ; jnz =>side);
+    dynasm!(ops ; .arch x64 ; mov r10d, r8d ; test r8d, 3 ; jnz =>side);
     // Phase 1: probe every word effect-free, ascending.
     for (off, _) in &slots {
         let off = *off;
@@ -1323,7 +1386,7 @@ fn emit_pop(ops: &mut A, regs: u8, pc: u32) -> bool {
     let side = ops.new_dynamic_label();
     // Cursor: `R8D = sp`.
     load(ops, 13, false);
-    dynasm!(ops ; .arch x64 ; mov r8d, ecx ; test r8d, 3 ; jnz =>side);
+    dynasm!(ops ; .arch x64 ; mov r8d, ecx ; mov r10d, r8d ; test r8d, 3 ; jnz =>side);
     let mut idx = 0i32;
     for r in 0..8u8 {
         if regs & (1 << r) == 0 {
@@ -1364,7 +1427,7 @@ fn emit_pop_pc(ops: &mut A, regs: u8, pc: u32, tape: &mut super::templates::Slot
     let side = ops.new_dynamic_label();
     let pb = ops.new_dynamic_label();
     load(ops, 13, false);
-    dynasm!(ops ; .arch x64 ; mov r8d, ecx ; test r8d, 3 ; jnz =>side);
+    dynasm!(ops ; .arch x64 ; mov r8d, ecx ; mov r10d, r8d ; test r8d, 3 ; jnz =>side);
     let mut idx = 0i32;
     for r in 0..8u8 {
         if regs & (1 << r) == 0 {
@@ -1437,7 +1500,7 @@ fn emit_ldmstm16(ops: &mut A, is_load: bool, rn: u8, regs: u8, pc: u32) -> bool 
     // Cursor: `R8D = Rn`.
     load(ops, rn, false);
     // Thumb-1 multiples fault on unaligned bases (not trap-gated).
-    dynasm!(ops ; .arch x64 ; mov r8d, ecx ; test r8d, 3 ; jnz =>side);
+    dynasm!(ops ; .arch x64 ; mov r8d, ecx ; mov r10d, r8d ; test r8d, 3 ; jnz =>side);
     let mut idx = 0i32;
     for r in 0..8u8 {
         if regs & (1 << r) == 0 {
@@ -1752,7 +1815,7 @@ fn emit_ldmstm32(
     }
     // Word-aligned transfer base (least-significant bits ignored nowhere
     // — a nonzero value faults, trap-independent).
-    dynasm!(ops ; .arch x64 ; test r8d, 3 ; jnz =>side);
+    dynasm!(ops ; .arch x64 ; mov r10d, r8d ; test r8d, 3 ; jnz =>side);
     let mut idx = 0i32;
     for r in 0..16u8 {
         if regs & (1u16 << r) == 0 {
@@ -2018,9 +2081,17 @@ fn shift_rm_to_ecx(
             dynasm!(ops ; .arch x64 ; ror eax, n ; setc r8b ; mov ecx, eax);
             CarrySrc::SavedR8
         }
-        (S::Lsl, 0) | (S::Lsr, 0) | (S::Asr, 0) => {
+        (S::Lsl, 0) => {
             dynasm!(ops ; .arch x64 ; mov ecx, eax);
             CarrySrc::Current
+        }
+        (S::Lsr, 0 | 32) => {
+            dynasm!(ops ; .arch x64 ; shr eax, 31 ; shr eax, 1 ; setc r8b ; mov ecx, eax);
+            CarrySrc::SavedR8
+        }
+        (S::Asr, 0 | 32) => {
+            dynasm!(ops ; .arch x64 ; sar eax, 31 ; sar eax, 1 ; setc r8b ; mov ecx, eax);
+            CarrySrc::SavedR8
         }
         (S::Lsl, _) => {
             dynasm!(ops ; .arch x64 ; shl eax, n ; setc r8b ; mov ecx, eax);
@@ -2249,7 +2320,9 @@ fn emit_dpreg(
         CarrySrc::Current => CarrySrc::Current,
         CarrySrc::Static(_) => unreachable!("shifts never produce static carry"),
     };
-    load(ops, rn, true);
+    if !matches!(op, O::Mov | O::Mvn) {
+        load(ops, rn, true);
+    }
     exec_dp_op(ops, op, rd, set_flags, carry);
     true
 }
@@ -2484,7 +2557,7 @@ fn merge_reg(ops: &mut A) {
     dynasm!(ops
         ; .arch x64
         ; mov ecx, r15d
-        ; and ecx, 0x0FFFFFFF
+        ; and ecx, 0x1FFFFFFF
         ; or ecx, esi
         ; mov r15d, ecx
     );
@@ -2519,14 +2592,14 @@ fn shift_reg_seq(ops: &mut A, rd: u8, kind: crate::cpu::decode16::Shift, pred: b
         S::Ror => unreachable!("dispatched above"),
     }
     store(ops, rd);
-    dynasm!(ops ; .arch x64 ; lahf ; xor edx, edx);
+    dynasm!(ops ; .arch x64 ; lahf);
     // S4: predicated S-forms skip the merge (extracts touch dead scratch
     // only — the merge is the sole architectural flag write).
     if !pred {
-        merge_nzcv(ops);
+        merge_nzc(ops);
     }
     dynasm!(ops ; .arch x64 ; jmp =>end);
-    // Zero count: copy through with N/Z set, C preserved, V cleared
+    // Zero count: copy through with N/Z set, C and V preserved
     // (matches `write_shift_flags(res, None)` — only C is conditional).
     dynasm!(ops ; .arch x64 ; =>copy);
     store(ops, rd);
@@ -2535,23 +2608,20 @@ fn shift_reg_seq(ops: &mut A, rd: u8, kind: crate::cpu::decode16::Shift, pred: b
         merge_nz(ops);
     }
     dynasm!(ops ; .arch x64 ; jmp =>end);
-    // Big counts per kind. NOTE: mem-path stores reload `rsi`, killing
-    // `esi` — so `v` is spilled to the frame pad slot `[rsp + 8]` on entry
-    // and reloaded after the store (caught by differential: pinned stores
-    // don't touch `rsi`, which is why this only failed for mem lanes).
+    // Big counts per kind: `rbp` pins `ctx.regs`, so `store()` never
+    // touches `esi` — keep the original operand `v` in `esi` across `store`.
     dynasm!(ops ; .arch x64 ; =>big);
     match kind {
         S::Lsl => {
-            // Result 0; C = (count == 32) & bit0(v); N = 0, Z = 1, V = 0.
+            // Result 0; C = (count == 32) & bit0(v); N = 0, Z = 1, V preserved.
             dynasm!(ops
                 ; .arch x64
-                ; mov [rsp + 8], eax
+                ; mov esi, eax
                 ; xor eax, eax
             );
             store(ops, rd);
             dynasm!(ops
                 ; .arch x64
-                ; mov esi, [rsp + 8]
                 ; cmp ecx, 32
                 ; sete dl
                 ; and esi, 1
@@ -2564,16 +2634,15 @@ fn shift_reg_seq(ops: &mut A, rd: u8, kind: crate::cpu::decode16::Shift, pred: b
             }
         }
         S::Lsr => {
-            // Result 0; C = (count == 32) & bit31(v); N = 0, Z = 1, V = 0.
+            // Result 0; C = (count == 32) & bit31(v); N = 0, Z = 1, V preserved.
             dynasm!(ops
                 ; .arch x64
-                ; mov [rsp + 8], eax
+                ; mov esi, eax
                 ; xor eax, eax
             );
             store(ops, rd);
             dynasm!(ops
                 ; .arch x64
-                ; mov esi, [rsp + 8]
                 ; cmp ecx, 32
                 ; sete dl
                 ; shr esi, 31
@@ -2586,16 +2655,15 @@ fn shift_reg_seq(ops: &mut A, rd: u8, kind: crate::cpu::decode16::Shift, pred: b
             }
         }
         S::Asr => {
-            // Result signfill; C = N = sign(v); Z = !sign; V = 0.
+            // Result signfill; C = N = sign(v); Z = !sign; V preserved.
             dynasm!(ops
                 ; .arch x64
-                ; mov [rsp + 8], eax
+                ; mov esi, eax
                 ; sar eax, 31
             );
             store(ops, rd);
             dynasm!(ops
                 ; .arch x64
-                ; mov esi, [rsp + 8]
                 ; shr esi, 31
                 ; mov edx, esi
                 ; shl edx, 29
@@ -2603,6 +2671,7 @@ fn shift_reg_seq(ops: &mut A, rd: u8, kind: crate::cpu::decode16::Shift, pred: b
                 ; or edx, esi
                 ; test esi, esi
                 ; setz cl
+                ; movzx ecx, cl
                 ; shl ecx, 30
                 ; or edx, ecx
                 ; mov esi, edx
@@ -2645,10 +2714,9 @@ fn ror_reg_seq(ops: &mut A, rd: u8, pred: bool) -> bool {
         ; test eax, eax
         ; lahf
         ; or ah, cl
-        ; xor edx, edx
     );
     if !pred {
-        merge_nzcv(ops);
+        merge_nzc(ops);
     }
     dynasm!(ops ; .arch x64 ; jmp =>end);
     // Zero count: copy through with N/Z set, C preserved, V cleared.
@@ -2854,9 +2922,8 @@ fn emit_shift_imm(
         return false;
     }
     load(ops, rm, true);
-    let n = amount as i8;
-    if n == 0 {
-        // Copy with C preserved, V cleared (matches `shift_imm` + `set_nz`).
+    if matches!(kind, ShiftImm::Lsl) && amount == 0 {
+        // `LSL #0` (`MOVS`): copy with C and V preserved.
         store(ops, rd);
         dynasm!(ops ; .arch x64 ; test eax, eax ; lahf);
         if !pred {
@@ -2864,17 +2931,20 @@ fn emit_shift_imm(
         }
         return true;
     }
-    match kind {
-        ShiftImm::Lsl => dynasm!(ops ; .arch x64 ; shl eax, n),
-        ShiftImm::Lsr => dynasm!(ops ; .arch x64 ; shr eax, n),
-        ShiftImm::Asr => dynasm!(ops ; .arch x64 ; sar eax, n),
+    let n = amount as i8;
+    match (kind, amount) {
+        (ShiftImm::Lsr, 0 | 32) => dynasm!(ops ; .arch x64 ; shr eax, 31 ; shr eax, 1),
+        (ShiftImm::Asr, 0 | 32) => dynasm!(ops ; .arch x64 ; sar eax, 31 ; sar eax, 1),
+        (ShiftImm::Lsl, _) => dynasm!(ops ; .arch x64 ; shl eax, n),
+        (ShiftImm::Lsr, _) => dynasm!(ops ; .arch x64 ; shr eax, n),
+        (ShiftImm::Asr, _) => dynasm!(ops ; .arch x64 ; sar eax, n),
     }
     store(ops, rd);
     // CF holds the last bit out (x86 shift semantics match ARM here for
-    // 1..=31); V is always false for shifts.
-    dynasm!(ops ; .arch x64 ; lahf ; xor edx, edx);
+    // 1..=31); V is preserved for shifts.
+    dynasm!(ops ; .arch x64 ; lahf);
     if !pred && merge {
-        merge_nzcv(ops);
+        merge_nzc(ops);
     }
     true
 }

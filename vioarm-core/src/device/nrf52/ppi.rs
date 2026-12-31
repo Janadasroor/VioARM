@@ -38,6 +38,8 @@ pub struct Nrf52Ppi {
     chg: [u32; 6],
     fork: [u32; 32],
     prev_ev: [bool; 20],
+    shadow_armed: [bool; 20],
+    const_one_armed: u32,
 }
 
 impl Nrf52Ppi {
@@ -53,6 +55,8 @@ impl Nrf52Ppi {
             chg: [0; 6],
             fork: [0; 32],
             prev_ev: [false; 20],
+            shadow_armed: [false; 20],
+            const_one_armed: 0,
         }
     }
 }
@@ -65,7 +69,13 @@ impl Peripheral for Nrf52Ppi {
     fn read(&mut self, addr: u32) -> Result<u8, BusError> {
         let off = addr.wrapping_sub(BASE);
         if (CONST_ONE_OFF..CONST_ONE_OFF + 4).contains(&off) {
-            return Ok(if off == CONST_ONE_OFF { 1 } else { 0 });
+            if self.const_one_armed > 0 {
+                if off == CONST_ONE_OFF + 3 {
+                    self.const_one_armed -= 1;
+                }
+                return Ok(if off == CONST_ONE_OFF { 1 } else { 0 });
+            }
+            return Ok(0);
         }
         let reg = off & !3;
         let shift = (off & 3) * 8;
@@ -94,17 +104,20 @@ impl Peripheral for Nrf52Ppi {
         let off = addr.wrapping_sub(BASE);
         // Shadow EEP sample written back by SystemMemory dma_mailbox: fire TEP on 0->1 edge!
         if (SHADOW_BASE..SHADOW_BASE + 20 * 4).contains(&off) {
-            if (off & 3) == 0 {
-                let ch = ((off - SHADOW_BASE) / 4) as usize;
+            let ch = ((off - SHADOW_BASE) / 4) as usize;
+            if (off & 3) == 0 && self.shadow_armed[ch] {
+                self.shadow_armed[ch] = false;
                 let cur = (val & 1) != 0;
                 let rising = cur && !self.prev_ev[ch];
                 self.prev_ev[ch] = cur;
                 if rising && (self.chen & (1u32 << ch)) != 0 {
                     let mut mb = self.mailbox.lock().unwrap();
                     if self.tep[ch] != 0 {
+                        self.const_one_armed += 1;
                         mb.push((BASE + CONST_ONE_OFF, self.tep[ch], 4));
                     }
                     if self.fork[ch] != 0 {
+                        self.const_one_armed += 1;
                         mb.push((BASE + CONST_ONE_OFF, self.fork[ch], 4));
                     }
                 }
@@ -155,10 +168,8 @@ impl Peripheral for Nrf52Ppi {
         }
         let mut mb = self.mailbox.lock().unwrap();
         for ch in 0..20 {
-            if (self.chen & (1u32 << ch)) != 0
-                && self.eep[ch] != 0
-                && (self.tep[ch] != 0 || self.fork[ch] != 0)
-            {
+            if (self.chen & (1u32 << ch)) != 0 && self.eep[ch] != 0 && (self.tep[ch] != 0 || self.fork[ch] != 0) {
+                self.shadow_armed[ch] = true;
                 mb.push((self.eep[ch], BASE + SHADOW_BASE + (ch as u32) * 4, 4));
             }
         }
@@ -171,6 +182,8 @@ impl Peripheral for Nrf52Ppi {
         self.chg = [0; 6];
         self.fork = [0; 32];
         self.prev_ev = [false; 20];
+        self.shadow_armed = [false; 20];
+        self.const_one_armed = 0;
     }
 
     fn name(&self) -> &'static str {

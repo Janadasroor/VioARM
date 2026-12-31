@@ -541,11 +541,12 @@ impl SysctlBehavior {
         pp & rcgc & !sr
     }
 
-    /// Clear `PR` for a group and schedule the desired value after
-    /// [`PR_READY_TICKS`] (models clear-on-change + 3-clock set delay).
+    /// Clear newly disabled/reset `PR` bits for a group (preserving already-ready
+    /// bits that remain desired) and schedule the desired value after [`PR_READY_TICKS`].
     fn pend_group(&mut self, view: &mut Registers<&mut [u32]>, group: usize) {
-        self.pr[group] = 0;
-        self.pr_pending[group] = Self::desired_pr(view, group);
+        let desired = Self::desired_pr(view, group);
+        self.pr[group] &= desired;
+        self.pr_pending[group] = desired;
         self.pr_delay = PR_READY_TICKS;
     }
 
@@ -839,8 +840,9 @@ impl Behavior for SysctlBehavior {
             let started = (!old & word) != 0;
             let finished = (old & !word) != 0;
             if started {
-                self.pr[group] = 0;
-                self.pr_pending[group] = 0;
+                let desired = Self::desired_pr(view, group);
+                self.pr[group] &= desired;
+                self.pr_pending[group] = desired;
                 self.pr_delay = PR_READY_TICKS;
             } else if finished {
                 self.pend_group(view, group);
@@ -1230,17 +1232,17 @@ mod tests {
         write_word(&mut sys, gpio, 0x01);
         sys.tick(u64::from(PR_READY_TICKS));
         assert_eq!(word(&mut sys, pr_gpio), 0x01);
-        // RCGC change clears immediately.
+        // Enabling bit 1 preserves already-ready bit 0 until bit 1 settles.
         write_word(&mut sys, gpio, 0x03);
-        assert_eq!(word(&mut sys, pr_gpio), 0);
+        assert_eq!(word(&mut sys, pr_gpio), 0x01);
         sys.tick(u64::from(PR_READY_TICKS));
         assert_eq!(word(&mut sys, pr_gpio), 0x03 & word(&mut sys, 0x308));
-        // SR 0→1 clears (reset start).
+        // SR 0→1 clears only the reset bit (bit 0), preserving bit 1.
         write_word(&mut sys, sr_gpio, 0x01);
-        assert_eq!(word(&mut sys, pr_gpio), 0);
-        // SR 1→0 schedules ready again after the delay.
+        assert_eq!(word(&mut sys, pr_gpio), 0x02);
+        // SR 1→0 schedules bit 0 ready again after the delay while bit 1 stays ready.
         write_word(&mut sys, sr_gpio, 0x00);
-        assert_eq!(word(&mut sys, pr_gpio), 0);
+        assert_eq!(word(&mut sys, pr_gpio), 0x02);
         sys.tick(u64::from(PR_READY_TICKS));
         assert_eq!(word(&mut sys, pr_gpio), 0x03 & word(&mut sys, 0x308));
     }

@@ -477,6 +477,12 @@ impl Scb {
         self.fpu_ctx = fpu_ctx;
     }
 
+    /// Return a clone of the shared `FPCCR`/`FPCAR` state handle.
+    #[must_use]
+    pub fn fpu_ctx(&self) -> Arc<Mutex<FpuCtx>> {
+        self.fpu_ctx.clone()
+    }
+
     /// Switch the MPU window and lookups to the PMSAv8 (v8-M) model, banked
     /// per security state. The default is the v7-M PMSAv7 model.
     pub fn set_pmsav8(&mut self) {
@@ -606,6 +612,11 @@ impl Scb {
         self.nmi_pending
     }
 
+    /// Clear `ICSR.NMIPENDSET` when exception 2 (NMI) is taken.
+    pub fn acknowledge_nmi(&mut self) {
+        self.nmi_pending = false;
+    }
+
     /// Whether `SHCSR.SVCALLPENDED` is set: an SVC is pending and should be
     /// taken by the interrupt controller.
     #[must_use]
@@ -729,6 +740,16 @@ impl Scb {
         self.cfsr |= (BFSR_PRECISERR | BFSR_BFARVALID) & CFSR_MASK;
         self.hfsr |= hfsr_bits & HFSR_MASK;
         self.bfar = addr;
+    }
+
+    /// True when the MPU is disabled so a full 4 KiB page is safe to cache in the JIT TLB.
+    #[must_use]
+    pub fn mpu_page_uniform(&self, _page_base: u32) -> bool {
+        if self.pmsav8 {
+            (self.mpu_v8.ctrl[usize::from(self.secure)] & 0x1) == 0
+        } else {
+            (self.mpu.ctrl & 0x1) == 0
+        }
     }
 
     /// Whether the MPU permits the core's `access` to `addr` in the given

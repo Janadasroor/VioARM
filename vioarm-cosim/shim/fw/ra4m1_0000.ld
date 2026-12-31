@@ -19,14 +19,19 @@ SECTIONS
         *(.rodata*)
     } > FLASH
 
+    _sidata = LOADADDR(.data);
     .data :
     {
+        _sdata = .;
         *(.data*)
+        _edata = .;
     } > SRAM AT > FLASH
 
     .bss :
     {
+        _sbss = .;
         *(.bss*)
         *(COMMON)
+        _ebss = .;
     } > SRAM
 }

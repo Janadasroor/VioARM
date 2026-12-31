@@ -78,6 +78,12 @@ pub struct Nrf52Serial {
     txd_maxcnt: u32,
     txd_amount: u32,
     txd_list: u32,
+    psel: [u32; 4],
+    iftiming_rxdelay: u32,
+    iftiming_csndur: u32,
+    csnpol: u32,
+    pseldcx: u32,
+    dcxcnt: u32,
     ev_stopped: u32,
     ev_endrx: u32,
     ev_end: u32,
@@ -124,6 +130,12 @@ impl Nrf52Serial {
             txd_maxcnt: 0,
             txd_amount: 0,
             txd_list: 0,
+            psel: [0xFFFF_FFFF; 4],
+            iftiming_rxdelay: 2,
+            iftiming_csndur: 2,
+            csnpol: 0,
+            pseldcx: 0xFFFF_FFFF,
+            dcxcnt: 0,
             ev_stopped: 0,
             ev_endrx: 0,
             ev_end: 0,
@@ -153,6 +165,12 @@ impl Nrf52Serial {
         }
         self.txd_amount = tx_n;
         self.rxd_amount = rx_n;
+        if (self.txd_list & 3) == 1 {
+            self.txd_ptr = self.txd_ptr.wrapping_add(tx_n);
+        }
+        if (self.rxd_list & 3) == 1 {
+            self.rxd_ptr = self.rxd_ptr.wrapping_add(rx_n);
+        }
         self.ev_started_rx = 1;
         self.ev_endtx = 1;
         self.ev_endrx = 1;
@@ -171,6 +189,9 @@ impl Nrf52Serial {
             }
         }
         self.txd_amount = tx_n;
+        if (self.txd_list & 3) == 1 {
+            self.txd_ptr = self.txd_ptr.wrapping_add(tx_n);
+        }
         self.ev_txstarted = 1;
         self.ev_lasttx = 1;
         if (self.shorts & (1 << 9)) != 0 {
@@ -194,6 +215,9 @@ impl Nrf52Serial {
             }
         }
         self.rxd_amount = rx_n;
+        if (self.rxd_list & 3) == 1 {
+            self.rxd_ptr = self.rxd_ptr.wrapping_add(rx_n);
+        }
         self.ev_started_rx = 1;
         self.ev_lastrx = 1;
         if (self.shorts & (1 << 12)) != 0 {
@@ -234,6 +258,10 @@ impl Peripheral for Nrf52Serial {
             INTEN | INTENSET | INTENCLR => self.inten,
             ERRORSRC => self.errorsrc,
             ENABLE => self.enable,
+            0x508 => self.psel[0],
+            0x50C => self.psel[1],
+            0x510 => self.psel[2],
+            0x514 => self.psel[3],
             FREQUENCY => self.frequency,
             RXD_PTR => self.rxd_ptr,
             RXD_MAXCNT => self.rxd_maxcnt,
@@ -244,6 +272,11 @@ impl Peripheral for Nrf52Serial {
             TXD_AMOUNT => self.txd_amount,
             TXD_LIST => self.txd_list,
             CONFIG => self.config,
+            0x560 => self.iftiming_rxdelay,
+            0x564 => self.iftiming_csndur,
+            0x568 => self.csnpol,
+            0x56C => self.pseldcx,
+            0x570 => self.dcxcnt,
             ADDRESS => self.address,
             ORC => self.orc,
             _ => 0,
@@ -264,7 +297,7 @@ impl Peripheral for Nrf52Serial {
             TASKS_STARTRX if shift == 0 && (val & 1) != 0 => self.run_twim_rx(),
             TASKS_STARTTX if shift == 0 && (val & 1) != 0 => self.run_twim_tx(),
             TASKS_START if shift == 0 && (val & 1) != 0 => self.run_spim_start(),
-            TASKS_STOP if shift == 0 && (val & 1) != 0 => self.ev_stopped = 1,
+            TASKS_STOP if shift == 0 && (val & 1) != 0 && matches!(self.enable & 0xF, 6 | 7) => self.ev_stopped = 1,
             EVENTS_STOPPED => self.ev_stopped = merge_byte(self.ev_stopped, val, shift) & 1,
             EVENTS_ENDRX => self.ev_endrx = merge_byte(self.ev_endrx, val, shift) & 1,
             EVENTS_END => self.ev_end = merge_byte(self.ev_end, val, shift) & 1,
@@ -282,14 +315,23 @@ impl Peripheral for Nrf52Serial {
             INTENCLR => self.inten &= !lane,
             ERRORSRC => self.errorsrc &= !lane,
             ENABLE => self.enable = merge_byte(self.enable, val, shift) & 0xF,
+            0x508 => self.psel[0] = merge_byte(self.psel[0], val, shift),
+            0x50C => self.psel[1] = merge_byte(self.psel[1], val, shift),
+            0x510 => self.psel[2] = merge_byte(self.psel[2], val, shift),
+            0x514 => self.psel[3] = merge_byte(self.psel[3], val, shift),
             FREQUENCY => self.frequency = merge_byte(self.frequency, val, shift),
             RXD_PTR => self.rxd_ptr = merge_byte(self.rxd_ptr, val, shift),
-            RXD_MAXCNT => self.rxd_maxcnt = merge_byte(self.rxd_maxcnt, val, shift),
+            RXD_MAXCNT => self.rxd_maxcnt = merge_byte(self.rxd_maxcnt, val, shift) & 0xFFFF,
             RXD_LIST => self.rxd_list = merge_byte(self.rxd_list, val, shift),
             TXD_PTR => self.txd_ptr = merge_byte(self.txd_ptr, val, shift),
-            TXD_MAXCNT => self.txd_maxcnt = merge_byte(self.txd_maxcnt, val, shift),
+            TXD_MAXCNT => self.txd_maxcnt = merge_byte(self.txd_maxcnt, val, shift) & 0xFFFF,
             TXD_LIST => self.txd_list = merge_byte(self.txd_list, val, shift),
             CONFIG => self.config = merge_byte(self.config, val, shift),
+            0x560 => self.iftiming_rxdelay = merge_byte(self.iftiming_rxdelay, val, shift) & 7,
+            0x564 => self.iftiming_csndur = merge_byte(self.iftiming_csndur, val, shift) & 0xFF,
+            0x568 => self.csnpol = merge_byte(self.csnpol, val, shift) & 1,
+            0x56C => self.pseldcx = merge_byte(self.pseldcx, val, shift),
+            0x570 => self.dcxcnt = merge_byte(self.dcxcnt, val, shift) & 0xF,
             ADDRESS => self.address = merge_byte(self.address, val, shift) & 0x7F,
             ORC => self.orc = merge_byte(self.orc, val, shift) & 0xFF,
             _ => {}
@@ -306,8 +348,20 @@ impl Peripheral for Nrf52Serial {
         self.shorts = 0;
         self.inten = 0;
         self.errorsrc = 0;
+        self.rxd_ptr = 0;
+        self.rxd_maxcnt = 0;
         self.rxd_amount = 0;
+        self.rxd_list = 0;
+        self.txd_ptr = 0;
+        self.txd_maxcnt = 0;
         self.txd_amount = 0;
+        self.txd_list = 0;
+        self.psel = [0xFFFF_FFFF; 4];
+        self.iftiming_rxdelay = 2;
+        self.iftiming_csndur = 2;
+        self.csnpol = 0;
+        self.pseldcx = 0xFFFF_FFFF;
+        self.dcxcnt = 0;
         self.ev_stopped = 0;
         self.ev_endrx = 0;
         self.ev_end = 0;

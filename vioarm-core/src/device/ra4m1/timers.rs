@@ -91,7 +91,12 @@ impl Ra4m1Agt {
             3 => 2u64, // PCLKB / 2
             _ => 1465, // ~32.768 kHz AGTLCLK / AGTSCLK from 48 MHz
         };
-        let cks = 1u64 << (self.agtmr2 & 7);
+        // Per R7FA4M1AB.svd, AGTMR2.CKS only divides AGTLCLK (TCK=4) and AGTSCLK (TCK=6).
+        let cks = if matches!(tck, 4 | 6) {
+            1u64 << (self.agtmr2 & 7)
+        } else {
+            1u64
+        };
         base_div * cks
     }
 }
@@ -178,18 +183,38 @@ impl Peripheral for Ra4m1Agt {
         self.cycle_acc %= div;
         let period = u64::from(self.reload) + 1;
         let rem = u64::from(self.counter);
+        let tcmea = (self.agtcmsr & 0x01) != 0;
+        let tcmeb = (self.agtcmsr & 0x10) != 0;
         if ticks > rem {
-            self.agtcr |= 1 << 5; // TUNDF
-            self.raise_agt(0);
             let after = (ticks - rem - 1) % period;
-            self.counter = self.reload.saturating_sub(after as u16);
-        } else {
-            let next = (rem - ticks) as u16;
-            if next <= self.agtcma && self.counter > self.agtcma {
+            let next = self.reload.saturating_sub(after as u16);
+            let full_wrap = ticks - rem > period;
+            if tcmea
+                && (full_wrap
+                    || self.counter > self.agtcma
+                    || (self.reload >= self.agtcma && next <= self.agtcma))
+            {
                 self.agtcr |= 1 << 6; // TCMAF
                 self.raise_agt(1);
             }
-            if next <= self.agtcmb && self.counter > self.agtcmb {
+            if tcmeb
+                && (full_wrap
+                    || self.counter > self.agtcmb
+                    || (self.reload >= self.agtcmb && next <= self.agtcmb))
+            {
+                self.agtcr |= 1 << 7; // TCMBF
+                self.raise_agt(2);
+            }
+            self.agtcr |= 1 << 5; // TUNDF
+            self.raise_agt(0);
+            self.counter = next;
+        } else {
+            let next = (rem - ticks) as u16;
+            if tcmea && next <= self.agtcma && self.counter > self.agtcma {
+                self.agtcr |= 1 << 6; // TCMAF
+                self.raise_agt(1);
+            }
+            if tcmeb && next <= self.agtcmb && self.counter > self.agtcmb {
                 self.agtcr |= 1 << 7; // TCMBF
                 self.raise_agt(2);
             }
@@ -320,7 +345,7 @@ impl Ra4m1Gpt {
             if oae && running && pmr {
                 let high = self.gtcnt < self.gtccr[0];
                 st.set_periph_pin(port, pin, true, high);
-            } else if !oae {
+            } else {
                 st.set_periph_pin(port, pin, false, false);
             }
         }
@@ -330,7 +355,7 @@ impl Ra4m1Gpt {
             if obe && running && pmr {
                 let high = self.gtcnt < self.gtccr[1];
                 st.set_periph_pin(port, pin, true, high);
-            } else if !obe {
+            } else {
                 st.set_periph_pin(port, pin, false, false);
             }
         }
@@ -403,6 +428,9 @@ impl Peripheral for Ra4m1Gpt {
                     self.gtcnt = 0;
                 }
             }
+            0x2C..=0x68 if (self.gtwp & 1) != 0 => {
+                // GTWP.WP == 1 protects GPT control/compare/period/status registers.
+            }
             0x2C => {
                 self.gtcr = merge_byte(self.gtcr, val, shift);
                 self.update_pwm_pins();
@@ -414,11 +442,30 @@ impl Peripheral for Ra4m1Gpt {
             }
             0x38 => self.gtintad = merge_byte(self.gtintad, val, shift),
             0x3C => {
-                // Writing 0 clears status flags; preserve TUCF (bit 15)
-                let lane = merge_byte(self.gtst, val, shift);
-                self.gtst = (lane & !0x8000) | (self.gtst & 0x8000);
+                // GTST[7:0] are W0C (only writing 0 clears flags); RO bits [30,29,24,15] preserved.
+                if shift == 0 {
+                    self.gtst &= u32::from(val) | !0x00FF;
+                }
             }
-            0x40 => self.gtber = merge_byte(self.gtber, val, shift),
+            0x40 => {
+                self.gtber = merge_byte(self.gtber, val, shift);
+                if (self.gtber & (1 << 22)) != 0 {
+                    // CCRSWT (WO): force buffer transfer immediately
+                    self.gtber &= !(1 << 22);
+                    if (self.gtber & 1) == 0 {
+                        let ccra = (self.gtber >> 16) & 3;
+                        if ccra != 0 {
+                            self.gtccr[0] = self.gtccr[2];
+                            if ccra >= 2 { self.gtccr[2] = self.gtccr[4]; }
+                        }
+                        let ccrb = (self.gtber >> 18) & 3;
+                        if ccrb != 0 {
+                            self.gtccr[1] = self.gtccr[3];
+                            if ccrb >= 2 { self.gtccr[3] = self.gtccr[5]; }
+                        }
+                    }
+                }
+            }
             0x48 => self.gtcnt = merge_byte(self.gtcnt, val, shift) & mask,
             0x4C => self.gtccr[0] = merge_byte(self.gtccr[0], val, shift) & mask,
             0x50 => self.gtccr[1] = merge_byte(self.gtccr[1], val, shift) & mask,
@@ -448,26 +495,12 @@ impl Peripheral for Ra4m1Gpt {
         let period = top + 1;
         let prev = u64::from(self.gtcnt);
         let sum = prev + ticks;
-        if sum >= period {
-            self.gtst |= 1 << 6; // TCFPO (overflow)
-            if ((self.gtber >> 16) & 3) != 0 {
-                self.gtpr = self.gtpbr;
-            }
-            if (self.gtber & 3) != 0 {
-                self.gtccr[0] = self.gtccr[2]; // GTCCRC -> GTCCRA
-            }
-            if ((self.gtber >> 2) & 3) != 0 {
-                self.gtccr[1] = self.gtccr[3]; // GTCCRE -> GTCCRB
-            }
-            if let Some(ref icu) = self.icu {
-                icu.lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .raise_event(elc::GPT0_OVF + 8 * self.channel);
-            }
-        }
         let next = (sum % period) as u32;
-        if (prev < u64::from(self.gtccr[0]) && u64::from(next) >= u64::from(self.gtccr[0]))
-            || sum >= period && u64::from(self.gtccr[0]) <= top
+        // Evaluate compare matches against the active cycle's GTCCRA/B before committing buffer reloads.
+        let ccra_cmp = u64::from(self.gtccr[0]);
+        let ccrb_cmp = u64::from(self.gtccr[1]);
+        if (prev < ccra_cmp && u64::from(next) >= ccra_cmp)
+            || (sum >= period && ccra_cmp <= top)
         {
             self.gtst |= 1 << 0; // TCFA
             if let Some(ref icu) = self.icu {
@@ -476,10 +509,37 @@ impl Peripheral for Ra4m1Gpt {
                     .raise_event(elc::GPT0_CCMPA + 8 * self.channel);
             }
         }
-        if (prev < u64::from(self.gtccr[1]) && u64::from(next) >= u64::from(self.gtccr[1]))
-            || sum >= period && u64::from(self.gtccr[1]) <= top
+        if (prev < ccrb_cmp && u64::from(next) >= ccrb_cmp)
+            || (sum >= period && ccrb_cmp <= top)
         {
             self.gtst |= 1 << 1; // TCFB
+        }
+        if sum >= period {
+            self.gtst |= 1 << 6; // TCFPO (overflow)
+            if (self.gtber & 2) == 0 && ((self.gtber >> 20) & 3) != 0 {
+                self.gtpr = self.gtpbr;
+            }
+            if (self.gtber & 1) == 0 {
+                let ccra = (self.gtber >> 16) & 3;
+                if ccra != 0 {
+                    self.gtccr[0] = self.gtccr[2];
+                    if ccra >= 2 {
+                        self.gtccr[2] = self.gtccr[4];
+                    }
+                }
+                let ccrb = (self.gtber >> 18) & 3;
+                if ccrb != 0 {
+                    self.gtccr[1] = self.gtccr[3];
+                    if ccrb >= 2 {
+                        self.gtccr[3] = self.gtccr[5];
+                    }
+                }
+            }
+            if let Some(ref icu) = self.icu {
+                icu.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .raise_event(elc::GPT0_OVF + 8 * self.channel);
+            }
         }
         self.gtcnt = next;
         self.update_pwm_pins();

@@ -16,6 +16,7 @@ pub struct Ra4m1Wdt {
     reset_latch: Arc<Mutex<bool>>,
     started: bool,
     refresh_armed: bool,
+    cfg_locked: bool,
     wdtcr: u16,
     wdtsr: u16,
     wdtrcr: u8,
@@ -33,6 +34,7 @@ impl Ra4m1Wdt {
             reset_latch,
             started: false,
             refresh_armed: false,
+            cfg_locked: false,
             wdtcr: 0x33F3,
             wdtsr: 0x0000,
             wdtrcr: 0x80,
@@ -94,21 +96,50 @@ impl Peripheral for Ra4m1Wdt {
                     self.refresh_armed = true;
                 } else if val == 0xFF && self.refresh_armed {
                     self.refresh_armed = false;
+                    let reload = self.reload_value();
+                    if self.started {
+                        // Check RPSS[13:12] (start) and RPES[9:8] (end) refresh window
+                        let rpss = (self.wdtcr >> 12) & 3;
+                        let rpes = (self.wdtcr >> 8) & 3;
+                        let win_hi = match rpss {
+                            0 => reload / 4,
+                            1 => reload / 2,
+                            2 => (reload * 3) / 4,
+                            _ => reload,
+                        };
+                        let win_lo = match rpes {
+                            0 => (reload * 3) / 4,
+                            1 => reload / 2,
+                            2 => reload / 4,
+                            _ => 0,
+                        };
+                        if self.counter > win_hi || self.counter < win_lo {
+                            self.wdtsr |= 1 << 15; // REFEF
+                            if (self.wdtrcr & 0x80) != 0 {
+                                if let Ok(mut flag) = self.reset_latch.lock() {
+                                    *flag = true;
+                                }
+                            }
+                        }
+                    }
                     self.started = true;
-                    self.counter = self.reload_value();
+                    self.cfg_locked = true;
+                    self.counter = reload;
                     self.cycle_acc = 0;
                 } else {
                     self.refresh_armed = false;
                 }
             }
-            0x02 => self.wdtcr = (self.wdtcr & 0xFF00) | u16::from(val),
-            0x03 => self.wdtcr = (self.wdtcr & 0x00FF) | (u16::from(val) << 8),
+            0x02 => if !self.cfg_locked { self.wdtcr = (self.wdtcr & 0xFF00) | u16::from(val); },
+            0x03 => if !self.cfg_locked {
+                self.wdtcr = (self.wdtcr & 0x00FF) | (u16::from(val) << 8);
+            },
             0x05 => {
                 // Writing 0 clears UNDFF (bit 14) / REFEF (bit 15)
                 self.wdtsr &= (u16::from(val) << 8) | 0x3FFF;
             }
-            0x06 => self.wdtrcr = val & 0x80,
-            0x08 => self.wdtcstpr = val & 0x80,
+            0x06 => if !self.cfg_locked { self.wdtrcr = val & 0x80; },
+            0x08 => if !self.cfg_locked { self.wdtcstpr = val & 0x80; },
             _ => {}
         }
         Ok(())
@@ -235,7 +266,7 @@ impl Peripheral for Ra4m1Rtc {
         match off {
             0x02 => self.rseccnt = val & 0x7F,
             0x04 => self.rmincnt = val & 0x7F,
-            0x06 => self.rhrcnt = val & 0x3F,
+            0x06 => self.rhrcnt = val & 0x7F,
             0x08 => self.rwkcnt = val & 0x07,
             0x0A => self.rdaycnt = val & 0x3F,
             0x0C => self.rmoncnt = val & 0x1F,
@@ -273,12 +304,42 @@ impl Peripheral for Ra4m1Rtc {
                     let (m, c) = bcd_inc(self.rmincnt, 59, 0);
                     self.rmincnt = m;
                     if c {
-                        let (h, c) = bcd_inc(self.rhrcnt, 23, 0);
+                        let (h, c) = if (self.rcr2 & (1 << 6)) != 0 {
+                            bcd_inc(self.rhrcnt & 0x3F, 23, 0)
+                        } else {
+                            // 12-hour mode: bit 6 = PM; 11->12 toggles PM and fires day carry on PM->AM
+                            let pm = (self.rhrcnt & 0x40) != 0;
+                            let hr = self.rhrcnt & 0x1F;
+                            if hr == 0x11 {
+                                let new_pm = !pm;
+                                (if new_pm { 0x52 } else { 0x12 }, pm)
+                            } else {
+                                let (nh, _) = bcd_inc(hr, 12, 1);
+                                (if pm { nh | 0x40 } else { nh }, false)
+                            }
+                        };
                         self.rhrcnt = h;
                         if c {
                             self.rwkcnt = (self.rwkcnt + 1) % 7;
-                            let (d, _) = bcd_inc(self.rdaycnt, 31, 1);
+                            let mon = ((self.rmoncnt >> 4) * 10 + (self.rmoncnt & 0xF)).clamp(1, 12);
+                            let yr_lo = (self.ryrcnt & 0xFF) as u8;
+                            let yr = 2000u32 + u32::from((yr_lo >> 4) * 10 + (yr_lo & 0xF));
+                            let leap = (yr % 4 == 0 && yr % 100 != 0) || (yr % 400 == 0);
+                            let max_d = match mon {
+                                2 => if leap { 29 } else { 28 },
+                                4 | 6 | 9 | 11 => 30,
+                                _ => 31,
+                            };
+                            let (d, mc) = bcd_inc(self.rdaycnt, max_d, 1);
                             self.rdaycnt = d;
+                            if mc {
+                                let (mo, yc) = bcd_inc(self.rmoncnt, 12, 1);
+                                self.rmoncnt = mo;
+                                if yc {
+                                    let (ny, _) = bcd_inc(yr_lo, 99, 0);
+                                    self.ryrcnt = (self.ryrcnt & 0xFF00) | u16::from(ny);
+                                }
+                            }
                         }
                     }
                 }

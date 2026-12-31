@@ -136,6 +136,7 @@ struct LinkKey {
     pc: u32,
     secure: bool,
     isa: Isa,
+    it_entry: u8,
 }
 
 /// The exit-owning block's linkage data (P2-6, resolved per native exit):
@@ -151,6 +152,10 @@ struct ExitBlock {
     last_load: Option<u8>,
     /// Its conditional-taken delta (for `BRANCH`-exit accounting).
     branch_delta: u64,
+    /// Instruction count of the exit-owning block (for chained side-exit adjustment).
+    insns: u16,
+    /// Cycle estimate of the exit-owning block (for chained side-exit adjustment).
+    cycle_estimate: u64,
 }
 
 /// Interpreted-TB execution driver over a [`TbCache`].
@@ -242,6 +247,12 @@ impl TbRunner {
         self.chain_blocks = blocks.min(MAX);
     }
 
+    /// Current chaining `(ops, blocks)` budgets (for save/restore around single-block steps).
+    #[must_use]
+    pub fn chain_budgets(&self) -> (u64, u64) {
+        (self.chain_ops, self.chain_blocks)
+    }
+
     /// Force interpreted (`false`) or native-where-coverable (`true`)
     /// execution. Interpreted mode is cycle-exact; native mode commits
     /// block-level `cyccnt` estimates (D7) while keeping retired-op
@@ -306,6 +317,7 @@ impl TbRunner {
             secure,
             isa,
             mpu_epoch: self.cache.epoch(),
+            it_entry,
         };
         // One probe returns owned copies (the borrow ends before content
         // probes re-borrow the cache; no second lookup). A hit
@@ -313,7 +325,7 @@ impl TbRunner {
         // generation: a matching generation means no byte could have
         // changed since the last validation). Any mismatch rebuilds.
         let probed: Option<(TbMeta, Option<NativeBlock>, Vec<TbOp>)> =
-            self.cache.get(pc, secure, isa).map(|hit| match hit {
+            self.cache.get(pc, secure, isa, it_entry).map(|hit| match hit {
                 Got::Native(meta, native) => (*meta, Some(native.clone()), Vec::new()),
                 Got::Interp(meta, ops) => (*meta, None, ops.to_vec()),
             });
@@ -425,6 +437,15 @@ impl TbRunner {
             .unwrap_or(core::ptr::null_mut());
         // The entered block pre-consumes its own size: chains then stop
         // exactly at the remaining budget (quanta overshoot stays atomic).
+        let init_budget_ops = self.chain_ops.saturating_sub(u64::from(meta.insns)) as i64;
+        // Hooked execution never chains (X1): chained targets bypass
+        // the entry gates, so with hooks armed each block re-enters
+        // through the driver (and its overlap check) instead.
+        let init_budget_blocks = if hooked {
+            0
+        } else {
+            self.chain_blocks.saturating_sub(1) as i64
+        };
         let mut ctx = Box::new(NativeCtx {
             regs: &mut core.regs,
             xpsr: &mut core.xpsr,
@@ -437,15 +458,8 @@ impl TbRunner {
             event: &mut core.event,
             sleeping: &mut core.sleeping,
             write_gen,
-            budget_ops: self.chain_ops.saturating_sub(u64::from(meta.insns)) as i64,
-            // Hooked execution never chains (X1): chained targets bypass
-            // the entry gates, so with hooks armed each block re-enters
-            // through the driver (and its overlap check) instead.
-            budget_blocks: if hooked {
-                0
-            } else {
-                self.chain_blocks.saturating_sub(1) as i64
-            },
+            budget_ops: init_budget_ops,
+            budget_blocks: init_budget_blocks,
             link_epoch: self.link_epoch,
             cur_pc: meta.key.pc,
             ..Default::default()
@@ -453,12 +467,65 @@ impl TbRunner {
         let code = vioarm_jit_call::call1(native.entry_ptr(), &mut *ctx as *mut NativeCtx as u64);
         let reason = exit_reason(code);
         let npc = exit_pc(code);
-        // Chained accounting first (every reason: the entered block ran,
-        // plus whatever the chain reached before this exit). Block/op
-        // totals flow through the outcome (counted once at the tail);
-        // only the driver-bypassed executions count here.
-        let (ch_ops, ch_blocks) = (ctx.acc_ops, ctx.acc_blocks);
-        core.cycles += ctx.acc_cycles;
+        // Block/op totals derive from the budget deltas (no separate accumulators).
+        let ch_ops = (init_budget_ops - ctx.budget_ops) as u64;
+        let ch_blocks = (init_budget_blocks - ctx.budget_blocks) as u64;
+        self.stats.chained += ch_blocks;
+        self.stats.hits += ch_blocks;
+        // Exit-owning block (P2-6): the entered one, unless the chain
+        // moved on (its stub stamps every entry). Resolved once here for
+        // the tracker, the linker, and the side-exit walks below.
+        let exit = self.exit_block(meta, native, ctx.cur_pc);
+        if reason == EXIT_MMIO || reason == EXIT_POP_BRANCH || reason == EXIT_HALT {
+            // For side-exits, `commit_prefix` commits the exiting block's
+            // prefix (and faulting op) op-by-op. If we chained (`ch_blocks > 0`),
+            // account for the entered block plus all completed chained blocks
+            // before the exiting block (excluding the exiting block's own
+            // `emit_chain_entry` addition so nothing is dropped or double-counted).
+            let prior_ops = if ch_blocks > 0 {
+                let p_ops = (u64::from(meta.insns) + ch_ops).saturating_sub(u64::from(exit.insns));
+                let p_cc = (meta.cycle_estimate + ctx.acc_cyccnt)
+                    .saturating_sub(exit.cycle_estimate);
+                core.cycles += p_ops;
+                core.cyccnt += p_cc;
+                let prior_flash = (ctx.acc_flash_ops
+                    + u64::from(meta.insns) * u64::from(meta.key.pc < 0x2000_0000))
+                    .saturating_sub(u64::from(exit.insns) * u64::from(exit.pc < 0x2000_0000));
+                if prior_flash != 0 {
+                    core.cyccnt += core.flash_ws() * prior_flash;
+                }
+                p_ops
+            } else {
+                0
+            };
+            if reason == EXIT_MMIO {
+                return self.native_mmio_exit(
+                    core,
+                    exit.pc,
+                    exit.key.it_entry,
+                    npc,
+                    ctx.fault_addr,
+                    prior_ops,
+                    ch_blocks,
+                );
+            }
+            if reason == EXIT_POP_BRANCH {
+                return self.native_pop_branch(
+                    core,
+                    exit.pc,
+                    exit.key.it_entry,
+                    npc,
+                    ctx.fault_addr,
+                    prior_ops,
+                    ch_blocks,
+                );
+            }
+            // EXIT_HALT: commit the native prefix exactly, then report NonThumbTarget.
+            self.commit_prefix(core, exit.pc, exit.key.it_entry, npc)?;
+            core.regs.pc = npc;
+            return Err(HaltCause::NonThumbTarget);
+        }
+        core.cycles += ch_ops;
         core.cyccnt += ctx.acc_cyccnt;
         // Flash wait states over chained flash-gated ops (P2-7): sampled
         // live so ACR changes apply without purging blocks. Skipped (no
@@ -469,25 +536,6 @@ impl TbRunner {
         if flash_ops != 0 {
             let ws = core.flash_ws();
             core.cyccnt += ws * flash_ops;
-        }
-        self.stats.chained += ch_blocks;
-        self.stats.hits += ch_blocks;
-        // Exit-owning block (P2-6): the entered one, unless the chain
-        // moved on (its stub stamps every entry). Resolved once here for
-        // the tracker, the linker, and the side-exit walks below.
-        let exit = self.exit_block(meta, native, ctx.cur_pc);
-        if reason == EXIT_MMIO {
-            return self.native_mmio_exit(core, exit.pc, npc, ctx.fault_addr, ch_ops, ch_blocks);
-        }
-        if reason == EXIT_POP_BRANCH {
-            return self.native_pop_branch(core, exit.pc, npc, ctx.fault_addr, ch_ops, ch_blocks);
-        }
-        if reason == EXIT_HALT {
-            // Architected halt at the faulting op (`BX`/`BLX` to an even
-            // target): commit the native prefix exactly, then report what
-            // the stepper reports — no commit for the trapping op itself.
-            self.commit_prefix(core, exit.pc, npc)?;
-            return Err(HaltCause::NonThumbTarget);
         }
         let end_pc = npc;
         // A sleeping core never chains on (mirrors the interpreted tail:
@@ -515,7 +563,7 @@ impl TbRunner {
         core.regs.pc = end_pc;
         // Link the traversed edge for next time (tracked buses only: the
         // native gate dereferences the generation counter).
-        if tracked && (reason == EXIT_FALL || reason == EXIT_BRANCH) {
+        if tracked && core.itstate == 0 && (reason == EXIT_FALL || reason == EXIT_BRANCH) {
             self.link_edge(core, exit.key, &exit.native, npc);
         }
         Ok(BlockOutcome {
@@ -540,16 +588,19 @@ impl TbRunner {
                     pc: meta.key.pc,
                     secure: meta.key.secure,
                     isa: meta.key.isa,
+                    it_entry: meta.key.it_entry,
                 },
                 native: native.clone(),
                 last_load: native.last_load(),
                 branch_delta: meta.branch_delta,
                 pc: meta.key.pc,
+                insns: meta.insns,
+                cycle_estimate: meta.cycle_estimate,
             };
         }
         let found: Option<(TbMeta, NativeBlock)> = self
             .cache
-            .get(cur_pc, meta.key.secure, meta.key.isa)
+            .get(cur_pc, meta.key.secure, meta.key.isa, 0)
             .and_then(|hit| match hit {
                 Got::Native(tmeta, tnative) => Some((*tmeta, tnative.clone())),
                 Got::Interp(..) => None,
@@ -560,11 +611,14 @@ impl TbRunner {
                     pc: tmeta.key.pc,
                     secure: tmeta.key.secure,
                     isa: tmeta.key.isa,
+                    it_entry: tmeta.key.it_entry,
                 },
                 last_load: tnative.last_load(),
                 branch_delta: tmeta.branch_delta,
                 native: tnative,
                 pc: tmeta.key.pc,
+                insns: tmeta.insns,
+                cycle_estimate: tmeta.cycle_estimate,
             },
             None => {
                 debug_assert!(false, "chained block evicted mid-call");
@@ -573,11 +627,14 @@ impl TbRunner {
                         pc: meta.key.pc,
                         secure: meta.key.secure,
                         isa: meta.key.isa,
+                        it_entry: meta.key.it_entry,
                     },
                     native: native.clone(),
                     last_load: native.last_load(),
                     branch_delta: meta.branch_delta,
                     pc: meta.key.pc,
+                    insns: meta.insns,
+                    cycle_estimate: meta.cycle_estimate,
                 }
             }
         }
@@ -594,20 +651,33 @@ impl TbRunner {
         &mut self,
         core: &mut Core<B>,
         start_pc: u32,
+        start_it: u8,
         op_pc: u32,
     ) -> Result<usize, HaltCause> {
         let isa = core.isa;
         let mut pc = start_pc;
+        let mut it = start_it;
         let mut ops = 0usize;
         while pc != op_pc {
-            let Some((_, len)) = fetch_op(core.mem_mut(), pc, isa) else {
+            let Some((op, len)) = fetch_op(core.mem_mut(), pc, isa) else {
+                core.itstate = it;
+                core.regs.pc = pc;
                 return Err(HaltCause::FetchAbort);
+            };
+            it = match op {
+                TbOp::V16(crate::cpu::decode16::Inst16::It { cond, mask }) => (cond << 4) | mask,
+                _ if it != 0 => super::templates::it_advance(it),
+                _ => 0,
             };
             let next = pc.wrapping_add(len);
             core.commit_step(pc, next);
             ops += 1;
             pc = next;
         }
+        // Restore exact architectural ITSTATE at `op_pc`: native emission
+        // eagerly writes `exit_it` at block entry, so a mid-IT side-exit
+        // otherwise enters the interpreter with the stale end-of-block state.
+        core.itstate = it;
         Ok(ops)
     }
 
@@ -622,17 +692,19 @@ impl TbRunner {
         &mut self,
         core: &mut Core<B>,
         start_pc: u32,
+        start_it: u8,
         op_pc: u32,
         fault_addr: u32,
         chained_ops: u64,
         chained_blocks: u64,
     ) -> Result<BlockOutcome, HaltCause> {
-        use super::templates::mem_access;
+        use super::templates::{it_advance, mem_access};
         use super::tlb::fill_tlb;
 
-        let mut ops = self.commit_prefix(core, start_pc, op_pc)?;
+        let mut ops = self.commit_prefix(core, start_pc, start_it, op_pc)?;
         let isa = core.isa;
         let Some((op, len)) = fetch_op(core.mem_mut(), op_pc, isa) else {
+            core.regs.pc = op_pc;
             return Err(HaltCause::FetchAbort);
         };
         let npc = match op {
@@ -641,8 +713,21 @@ impl TbRunner {
         };
         let npc = match npc {
             Ok(Next::Advance(addr)) => addr,
-            Ok(Next::Stop(cause)) | Err(cause) => return Err(cause),
+            Ok(Next::Stop(cause)) | Err(cause) => {
+                core.regs.pc = op_pc;
+                return Err(cause);
+            }
         };
+        let fall = op_pc.wrapping_add(len);
+        // Mirror `Core::exec_it_step`: only advance ITSTATE when the predicated
+        // op fell through sequentially (not on branches or EXC_RETURN restoring
+        // a stacked ITSTATE).
+        if core.itstate != 0
+            && npc == fall
+            && !matches!(op, TbOp::V16(crate::cpu::decode16::Inst16::It { .. }))
+        {
+            core.itstate = it_advance(core.itstate);
+        }
         core.commit_step(op_pc, npc);
         ops += 1;
         if let Some((size, is_write)) = mem_access(&op) {
@@ -661,7 +746,6 @@ impl TbRunner {
                 is_code,
             );
         }
-        let fall = op_pc.wrapping_add(len);
         Ok(BlockOutcome {
             ops: ops + chained_ops as usize,
             blocks: (1 + chained_blocks).min(u64::from(u32::MAX)) as u32,
@@ -681,23 +765,34 @@ impl TbRunner {
         &mut self,
         core: &mut Core<B>,
         start_pc: u32,
+        start_it: u8,
         op_pc: u32,
         target: u32,
         chained_ops: u64,
         chained_blocks: u64,
     ) -> Result<BlockOutcome, HaltCause> {
-        let mut ops = self.commit_prefix(core, start_pc, op_pc)?;
+        let mut ops = self.commit_prefix(core, start_pc, start_it, op_pc)?;
         let npc = match core.branch_native(target) {
             Ok(Next::Advance(addr)) => addr,
-            Ok(Next::Stop(cause)) | Err(cause) => return Err(cause),
+            Ok(Next::Stop(cause)) | Err(cause) => {
+                core.regs.pc = op_pc;
+                return Err(cause);
+            }
         };
+        // Do not advance a newly restored ITSTATE after EXC_RETURN/FNC_RETURN.
+        if core.itstate != 0 && target < crate::cpu::FNC_RETURN_MIN_MAGIC {
+            core.itstate = super::templates::it_advance(core.itstate);
+        }
         core.commit_step(op_pc, npc);
         ops += 1;
         core.set_load_tracker(None);
         let isa = core.isa;
         let fall = match fetch_op(core.mem_mut(), op_pc, isa) {
             Some((_, len)) => op_pc.wrapping_add(len),
-            None => return Err(HaltCause::FetchAbort),
+            None => {
+                core.regs.pc = op_pc;
+                return Err(HaltCause::FetchAbort);
+            }
         };
         Ok(BlockOutcome {
             ops: ops + chained_ops as usize,
@@ -733,11 +828,12 @@ impl TbRunner {
             secure: key.secure,
             isa: key.isa,
             mpu_epoch: self.cache.epoch(),
+            it_entry: 0,
         };
         // Probe without holding the borrow across validation/linking.
         let target: Option<(TbMeta, NativeBlock)> = self
             .cache
-            .get(npc, key.secure, key.isa)
+            .get(npc, key.secure, key.isa, 0)
             .and_then(|hit| match hit {
                 Got::Native(tmeta, tnative) => Some((*tmeta, tnative.clone())),
                 Got::Interp(..) => None,
@@ -859,7 +955,7 @@ impl TbRunner {
                 }
                 // Native-cached successors need no emission (edges link to
                 // them directly).
-                if matches!(self.cache.get(t, secure, isa), Some(Got::Native(..))) {
+                if matches!(self.cache.get(t, secure, isa, 0), Some(Got::Native(..))) {
                     continue;
                 }
                 let Some(sbody) = build_tb(core.mem_mut(), t, secure, isa, 0) else {
@@ -869,11 +965,7 @@ impl TbRunner {
                 if sbody.store_mask != 0 && !tracked {
                     continue;
                 }
-                if v8m
-                    && sbody.ops.iter().any(|op| {
-                        matches!(op, TbOp::V16(crate::cpu::decode16::Inst16::Push { .. }))
-                    })
-                {
+                if v8m && sbody.ops.iter().any(Self::is_stack_limit_op) {
                     continue;
                 }
                 let mut smeta = sbody.to_meta();
@@ -934,11 +1026,7 @@ impl TbRunner {
         // v8-M cores keep PUSH blocks interpreted, where the check runs.
         // (16-bit STM cannot address `sp` — 3-bit `rn` — and no 32-bit
         // store checks limits, so PUSH is the only gated form.)
-        let limit_risk = core.is_v8m()
-            && body
-                .ops
-                .iter()
-                .any(|op| matches!(op, TbOp::V16(crate::cpu::decode16::Inst16::Push { .. })));
+        let limit_risk = core.is_v8m() && body.ops.iter().any(Self::is_stack_limit_op);
         if self.use_native && (body.store_mask == 0 || tracked) && !limit_risk {
             // The conditional-taken delta derives from the exit shape
             // (exactly the two-static `taken + fall` seals estimate
@@ -969,6 +1057,7 @@ impl TbRunner {
                             pc: gmeta.key.pc,
                             secure,
                             isa,
+                            it_entry: gmeta.key.it_entry,
                         },
                         slots,
                     ));
@@ -1026,8 +1115,15 @@ impl TbRunner {
     /// blanket-break every surviving edge (a target may have died while
     /// its source lived on). Ranges never wrap (blocks are `<= 256` B).
     fn drop_links_in(&mut self, start: u32, len: u32) {
-        let end = start.wrapping_add(len);
-        self.links.retain(|k, _| k.pc < start || k.pc >= end);
+        if len == 0 {
+            return;
+        }
+        let start_page = start >> super::tb::PAGE_SHIFT;
+        let end_page = start.saturating_add(len - 1) >> super::tb::PAGE_SHIFT;
+        self.links.retain(|k, _| {
+            let p = k.pc >> super::tb::PAGE_SHIFT;
+            p < start_page || p > end_page
+        });
         self.link_epoch = self.link_epoch.wrapping_add(1);
     }
 
@@ -1087,9 +1183,25 @@ impl TbRunner {
     /// bypass newly armed hooks mid-chain). Cached blocks stay (hook
     /// ranges don't alter code bytes — the entry overlap gate refuses
     /// them while armed and reuses them after withdrawal).
+    fn is_stack_limit_op(op: &TbOp) -> bool {
+        matches!(
+            op,
+            TbOp::V16(crate::cpu::decode16::Inst16::Push { .. })
+                | TbOp::V32(crate::cpu::decode32::Inst32::LdmStm {
+                    is_load: false,
+                    rn: 13,
+                    writeback: true,
+                    dec_before: true,
+                    ..
+                })
+        )
+    }
+
     fn poll_hooks<B: PeripheralBus>(&mut self, core: &mut Core<B>) {
         let gen = core.mem_mut().hooks().map(|h| h.gen());
         if self.last_hooks_gen != gen {
+            self.cache.bump_epoch();
+            self.tlb.clear();
             self.links.clear();
             self.link_epoch = self.link_epoch.wrapping_add(1);
             self.last_hooks_gen = gen;
@@ -1483,11 +1595,11 @@ mod tests {
         core.itstate = 1;
         assert!(runner.run_block(&mut core).unwrap().is_none());
         assert_eq!(runner.stats().fallbacks, 1);
-        // Drained again: a fresh plain block builds and runs (the NOPs are
-        // not predicable, so nothing native ever ran predicated).
+        // Drained again: because `TbKey` includes `it_entry`, the plain
+        // block stayed cached without colliding with the predicated probe.
         core.itstate = 0;
         let outcome = runner.run_block(&mut core).unwrap().unwrap();
-        assert!(!outcome.cached);
+        assert!(outcome.cached);
         assert_eq!(core.regs.pc, 0x1004);
     }
 

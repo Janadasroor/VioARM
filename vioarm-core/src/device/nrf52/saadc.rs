@@ -116,7 +116,7 @@ impl Nrf52Saadc {
     }
 
     fn scale_code12(&self, code12: u16) -> u16 {
-        match self.resolution & 3 {
+        match self.resolution & 7 {
             0 => code12 >> 4, // 8-bit
             1 => code12 >> 2, // 10-bit
             2 => code12,      // 12-bit
@@ -138,13 +138,35 @@ impl Nrf52Saadc {
             if self.result_amount >= self.result_maxcnt {
                 break;
             }
-            let code12 = if (1..=8).contains(&pselp) {
-                self.ain_code12.lock().unwrap_or_else(|e| e.into_inner())[(pselp - 1) as usize]
+            let ain = self.ain_code12.lock().unwrap_or_else(|e| e.into_inner());
+            let code_p = if (1..=8).contains(&pselp) {
+                ain[(pselp - 1) as usize]
             } else {
                 0
             };
-            let sample = self.scale_code12(code12);
-            let s_val = sample as i16;
+            let diff_mode = ((self.ch_config[ch] >> 20) & 1) != 0;
+            let pseln = self.ch_pseln[ch] & 0x1F;
+            let code_n = if diff_mode && (1..=8).contains(&pseln) {
+                ain[(pseln - 1) as usize]
+            } else {
+                0
+            };
+            drop(ain);
+            let (sample, s_val) = if diff_mode {
+                let diff = i32::from(code_p) - i32::from(code_n);
+                let scaled = match self.resolution & 7 {
+                    0 => diff >> 5,
+                    1 => diff >> 3,
+                    2 => diff >> 1,
+                    3 => diff << 1,
+                    _ => diff >> 1,
+                };
+                let clamped = scaled.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+                (clamped as u16, clamped)
+            } else {
+                let u = self.scale_code12(code_p);
+                (u, u as i16)
+            };
             let lim_l = (self.ch_limit[ch] & 0xFFFF) as i16;
             let lim_h = ((self.ch_limit[ch] >> 16) & 0xFFFF) as i16;
             if s_val >= lim_h {
@@ -233,7 +255,7 @@ impl Peripheral for Nrf52Saadc {
         let shift = (off & 3) * 8;
         let lane = u32::from(val) << shift;
         match reg {
-            TASKS_START if shift == 0 && (val & 1) != 0 => {
+            TASKS_START if shift == 0 && (val & 1) != 0 && (self.enable & 1) != 0 => {
                 self.started = true;
                 self.result_amount = 0;
                 self.ev_started = 1;
@@ -241,11 +263,11 @@ impl Peripheral for Nrf52Saadc {
             TASKS_SAMPLE if shift == 0 && (val & 1) != 0 => {
                 self.sample_enabled_channels();
             }
-            TASKS_STOP if shift == 0 && (val & 1) != 0 => {
+            TASKS_STOP if shift == 0 && (val & 1) != 0 && (self.enable & 1) != 0 => {
                 self.started = false;
                 self.ev_stopped = 1;
             }
-            TASKS_CALIBRATEOFFSET if shift == 0 && (val & 1) != 0 => {
+            TASKS_CALIBRATEOFFSET if shift == 0 && (val & 1) != 0 && (self.enable & 1) != 0 => {
                 self.ev_calibratedone = 1;
             }
             EVENTS_STARTED => self.ev_started = merge_byte(self.ev_started, val, shift) & 1,
@@ -280,11 +302,11 @@ impl Peripheral for Nrf52Saadc {
                     _ => {}
                 }
             }
-            RESOLUTION => self.resolution = merge_byte(self.resolution, val, shift) & 3,
+            RESOLUTION => self.resolution = merge_byte(self.resolution, val, shift) & 7,
             OVERSAMPLE => self.oversample = merge_byte(self.oversample, val, shift) & 0xF,
             SAMPLERATE => self.samplerate = merge_byte(self.samplerate, val, shift),
             RESULT_PTR => self.result_ptr = merge_byte(self.result_ptr, val, shift),
-            RESULT_MAXCNT => self.result_maxcnt = merge_byte(self.result_maxcnt, val, shift),
+            RESULT_MAXCNT => self.result_maxcnt = merge_byte(self.result_maxcnt, val, shift) & 0x7FFF,
             _ => {}
         }
         Ok(())
@@ -310,6 +332,8 @@ impl Peripheral for Nrf52Saadc {
         self.ev_resultdone = 0;
         self.ev_calibratedone = 0;
         self.ev_stopped = 0;
+        self.ev_ch_limith = [0; 8];
+        self.ev_ch_limitl = [0; 8];
         self.started = false;
     }
 
@@ -361,6 +385,14 @@ impl InterruptSource for Nrf52Saadc {
         }
         if self.ev_stopped != 0 {
             raw |= 1 << 5;
+        }
+        for ch in 0..8 {
+            if self.ev_ch_limith[ch] != 0 {
+                raw |= 1 << (6 + ch * 2);
+            }
+            if self.ev_ch_limitl[ch] != 0 {
+                raw |= 1 << (7 + ch * 2);
+            }
         }
         u32::from((raw & self.inten) != 0)
     }

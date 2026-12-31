@@ -83,7 +83,7 @@ impl Ra4m1Iic {
         }
     }
 
-    fn raise_ev(&self, ev_rxi: bool, ev_txi: bool, ev_tei: bool, ev_eri: bool) {
+    fn raise_ev(&self, ev_rxi: bool, ev_txi: bool, ev_tei: bool, eri_mask: u8) {
         let mut icu = self.icu.lock().unwrap_or_else(|e| e.into_inner());
         let (rxi, txi, tei, eri) = if self.idx == 0 {
             (elc::IIC0_RXI, elc::IIC0_TXI, elc::IIC0_TEI, elc::IIC0_ERI)
@@ -99,7 +99,7 @@ impl Ra4m1Iic {
         if ev_tei && (self.icier & (1 << 6)) != 0 {
             icu.raise_event(tei);
         }
-        if ev_eri && (self.icier & 0x1F) != 0 {
+        if eri_mask != 0 && (self.icier & eri_mask) != 0 {
             icu.raise_event(eri);
         }
     }
@@ -134,7 +134,7 @@ impl Peripheral for Ra4m1Iic {
                 if let Some(next) = self.rx_queue.pop_front() {
                     self.icdrr = next;
                     self.icsr2 |= 1 << 5; // RDRF
-                    self.raise_ev(true, false, false, false);
+                    self.raise_ev(true, false, false, 0);
                 } else {
                     self.icsr2 &= !(1 << 5);
                 }
@@ -167,14 +167,14 @@ impl Peripheral for Ra4m1Iic {
                     self.iccr2 = (1 << 7) | (1 << 6) | (1 << 5); // BBSY | MST | TRS
                     self.icsr2 |= (1 << 7) | (1 << 2); // TDRE | START
                     self.awaiting_addr = true;
-                    self.raise_ev(false, true, false, true);
+                    self.raise_ev(false, true, false, 1 << 2);
                 } else if (val & (1 << 3)) != 0 {
                     // SP (STOP)
                     self.iccr2 &= !((1 << 7) | (1 << 6) | (1 << 5));
                     self.icsr2 &= !((1 << 7) | (1 << 6));
                     self.icsr2 |= 1 << 3; // STOP
                     self.awaiting_addr = false;
-                    self.raise_ev(false, false, false, true);
+                    self.raise_ev(false, false, false, 1 << 3);
                 }
             }
             0x02 => self.icmr1 = val,
@@ -203,16 +203,16 @@ impl Peripheral for Ra4m1Iic {
                         self.icsr2 &= !((1 << 7) | (1 << 6));
                         self.icdrr = self.rx_queue.pop_front().unwrap_or(0xFF);
                         self.icsr2 |= 1 << 5; // RDRF
-                        self.raise_ev(true, false, false, false);
+                        self.raise_ev(true, false, false, 0);
                     } else {
                         // Master Transmit mode: ACK received, TDRE + TEND set
                         self.icsr2 |= (1 << 7) | (1 << 6);
-                        self.raise_ev(false, true, true, false);
+                        self.raise_ev(false, true, true, 0);
                     }
                 } else {
                     // Data byte transmitted
                     self.icsr2 |= (1 << 7) | (1 << 6); // TDRE | TEND
-                    self.raise_ev(false, true, true, false);
+                    self.raise_ev(false, true, true, 0);
                 }
             }
             _ => {}

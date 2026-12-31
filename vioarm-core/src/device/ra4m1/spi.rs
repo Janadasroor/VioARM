@@ -133,7 +133,8 @@ impl Peripheral for Ra4m1Spi {
             0x03 => self.spsr,
             0x04..=0x07 => {
                 let shift = (off - 0x04) * 8;
-                let b = ((self.spdr_rx >> shift) & 0xFF) as u8;
+                let src = if (self.spdcr & (1 << 4)) != 0 { self.spdr_tx } else { self.spdr_rx };
+                let b = ((src >> shift) & 0xFF) as u8;
                 if off == 0x04 {
                     self.spsr &= !(1 << 7); // reading SPDR clears SPRF
                 }
@@ -191,6 +192,32 @@ impl Peripheral for Ra4m1Spi {
             _ => {}
         }
         Ok(())
+    }
+
+    fn write_u16(&mut self, addr: u32, val: u16) -> Result<(), BusError> {
+        let off = addr.wrapping_sub(self.base);
+        if off == 0x04 && (self.spdcr & (1 << 5)) == 0 {
+            self.spdr_tx = u32::from(val);
+            self.complete_transfer();
+            return Ok(());
+        }
+        let [lo, hi] = val.to_le_bytes();
+        self.write(addr, lo)?;
+        self.write(addr.wrapping_add(1), hi)
+    }
+
+    fn write_u32(&mut self, addr: u32, val: u32) -> Result<(), BusError> {
+        let off = addr.wrapping_sub(self.base);
+        if off == 0x04 {
+            self.spdr_tx = val;
+            self.complete_transfer();
+            return Ok(());
+        }
+        let [b0, b1, b2, b3] = val.to_le_bytes();
+        self.write(addr, b0)?;
+        self.write(addr.wrapping_add(1), b1)?;
+        self.write(addr.wrapping_add(2), b2)?;
+        self.write(addr.wrapping_add(3), b3)
     }
 
     fn reset(&mut self) {

@@ -368,7 +368,12 @@ impl Behavior for SpiBehavior {
             let is16 = self.is_16bit(cr1, cr2);
             let lane = self.frame_lane(cr1, cr2);
             if !i2s && cr1 & (SPE | MSTR) == SPE && shift == lane {
-                self.mosi.push(val);
+                if is16 {
+                    self.mosi.push(((word >> 8) & 0xFF) as u8);
+                    self.mosi.push((word & 0xFF) as u8);
+                } else {
+                    self.mosi.push(val);
+                }
                 self.slave_staged = true;
                 return word;
             }
@@ -401,7 +406,11 @@ impl Behavior for SpiBehavior {
                     self.crc_send_pending = false;
                 }
                 let tx_word = if is16 {
-                    (word & 0xFFFF) as u16
+                    if cr1 & CRCEN != 0 && cr1 & CRCNEXT != 0 {
+                        self.tx_crc
+                    } else {
+                        (word & 0xFFFF) as u16
+                    }
                 } else {
                     u16::from(tx_byte)
                 };
@@ -544,8 +553,15 @@ impl Behavior for SpiBehavior {
         let is16 = self.is_16bit(cr1, cr2);
         if cr1 & CRCEN != 0 {
             let poly = (view.get(CRCPOLY) & 0xFFFF) as u16;
-            self.tx_crc = crc_step(self.tx_crc, transfer.tx_byte, poly, is16);
-            self.rx_crc = crc_step(self.rx_crc, self.rx_byte, poly, is16);
+            if is16 {
+                self.tx_crc = crc_step(self.tx_crc, (transfer.tx_word >> 8) as u8, poly, true);
+                self.tx_crc = crc_step(self.tx_crc, (transfer.tx_word & 0xFF) as u8, poly, true);
+                self.rx_crc = crc_step(self.rx_crc, (self.rx_word >> 8) as u8, poly, true);
+                self.rx_crc = crc_step(self.rx_crc, (self.rx_word & 0xFF) as u8, poly, true);
+            } else {
+                self.tx_crc = crc_step(self.tx_crc, transfer.tx_byte, poly, false);
+                self.rx_crc = crc_step(self.rx_crc, self.rx_byte, poly, false);
+            }
         }
         let overrun = view.get(SR) & RXNE != 0;
         if overrun {

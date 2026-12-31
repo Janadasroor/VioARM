@@ -41,6 +41,7 @@ pub struct AtomicRegisterFile<B: Behavior> {
     inner: RegisterFile<B>,
     name_override: Option<&'static str>,
     exception: Option<u8>,
+    w1c_offsets: &'static [u32],
 }
 
 impl<B: Behavior> AtomicRegisterFile<B> {
@@ -64,6 +65,7 @@ impl<B: Behavior> AtomicRegisterFile<B> {
             inner: RegisterFile::new(def, behavior),
             name_override: None,
             exception,
+            w1c_offsets: &[],
         }
     }
 
@@ -79,6 +81,15 @@ impl<B: Behavior> AtomicRegisterFile<B> {
     #[must_use]
     pub const fn with_exception(mut self, exception: Option<u8>) -> Self {
         self.exception = exception;
+        self
+    }
+
+    /// Mark word-aligned register offsets that use Write-1-to-Clear (W1C)
+    /// semantics so the RP2040 `+0x3000` (CLR) alias forwards `val` directly
+    /// instead of inverting it via `cur & !val`.
+    #[must_use]
+    pub const fn with_w1c_offsets(mut self, offsets: &'static [u32]) -> Self {
+        self.w1c_offsets = offsets;
         self
     }
 
@@ -129,16 +140,31 @@ impl<B: Behavior> Peripheral for AtomicRegisterFile<B> {
         match alias {
             0 => self.inner.write(norm_addr, val),
             1 => {
-                let cur = self.read_raw_byte(norm_addr)?;
-                self.inner.write(norm_addr, cur ^ val)
+                let reg_off = norm_addr.wrapping_sub(self.base) & !3;
+                if self.w1c_offsets.contains(&reg_off) {
+                    self.inner.write(norm_addr, val)
+                } else {
+                    let cur = self.read_raw_byte(norm_addr)?;
+                    self.inner.write(norm_addr, cur ^ val)
+                }
             }
             2 => {
-                let cur = self.read_raw_byte(norm_addr)?;
-                self.inner.write(norm_addr, cur | val)
+                let reg_off = norm_addr.wrapping_sub(self.base) & !3;
+                if self.w1c_offsets.contains(&reg_off) {
+                    self.inner.write(norm_addr, val)
+                } else {
+                    let cur = self.read_raw_byte(norm_addr)?;
+                    self.inner.write(norm_addr, cur | val)
+                }
             }
             3 => {
-                let cur = self.read_raw_byte(norm_addr)?;
-                self.inner.write(norm_addr, cur & !val)
+                let reg_off = norm_addr.wrapping_sub(self.base) & !3;
+                if self.w1c_offsets.contains(&reg_off) {
+                    self.inner.write(norm_addr, val)
+                } else {
+                    let cur = self.read_raw_byte(norm_addr)?;
+                    self.inner.write(norm_addr, cur & !val)
+                }
             }
             _ => Err(BusError::Reserved),
         }

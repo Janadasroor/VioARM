@@ -121,6 +121,15 @@ fn writeback(ops: &mut A) {
     );
 }
 
+/// Write back N/Z/C sitting in `w9` (bits 31:29) to `w23`, preserving V (bit 28).
+fn writeback_nzc(ops: &mut A) {
+    dynasm!(ops
+        ; .arch aarch64
+        ; lsr w9, w9, #29
+        ; bfi w23, w9, #29, #3
+    );
+}
+
 /// Merge full NZCV from the live condition flags (read immediately after
 /// the flag-setting op + stores only — `cset` reads flags without
 /// touching them, so no `mrs` sysreg access is needed anywhere).
@@ -155,7 +164,6 @@ fn merge_nz(ops: &mut A) {
         ; orr w9, w9, w10
         ; lsr w9, w9, #30
         ; bfi w23, w9, #30, #2
-        ; bfc w23, #28, #1
     );
 }
 
@@ -210,6 +218,17 @@ pub fn emit_entry_jump(ops: &mut A) -> dynasmrt::DynamicLabel {
 /// `FALL` edge to `end_pc` through `slot` (sequential chaining).
 pub fn emit_fall_edge(ops: &mut A, end_pc: u32, slot: u64) {
     super::native::emit_static_edge(ops, super::native::EXIT_FALL, end_pc, slot, 0);
+}
+
+/// Per-block shared MMIO side-exit scope (no-op placeholder on AArch64).
+pub(crate) struct SharedMmioGuard;
+
+impl SharedMmioGuard {
+    pub(crate) fn begin(_ops: &mut A) -> Self {
+        Self
+    }
+
+    pub(crate) fn finish(self, _ops: &mut A) {}
 }
 
 /// Emit a block terminator (P2-2 static branches with P2-4 chained edges,
@@ -642,6 +661,9 @@ fn emit_bx(
     );
     emit_dynamic_edge(ops, tape.take());
     dynasm!(ops ; .arch aarch64 ; =>halt);
+    if link {
+        store_lr_imm(ops, pc.wrapping_add(2) | 1);
+    }
     emit_epilogue(ops, EXIT_HALT, pc);
     dynasm!(ops ; .arch aarch64 ; =>side);
     // `fault_addr` is unread on this path (`mem_access` is `None` for
@@ -867,11 +889,11 @@ fn shift_reg_seq(ops: &mut A, rd: u8, kind: crate::cpu::decode16::Shift, pred: b
                 ; mov w9, w10
             );
             if !pred {
-                writeback(ops);
+                writeback_nzc(ops);
             }
         }
         S::Lsr => {
-            // Result 0; C = (count == 32) & bit31(v); N = 0, Z = 1, V = 0.
+            // Result 0; C = (count == 32) & bit31(v); N = 0, Z = 1, V preserved.
             dynasm!(ops ; .arch aarch64 ; movz w0, #0);
             store(ops, rd);
             dynasm!(ops
@@ -885,11 +907,11 @@ fn shift_reg_seq(ops: &mut A, rd: u8, kind: crate::cpu::decode16::Shift, pred: b
                 ; mov w9, w10
             );
             if !pred {
-                writeback(ops);
+                writeback_nzc(ops);
             }
         }
         S::Asr => {
-            // Result signfill; C = N = sign(v); Z = !sign; V = 0.
+            // Result signfill; C = N = sign(v); Z = !sign; V preserved.
             dynasm!(ops ; .arch aarch64 ; asr w0, w10, #31);
             store(ops, rd);
             dynasm!(ops
@@ -904,7 +926,7 @@ fn shift_reg_seq(ops: &mut A, rd: u8, kind: crate::cpu::decode16::Shift, pred: b
                 ; mov w9, w11
             );
             if !pred {
-                writeback(ops);
+                writeback_nzc(ops);
             }
         }
         S::Ror => unreachable!("dispatched above"),
@@ -1106,30 +1128,50 @@ fn emit_access(ops: &mut A, size: u32, is_write: bool, sext: bool, rt: u8, wb_rn
 /// code pages (split generations — mirrors x64 `bump_if_code`): the
 /// guest address is still in `W1` per the guard contract, so re-derive
 /// its TLB index and test the code bit. Data-only stores skip the bump.
-/// Clobbers `X9`/`X10` (guard scratch); preserves pins, `W11`/`W12`,
+/// Clobbers `X9`/`X10`/`W14`/`W15` (guard scratch); preserves pins, `W11`/`W12`,
 /// and `W1`.
 fn bump_if_code(ops: &mut A) {
     let tlb = tlb_off();
+    let priv_off = priv_off();
     let epoch = epoch_off();
     let code = super::tlb::TLB_CODE;
-    let bump = ops.new_dynamic_label();
+    let vtag = super::tlb::TLB_VICTIM_OFF;
+    let vperms = vtag + 4;
+    let check_victim = ops.new_dynamic_label();
+    let do_bump = ops.new_dynamic_label();
+    let done = ops.new_dynamic_label();
     dynasm!(ops
         ; .arch aarch64
-        ; lsr w9, w1, #12
-        ; and x9, x9, #63
+        ; lsr w14, w1, #12
+        ; and x9, x14, #63
         ; lsl x9, x9, #4
+        ; lsl w14, w14, #1
         ; ldr x10, [sp, #48]
+        ; ldr w15, [x10, priv_off]
+        ; orr w14, w14, w15
         ; ldr x10, [x10, tlb]
         ; add x9, x10, x9
+        ; ldr w15, [x9]
+        ; cmp w15, w14
+        ; b.ne =>check_victim
         ; ldrb w9, [x9, #4]
         ; tst w9, code
-        ; b.eq =>bump
+        ; b.ne =>do_bump
+        ; b =>done
+        ; =>check_victim
+        ; ldr w15, [x10, vtag]
+        ; cmp w15, w14
+        ; b.ne =>done
+        ; ldrb w9, [x10, vperms]
+        ; tst w9, code
+        ; b.eq =>done
+        ; =>do_bump
         ; ldr x9, [sp, #48]
         ; ldr x9, [x9, epoch]
         ; ldr x10, [x9]
         ; add x10, x10, #1
         ; str x10, [x9]
-        ; =>bump
+        ; =>done
     );
 }
 
@@ -1944,9 +1986,17 @@ fn shift_rm_to_w1(
             );
             CarrySrc::SavedW12
         }
-        (S::Lsl, 0) | (S::Lsr, 0) | (S::Asr, 0) => {
+        (S::Lsl, 0) => {
             dynasm!(ops ; .arch aarch64 ; mov w1, w0);
             CarrySrc::Current
+        }
+        (S::Lsr, 0 | 32) => {
+            dynasm!(ops ; .arch aarch64 ; lsr w12, w0, #31 ; mov w1, #0);
+            CarrySrc::SavedW12
+        }
+        (S::Asr, 0 | 32) => {
+            dynasm!(ops ; .arch aarch64 ; lsr w12, w0, #31 ; asr w1, w0, #31);
+            CarrySrc::SavedW12
         }
         (S::Lsl, _) => {
             let n = u32::from(amount);
@@ -2163,7 +2213,9 @@ fn emit_dpreg(
         CarrySrc::Current => CarrySrc::Current,
         CarrySrc::Static(_) => unreachable!("shifts never produce static carry"),
     };
-    load(ops, rn, true);
+    if !matches!(op, O::Mov | O::Mvn) {
+        load(ops, rn, true);
+    }
     exec_dp_op(ops, op, rd, set_flags, carry);
     true
 }
@@ -2324,8 +2376,7 @@ fn emit_mrs(ops: &mut A, rd: u8, sys: crate::cpu::decode32::SysReg, pc: u32) -> 
             true
         }
         S::Epsr => {
-            let t = XPSR_T;
-            dynasm!(ops ; .arch aarch64 ; mov w0, t);
+            dynasm!(ops ; .arch aarch64 ; movz w0, #0);
             store(ops, rd);
             true
         }
@@ -2525,13 +2576,28 @@ fn emit_msr(ops: &mut A, rn: u8, sys: crate::cpu::decode32::SysReg, pc: u32) -> 
             true
         }
         S::Primask => {
+            let allow = ops.new_dynamic_label();
+            let done = ops.new_dynamic_label();
+            let ipsr = ipsr_off();
+            let control = control_off();
             let primask = primask_off();
             dynasm!(ops
                 ; .arch aarch64
+                ; ldr x9, [sp, #48]
+                ; ldr x9, [x9, ipsr]
+                ; ldrb w10, [x9]
+                ; cbnz w10, =>allow
+                ; ldr x9, [sp, #48]
+                ; ldr x9, [x9, control]
+                ; ldr w10, [x9]
+                ; tst w10, #1
+                ; b.ne =>done
+                ; =>allow
                 ; and w0, w0, #1
                 ; ldr x9, [sp, #48]
                 ; ldr x9, [x9, primask]
                 ; strb w0, [x9]
+                ; =>done
             );
             true
         }
@@ -2800,7 +2866,7 @@ fn emit_shift_imm(
     }
     load(ops, rm, true);
     let n = u32::from(amount);
-    if n == 0 {
+    if matches!(kind, ShiftImm::Lsl) && n == 0 {
         store(ops, rd);
         dynasm!(ops ; .arch aarch64 ; tst w0, w0);
         if !pred {
@@ -2809,11 +2875,21 @@ fn emit_shift_imm(
         return true;
     }
     // Save the original for carry (shifts set no flags here): C is
-    // bit(32-n) for LSL, bit(n-1) otherwise. Only non-flag-setting
-    // insns run between the shift and the NZ-establishing `tst`.
+    // bit(32-n) for LSL, bit(n-1) otherwise (and bit 31 for LSR/ASR #32).
+    // Only non-flag-setting insns run between the shift and the NZ `tst`.
     dynasm!(ops ; .arch aarch64 ; mov w10, w0);
-    match kind {
-        ShiftImm::Lsl => {
+    match (kind, n) {
+        (ShiftImm::Lsr, 0 | 32) => {
+            dynasm!(ops ; .arch aarch64 ; mov w0, #0);
+            store(ops, rd);
+            dynasm!(ops ; .arch aarch64 ; lsr w1, w10, #31);
+        }
+        (ShiftImm::Asr, 0 | 32) => {
+            dynasm!(ops ; .arch aarch64 ; asr w0, w0, #31);
+            store(ops, rd);
+            dynasm!(ops ; .arch aarch64 ; lsr w1, w10, #31);
+        }
+        (ShiftImm::Lsl, _) => {
             let c = 32 - n;
             dynasm!(ops ; .arch aarch64 ; lsl w0, w0, n);
             store(ops, rd);
@@ -2823,7 +2899,7 @@ fn emit_shift_imm(
                 ; and w1, w1, #1
             );
         }
-        ShiftImm::Lsr => {
+        (ShiftImm::Lsr, _) => {
             let c = n - 1;
             dynasm!(ops ; .arch aarch64 ; lsr w0, w0, n);
             store(ops, rd);
@@ -2833,7 +2909,7 @@ fn emit_shift_imm(
                 ; and w1, w1, #1
             );
         }
-        ShiftImm::Asr => {
+        (ShiftImm::Asr, _) => {
             let c = n - 1;
             dynasm!(ops ; .arch aarch64 ; asr w0, w0, n);
             store(ops, rd);
@@ -2865,5 +2941,5 @@ fn carry_in_w1(ops: &mut A) {
         ; orr w9, w9, w10
         ; orr w9, w9, w11
     );
-    writeback(ops);
+    writeback_nzc(ops);
 }

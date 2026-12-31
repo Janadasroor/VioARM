@@ -394,13 +394,17 @@ pub extern "C" fn vioarm_cosim_destroy(handle: *mut VioArmHandle) {
             set_error("reentrant destroy from a host event callback".to_owned());
             return;
         }
-        let _boxed = unsafe { Box::from_raw(handle) };
+        if !harness.try_claim() {
+            set_error("concurrent destroy while handle is in use".to_owned());
+            return;
+        }
         let _ = ACTIVE_HANDLE.compare_exchange(
             handle,
             ptr::null_mut(),
             Ordering::SeqCst,
             Ordering::SeqCst,
         );
+        let _boxed = unsafe { Box::from_raw(handle) };
     }));
 }
 
@@ -436,23 +440,37 @@ pub extern "C" fn vioarm_cosim_step_duration(handle: *mut VioArmHandle, seconds:
         }
         with_handle(handle, |harness| {
             if !harness.breakpoints().is_empty() || harness.callback().0.is_some() {
-                return step_duration_evented(harness, seconds);
+                harness.uart_bridge_pre_step();
+                let rc = step_duration_evented(harness, seconds);
+                harness.uart_bridge_post_step(seconds);
+                return rc;
             }
             let (code, outcome) = {
-                let machine = harness.machine_mut();
-                let hz = machine.cpu_hz();
+                let hz = harness.machine_mut().cpu_hz();
                 #[allow(clippy::cast_possible_truncation)]
-                let cycles = (seconds * f64::from(hz)) as u64;
-                match machine.run_cycles(cycles) {
-                    Err(HaltCause::CycleBudgetExhausted) => {
-                        (VIOARM_STEP_OK, HaltOutcome::Completed)
+                let mut remaining = (seconds * f64::from(hz)) as u64;
+                let mut res = (VIOARM_STEP_OK, HaltOutcome::Completed);
+                if remaining == 0 {
+                    harness.uart_bridge_post_step(0.0);
+                } else {
+                    while remaining > 0 {
+                        harness.uart_bridge_pre_step();
+                        let chunk = harness
+                            .uart_bridge_chunk_cycles()
+                            .map_or(remaining, |c| remaining.min(c));
+                        remaining -= chunk;
+                        match harness.machine_mut().run_cycles(chunk) {
+                            Err(HaltCause::CycleBudgetExhausted) | Ok(()) => {}
+                            Err(cause) => {
+                                set_error(format!("halted: {cause}"));
+                                res = (VIOARM_STEP_HALTED, HaltOutcome::Fault);
+                                break;
+                            }
+                        }
+                        harness.uart_bridge_post_step(0.0);
                     }
-                    Err(cause) => {
-                        set_error(format!("halted: {cause}"));
-                        (VIOARM_STEP_HALTED, HaltOutcome::Fault)
-                    }
-                    Ok(()) => (VIOARM_STEP_OK, HaltOutcome::Completed),
                 }
+                res
             };
             harness.set_last_halt(outcome);
             code
@@ -1547,6 +1565,7 @@ pub extern "C" fn vioarm_cosim_load(
                 Ok(machine) => {
                     *harness.machine_mut() = machine;
                     harness.clear_driven();
+                    harness.reset_io_state();
                     harness.set_last_halt(HaltOutcome::Completed);
                     0
                 }
@@ -2068,6 +2087,41 @@ mod header_sync_tests {
             vioarm_cosim_set_external_voltage(h, 0, 2.475),
             VIOARM_STEP_OK
         );
+        let mut level = 99u8;
+        let mut driving = 99u8;
+        let mut mode = 99u32;
+        assert_eq!(
+            vioarm_cosim_pin_get(h, 1, 9, &mut level, &mut driving, &mut mode),
+            VIOARM_STEP_OK
+        );
+        assert_eq!(driving, 0);
+        vioarm_cosim_destroy(h);
+    }
+
+    #[test]
+    fn rp2350_pico2_cosim_create_step_pins_and_adc() {
+        use crate::{
+            vioarm_cosim_cpu_hz, vioarm_cosim_create, vioarm_cosim_destroy, vioarm_cosim_pin_get,
+            vioarm_cosim_set_external_voltage, vioarm_cosim_step_duration, VIOARM_FW_BIN,
+            VIOARM_STEP_OK,
+        };
+        // Minimal Cortex-M33 image at 0x1000_0000 with 520 KiB SRAM stack top (0x2008_2000).
+        let mut fw = vec![0u8; 0x20];
+        fw[0..4].copy_from_slice(&0x2008_2000u32.to_le_bytes());
+        fw[4..8].copy_from_slice(&0x1000_0011u32.to_le_bytes());
+        fw[0x10..0x12].copy_from_slice(&0xE7FEu16.to_le_bytes());
+        let board = std::ffi::CString::new("pico2").unwrap();
+        let h = vioarm_cosim_create(
+            board.as_ptr(),
+            fw.as_ptr(),
+            fw.len(),
+            VIOARM_FW_BIN,
+            0x1000_0000,
+        );
+        assert!(!h.is_null(), "pico2 create failed");
+        assert_eq!(vioarm_cosim_cpu_hz(h), 12_000_000);
+        assert_eq!(vioarm_cosim_step_duration(h, 10e-6), VIOARM_STEP_OK);
+        assert_eq!(vioarm_cosim_set_external_voltage(h, 0, 2.35), VIOARM_STEP_OK);
         let mut level = 99u8;
         let mut driving = 99u8;
         let mut mode = 99u32;

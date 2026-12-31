@@ -111,7 +111,7 @@ impl Nrf52Comp {
             // LPCOMP mode
             let vref = match self.refsel & 0xF {
                 r @ 0..=6 => (r + 1) * VDD_MV / 8,
-                7 => self.ain_mv(self.extrefsel),
+                7 => self.ain_mv(self.extrefsel & 1),
                 r => (2 * (r - 8) + 1) * VDD_MV / 16,
             };
             if (self.hyst & 1) != 0 {
@@ -255,7 +255,7 @@ impl Peripheral for Nrf52Comp {
             }
             PSEL => self.psel = merge_byte(self.psel, val, shift) & 7,
             REFSEL => self.refsel = merge_byte(self.refsel, val, shift) & 0xF,
-            EXTREFSEL => self.extrefsel = merge_byte(self.extrefsel, val, shift) & 7,
+            EXTREFSEL => self.extrefsel = merge_byte(self.extrefsel, val, shift) & if self.enable == 1 { 1 } else { 7 },
             ANADETECT => self.anadetect = merge_byte(self.anadetect, val, shift) & 3,
             TH => self.th = merge_byte(self.th, val, shift) & 0x3F3F,
             MODE => self.mode = merge_byte(self.mode, val, shift) & 0x0103,

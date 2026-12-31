@@ -404,7 +404,7 @@ impl Behavior for DmaBehavior {
             // four flags of channel `n`, and `CTCIF{n}`/`CHTIF{n}`/`CTEIF{n}`
             // drop the transfer-complete / half-transfer / error flag.
             IFCR => {
-                let word = view.merged(IFCR, val, shift);
+                let word = u32::from(val) << shift;
                 let mut isr = view.get(ISR);
                 for ch in 0..self.channels {
                     let base = 4 * u32::from(ch);
@@ -422,7 +422,7 @@ impl Behavior for DmaBehavior {
                     }
                 }
                 view.set(ISR, isr);
-                word
+                0
             }
             // `CNDTR` is writable only while the channel is disabled.
             offset if offset >= CNDTR_CH && (offset - CNDTR_CH) % CH_STRIDE == 0 => {
@@ -503,13 +503,15 @@ impl Behavior for DmaBehavior {
             let cpar = view.get(CPAR_CH + base);
             let cmar = view.get(CMAR_CH + base);
             let chn = u32::from(ch);
+            let xfer_len = unit.min(step);
             if ccr & MEM2MEM != 0 {
                 // Memory-to-memory: the whole transfer lands this cycle.
+                // RM0008 §13.3.7: circular mode is not allowed with MEM2MEM.
                 let mut src = cpar;
                 let mut dst = cmar;
                 let mut units = Vec::with_capacity(ndt as usize);
                 for _ in 0..ndt {
-                    units.push((src, dst, unit));
+                    units.push((src, dst, xfer_len));
                     if pinc {
                         src = src.wrapping_add(u32::from(unit));
                     }
@@ -521,20 +523,13 @@ impl Behavior for DmaBehavior {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .extend(units);
-                // Optimistic completion: the whole transfer lands this cycle.
-                // `CIRC` reloads the programmed period and keeps `EN`.
-                if ccr & CIRC != 0 {
-                    if let Some(p) = self.period.get(chn as usize) {
-                        view.set(CNDTR_CH + base, u32::from(p.ndt0));
-                        view.set(CPAR_CH + base, p.cpar0);
-                        view.set(CMAR_CH + base, p.cmar0);
-                    }
-                    view.set(ISR, view.get(ISR) | isr_gif(chn) | isr_tcif(chn));
-                } else {
-                    view.set(CNDTR_CH + base, 0);
-                    view.set(CCR_CH + base, ccr & !EN);
-                    view.set(ISR, view.get(ISR) | isr_gif(chn) | isr_tcif(chn));
+                let mut flags = isr_gif(chn) | isr_tcif(chn);
+                if self.period.get(chn as usize).is_some_and(|p| p.ndt0 >= 2) {
+                    flags |= isr_htif(chn);
                 }
+                view.set(CNDTR_CH + base, 0);
+                view.set(CCR_CH + base, ccr & !EN);
+                view.set(ISR, view.get(ISR) | flags);
             } else {
                 // Peripheral request: one unit per request-line assertion.
                 let (src, dst) = if let Some(routes) = self.dmamux.as_ref() {
@@ -600,7 +595,7 @@ impl Behavior for DmaBehavior {
                 self.mailbox
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .push((src, dst, unit));
+                    .push((src, dst, xfer_len));
                 // The incrementing side advances; the peripheral side is fixed.
                 if pinc {
                     view.set(CPAR_CH + base, cpar.wrapping_add(u32::from(unit)));

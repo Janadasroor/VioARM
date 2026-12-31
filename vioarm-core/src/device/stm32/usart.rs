@@ -330,12 +330,19 @@ impl Behavior for UsartBehavior {
         };
         let mut req = requests.lock().unwrap_or_else(|e| e.into_inner());
         let cr1 = view.try_get(self.cr1_off).unwrap_or(0);
-        // The TX line is high whenever the transmitter can take a byte.
-        if cr1 & (self.ue_bit | self.te_bit) == (self.ue_bit | self.te_bit) {
+        let cr3 = self
+            .cr3_off
+            .and_then(|off| view.try_get(off))
+            .unwrap_or(0);
+        // CR3.DMAT (bit 7) gates TX DMA requests; CR3.DMAR (bit 6) gates RX DMA requests.
+        let dmat = self.cr3_off.is_none() || (cr3 & (1 << 7)) != 0;
+        let dmar = self.cr3_off.is_none() || (cr3 & (1 << 6)) != 0;
+        // The TX line is high whenever the transmitter can take a byte and DMAT=1.
+        if dmat && cr1 & (self.ue_bit | self.te_bit) == (self.ue_bit | self.te_bit) {
             req.request(controller, tx_channel, true);
         }
-        // The RX line is high while a received byte sits unread in `DR`.
-        if view.try_get(self.sr_off).unwrap_or(0) & self.rxne_bit != 0 {
+        // The RX line is high while a received byte sits unread in `DR` and DMAR=1.
+        if dmar && view.try_get(self.sr_off).unwrap_or(0) & self.rxne_bit != 0 {
             req.request(controller, rx_channel, false);
         }
     }
@@ -1118,8 +1125,18 @@ mod tests {
                 .to_periph(),
             0
         );
-        // UE + TE: the TX line asserts on DMA1 channel 4.
+        // UE + TE without CR3.DMAT: no TX DMA request yet.
         write_word(&mut u, 0x4001_3800 + CR1, UE | TE);
+        u.tick(1);
+        assert_eq!(
+            requests
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .to_periph(),
+            0
+        );
+        // Enable CR3.DMAT (bit 7) + CR3.DMAR (bit 6): TX line asserts on DMA1 channel 4.
+        write_word(&mut u, 0x4001_3800 + 0x14, (1 << 7) | (1 << 6));
         u.tick(1);
         assert_eq!(
             requests
@@ -1209,6 +1226,7 @@ mod tests {
         let requests = Arc::new(Mutex::new(DmaRequests::new()));
         let mut u2 = Usart::usart2_for_device_with_dma::<Stm32f107>(requests.clone());
         write_word(&mut u2, 0x4000_4400 + CR1, UE | TE);
+        write_word(&mut u2, 0x4000_4400 + 0x14, (1 << 7) | (1 << 6));
         u2.drive_inputs(0x5A);
         u2.tick(1);
         assert_eq!(
@@ -1228,6 +1246,7 @@ mod tests {
 
         let mut u3 = Usart::usart3_for_device_with_dma::<Stm32f107>(requests.clone());
         write_word(&mut u3, 0x4000_4800 + CR1, UE | TE);
+        write_word(&mut u3, 0x4000_4800 + 0x14, (1 << 7) | (1 << 6));
         u3.drive_inputs(0x5A);
         u3.tick(1);
         assert_eq!(
@@ -1247,6 +1266,7 @@ mod tests {
 
         let mut u5 = Usart::uart5_for_device_with_dma::<Stm32f107>(requests.clone());
         write_word(&mut u5, 0x4000_5000 + CR1, UE | TE);
+        write_word(&mut u5, 0x4000_5000 + 0x14, (1 << 7) | (1 << 6));
         u5.drive_inputs(0x5A);
         u5.tick(1);
         assert_eq!(

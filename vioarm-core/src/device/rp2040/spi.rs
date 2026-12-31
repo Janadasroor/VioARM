@@ -181,8 +181,19 @@ impl Pl022Spi {
     pub fn for_device<D: Device>(svd_name: &'static str) -> Self {
         let def = D::peripheral(svd_name).expect("RP2040 SPI missing in SVD");
         let name = if svd_name == "SPI0" { "spi0" } else { "spi1" };
+        let is_rp2350 = D::peripheral("PIO2").is_some();
+        let fallback_irq = match (is_rp2350, svd_name) {
+            (false, "SPI0") => Some(16 + 18),
+            (false, "SPI1") => Some(16 + 19),
+            (true, "SPI0") => Some(16 + 31),
+            (true, "SPI1") => Some(16 + 32),
+            _ => None,
+        };
+        let exc = def.irqs.first().map(|irq| 16 + irq.number).or(fallback_irq);
         Self {
-            inner: AtomicRegisterFile::new(def, Pl022Behavior::default()),
+            inner: AtomicRegisterFile::new(def, Pl022Behavior::default())
+                .with_w1c_offsets(&[SSPICR])
+                .with_exception(exc),
             name,
             latched_dr: 0,
         }

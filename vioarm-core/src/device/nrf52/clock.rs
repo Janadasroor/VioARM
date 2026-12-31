@@ -176,6 +176,7 @@ impl Peripheral for Nrf52ClockPower {
         self.lfclk_src_copy = 0;
         self.ev_hfclk_started = 0;
         self.ev_lfclk_started = 0;
+        self.ev_done = 0;
         self.inten = 0;
         self.dcdcen = 0;
         self.clock.lock().unwrap().sysclk_hz = NRF52840_HFCLK_HZ;

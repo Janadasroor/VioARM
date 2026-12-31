@@ -16,6 +16,7 @@ pub struct Nrf52Rng {
     seed: u32,
     value: u8,
     ev_valrdy: u32,
+    shorts: u32,
     inten: u32,
     config: u32,
 }
@@ -36,6 +37,7 @@ impl Nrf52Rng {
             seed: 0x524E_4752,
             value: 0,
             ev_valrdy: 0,
+            shorts: 0,
             inten: 0,
             config: 0,
         }
@@ -62,6 +64,7 @@ impl Peripheral for Nrf52Rng {
         let shift = (off & 3) * 8;
         let word = match reg {
             0x100 => self.ev_valrdy,
+            0x200 => self.shorts,
             0x304 | 0x308 => self.inten,
             0x504 => self.config,
             0x508 => u32::from(self.value),
@@ -80,6 +83,9 @@ impl Peripheral for Nrf52Rng {
                 self.running = true;
                 self.value = self.next_byte();
                 self.ev_valrdy = 1;
+                if (self.shorts & 1) != 0 {
+                    self.running = false; // VALRDY_STOP
+                }
             }
             0x004 if shift == 0 && (val & 1) != 0 => self.running = false,
             0x100 => {
@@ -87,8 +93,12 @@ impl Peripheral for Nrf52Rng {
                 if self.ev_valrdy == 0 && self.running {
                     self.value = self.next_byte();
                     self.ev_valrdy = 1;
+                    if (self.shorts & 1) != 0 {
+                        self.running = false; // VALRDY_STOP
+                    }
                 }
             }
+            0x200 => self.shorts = merge_byte(self.shorts, val, shift) & 1,
             0x304 => self.inten |= lane,
             0x308 => self.inten &= !lane,
             0x504 => self.config = merge_byte(self.config, val, shift) & 1,

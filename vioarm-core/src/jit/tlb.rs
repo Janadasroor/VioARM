@@ -68,6 +68,7 @@ const _: () = assert!(core::mem::size_of::<TlbEntry>() == 16);
 
 /// Direct-mapped guest-page translation cache, boxed by the runner for a
 /// stable address across calls.
+#[repr(C)]
 #[derive(Clone, Debug)]
 pub struct Tlb {
     /// Entries indexed by `vpn & TLB_MASK`.
@@ -114,6 +115,9 @@ impl Tlb {
         let e = &mut self.entries[(vpn & TLB_MASK) as usize];
         if e.tag >> 1 == vpn {
             e.perms |= TLB_CODE;
+        }
+        if self.victim.tag >> 1 == vpn {
+            self.victim.perms |= TLB_CODE;
         }
     }
 }
@@ -166,9 +170,8 @@ pub fn fill_tlb<B: PeripheralBus>(
         return false;
     }
     // Whole-page coverage only: entries claim the full page, so a
-    // partially-mapped page must never install (a later same-page access
-    // past `len` would hit a stale tag and escape the mapping).
-    if len < 0x1000 {
+    // partially-mapped page or non-uniform MPU page must never install.
+    if len < 0x1000 || !bus.mpu_page_uniform(vpn << 12) {
         return false;
     }
     // Permissions for both directions under the CURRENT mode (M2: the tag
@@ -194,13 +197,17 @@ pub fn fill_tlb<B: PeripheralBus>(
     if is_code {
         perms |= TLB_CODE;
     }
-    // The evicted entry becomes the victim (even when empty: a denying
-    // victim just misses, which is correct). No swap-back on victim hits
-    // — the asymmetric steady state is stable and keeps the fast path
-    // branch-free.
-    tlb.victim = tlb.entries[(vpn & TLB_MASK) as usize];
-    tlb.entries[(vpn & TLB_MASK) as usize] = TlbEntry {
-        tag: (vpn << 1) | u32::from(privileged),
+    // Only promote a populated, distinct-tag entry to the victim slot so
+    // cold fills into empty slots or same-VPN refreshes never evict a hot
+    // victim.
+    let idx = (vpn & TLB_MASK) as usize;
+    let new_tag = (vpn << 1) | u32::from(privileged);
+    let prev = tlb.entries[idx];
+    if prev.perms != 0 && prev.tag != new_tag {
+        tlb.victim = prev;
+    }
+    tlb.entries[idx] = TlbEntry {
+        tag: new_tag,
         perms,
         ptr,
     };
