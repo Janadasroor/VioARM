@@ -297,7 +297,9 @@ impl Peripheral for Nrf52Serial {
             TASKS_STARTRX if shift == 0 && (val & 1) != 0 => self.run_twim_rx(),
             TASKS_STARTTX if shift == 0 && (val & 1) != 0 => self.run_twim_tx(),
             TASKS_START if shift == 0 && (val & 1) != 0 => self.run_spim_start(),
-            TASKS_STOP if shift == 0 && (val & 1) != 0 && matches!(self.enable & 0xF, 6 | 7) => self.ev_stopped = 1,
+            TASKS_STOP if shift == 0 && (val & 1) != 0 && matches!(self.enable & 0xF, 6 | 7) => {
+                self.ev_stopped = 1
+            }
             EVENTS_STOPPED => self.ev_stopped = merge_byte(self.ev_stopped, val, shift) & 1,
             EVENTS_ENDRX => self.ev_endrx = merge_byte(self.ev_endrx, val, shift) & 1,
             EVENTS_END => self.ev_end = merge_byte(self.ev_end, val, shift) & 1,

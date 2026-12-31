@@ -274,7 +274,11 @@ impl Behavior for PwmBehavior {
     }
 
     fn lines(&self) -> u32 {
-        if self.is_rp2350 { 0b11 } else { 1 }
+        if self.is_rp2350 {
+            0b11
+        } else {
+            1
+        }
     }
 
     fn reset(&mut self) {
@@ -297,7 +301,11 @@ impl Rp2040Pwm {
         let is_rp2350 = def.registers.iter().any(|r| r.name == "CH8_CSR");
         let num_slices = if is_rp2350 { 12 } else { 8 };
         let en_off = if is_rp2350 { 0xF0 } else { PWM_EN };
-        let w1c = if is_rp2350 { &[0xF4u32][..] } else { &[PWM_INTR][..] };
+        let w1c = if is_rp2350 {
+            &[0xF4u32][..]
+        } else {
+            &[PWM_INTR][..]
+        };
         let exc = def
             .irqs
             .first()

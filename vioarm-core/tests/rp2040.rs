@@ -542,15 +542,15 @@ fn rp2040_sio_interp0_blend_and_interp1_clamp() {
     // 2. INTERP0 BLEND mode (RP2040 Datasheet §2.3.1.6):
     //    alpha comes from lane 1 (ACCUM1), lane 0 outputs sm0 directly (no BASE0 add),
     //    and FULL = BASE2 + sm0.
-    write32(&mut mem, SIO_BASE + 0x80, 42);  // ACCUM0 = 42
+    write32(&mut mem, SIO_BASE + 0x80, 42); // ACCUM0 = 42
     write32(&mut mem, SIO_BASE + 0x84, 128); // ACCUM1 = 128 (alpha = 50%)
     write32(&mut mem, SIO_BASE + 0x88, 100); // BASE0 = 100
     write32(&mut mem, SIO_BASE + 0x8C, 300); // BASE1 = 300
     write32(&mut mem, SIO_BASE + 0x90, 1000); // BASE2 = 1000
     write32(&mut mem, SIO_BASE + 0xAC, (1 << 21) | (7 << 10)); // CTRL_LANE0: BLEND=1, MASK_MSB=7
-    write32(&mut mem, SIO_BASE + 0xB0, 7 << 10);               // CTRL_LANE1: MASK_MSB=7
-    assert_eq!(read32(&mut mem, SIO_BASE + 0xA0), 42);   // PEEK_LANE0 == sm0 (no BASE0)
-    assert_eq!(read32(&mut mem, SIO_BASE + 0xA4), 200);  // PEEK_LANE1 == 200
+    write32(&mut mem, SIO_BASE + 0xB0, 7 << 10); // CTRL_LANE1: MASK_MSB=7
+    assert_eq!(read32(&mut mem, SIO_BASE + 0xA0), 42); // PEEK_LANE0 == sm0 (no BASE0)
+    assert_eq!(read32(&mut mem, SIO_BASE + 0xA4), 200); // PEEK_LANE1 == 200
     assert_eq!(read32(&mut mem, SIO_BASE + 0xA8), 1042); // PEEK_FULL == BASE2 + sm0
 
     // 3. INTERP1 CLAMP mode: clamp ACCUM0 to [10, 50]
@@ -614,7 +614,7 @@ fn rp2040_pio0_audit_fdebug_and_exec_stalled() {
     assert_eq!(read32(m.core.mem(), PIO0 + 0x008) & (1 << 8), 0);
     // Blocking PULL with empty TXF0 sets FDEBUG.TXSTALL[24] and SM0_EXECCTRL.EXEC_STALLED[31]
     write32(m.core.mem(), PIO0 + 0x048, 0x80A0); // pull block
-    write32(m.core.mem(), PIO0 + 0x000, 1);      // enable SM0
+    write32(m.core.mem(), PIO0 + 0x000, 1); // enable SM0
     m.core.mem().tick_by(4);
     assert_ne!(read32(m.core.mem(), PIO0 + 0x008) & (1 << 24), 0);
     assert_ne!(read32(m.core.mem(), PIO0 + 0x0CC) & (1u32 << 31), 0);
@@ -645,10 +645,14 @@ fn rp2040_deep_audit_p0_p1_regressions() {
     // 2. P0: PIO side-set flushes pin update even on a stalled cycle (WAIT 1 GPIO 5 with side-set 1 on GP3)
     write32(m.core.mem(), IO_BANK0 + 3 * 8 + 4, 6); // GP3 -> PIO0
     write32(m.core.mem(), PIO0 + 0x000, 0); // stop SM0
-    // SM1: PINCTRL SIDESET_COUNT=1 (bit 29), SIDESET_BASE=3 (bit 10), SET_COUNT=1, SET_BASE=3
-    write32(m.core.mem(), PIO0 + 0x0F4, (1u32 << 29) | (1u32 << 26) | (3u32 << 10) | (3u32 << 5));
+                                            // SM1: PINCTRL SIDESET_COUNT=1 (bit 29), SIDESET_BASE=3 (bit 10), SET_COUNT=1, SET_BASE=3
+    write32(
+        m.core.mem(),
+        PIO0 + 0x0F4,
+        (1u32 << 29) | (1u32 << 26) | (3u32 << 10) | (3u32 << 5),
+    );
     write32(m.core.mem(), PIO0 + 0x048 + 4 * 4, 0xE081); // slot 4: set pindirs, 1
-    // slot 5: WAIT 1 GPIO 5 with side-set bit 12=1 -> 0x2085 | 0x1000 = 0x3085
+                                                         // slot 5: WAIT 1 GPIO 5 with side-set bit 12=1 -> 0x2085 | 0x1000 = 0x3085
     write32(m.core.mem(), PIO0 + 0x048 + 5 * 4, 0x3085);
     write32(m.core.mem(), PIO0 + 0x0F0, 0x0004); // SM1_INSTR = JMP 4
     write32(m.core.mem(), PIO0 + 0x000, 1 << 1); // enable SM1
@@ -665,8 +669,8 @@ fn rp2040_deep_audit_p0_p1_regressions() {
     assert_ne!(read32(m.core.mem(), PIO0 + 0x004) & (1 << 16), 0); // TXFULL
 
     // 4. P1: AtomicRegisterFile +0x3000 CLR alias on W1C TIMER.INTR clears only targeted alarm bit
-    write32(m.core.mem(), TIMER_BASE + 0x10, 5);  // ALARM0
-    write32(m.core.mem(), TIMER_BASE + 0x14, 5);  // ALARM1
+    write32(m.core.mem(), TIMER_BASE + 0x10, 5); // ALARM0
+    write32(m.core.mem(), TIMER_BASE + 0x14, 5); // ALARM1
     m.core.mem().tick_by(200);
     assert_eq!(read32(m.core.mem(), TIMER_BASE + 0x34) & 0x3, 0x3);
     write32(m.core.mem(), TIMER_BASE + ATOMIC_CLR + 0x34, 1); // clear ALARM0 via +0x3000
@@ -674,7 +678,11 @@ fn rp2040_deep_audit_p0_p1_regressions() {
 
     // 5. P1: INTERP0 ADD_RAW[18] returns in0 + BASE0 (bypasses shift/mask)
     write32(m.core.mem(), SIO_BASE + 0x80, 0x0100); // ACCUM0 = 256
-    write32(m.core.mem(), SIO_BASE + 0x88, 10);     // BASE0 = 10
-    write32(m.core.mem(), SIO_BASE + 0xAC, (1 << 18) | (4 << 0) | (3 << 10)); // ADD_RAW=1, SHIFT=4, MASK_MSB=3
+    write32(m.core.mem(), SIO_BASE + 0x88, 10); // BASE0 = 10
+    write32(
+        m.core.mem(),
+        SIO_BASE + 0xAC,
+        (1 << 18) | (4 << 0) | (3 << 10),
+    ); // ADD_RAW=1, SHIFT=4, MASK_MSB=3
     assert_eq!(read32(m.core.mem(), SIO_BASE + 0xA0), 266); // 256 + 10 (not shifted!)
 }

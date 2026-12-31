@@ -234,16 +234,16 @@ impl Rp2040Pio {
 
     fn fstat(&self) -> u32 {
         let mut v = 0u32;
-        for i in 0..4 {
-            let rx_cap = self.sm[i].rx_depth();
-            let tx_cap = self.sm[i].tx_depth();
-            if self.sm[i].rx_fifo.len() >= rx_cap {
+        for (i, sm) in self.sm.iter().enumerate() {
+            let rx_cap = sm.rx_depth();
+            let tx_cap = sm.tx_depth();
+            if sm.rx_fifo.len() >= rx_cap {
                 v |= 1 << i; // RXFULL
             }
             if sm.rx_fifo.is_empty() {
                 v |= 1 << (8 + i); // RXEMPTY
             }
-            if self.sm[i].tx_fifo.len() >= tx_cap {
+            if sm.tx_fifo.len() >= tx_cap {
                 v |= 1 << (16 + i); // TXFULL
             }
             if sm.tx_fifo.is_empty() {
@@ -255,9 +255,9 @@ impl Rp2040Pio {
 
     fn flevel(&self) -> u32 {
         let mut v = 0u32;
-        for i in 0..4 {
-            let tx = (self.sm[i].tx_fifo.len().min(8) as u32) & 0xF;
-            let rx = (self.sm[i].rx_fifo.len().min(8) as u32) & 0xF;
+        for (i, sm) in self.sm.iter().enumerate() {
+            let tx = (sm.tx_fifo.len().min(8) as u32) & 0xF;
+            let rx = (sm.rx_fifo.len().min(8) as u32) & 0xF;
             v |= tx << (i * 8);
             v |= rx << (i * 8 + 4);
         }
@@ -445,7 +445,11 @@ impl Rp2040Pio {
                     }
                 }
                 if !stalled {
-                    let mask = if bits == 32 { u32::MAX } else { (1u32 << bits) - 1 };
+                    let mask = if bits == 32 {
+                        u32::MAX
+                    } else {
+                        (1u32 << bits) - 1
+                    };
                     let shift_right = ((sm.shiftctrl >> 19) & 1) != 0;
                     let val = if shift_right {
                         let v = sm.osr & mask;
@@ -531,8 +535,16 @@ impl Rp2040Pio {
                         // MOV STATUS: all-1s if selected FIFO level < STATUS_N, else 0
                         let status_n = (sm.execctrl & 0x0F) as usize;
                         let sel_rx = ((sm.execctrl >> 4) & 1) != 0;
-                        let level = if sel_rx { sm.rx_fifo.len() } else { sm.tx_fifo.len() };
-                        if level < status_n { u32::MAX } else { 0 }
+                        let level = if sel_rx {
+                            sm.rx_fifo.len()
+                        } else {
+                            sm.tx_fifo.len()
+                        };
+                        if level < status_n {
+                            u32::MAX
+                        } else {
+                            0
+                        }
                     }
                     6 => sm.isr,
                     7 => sm.osr,
@@ -661,7 +673,10 @@ impl Rp2040Pio {
                 let sm = ((r - 0x0C8) / 0x18) as usize;
                 match (r - 0x0C8) % 0x18 {
                     0x00 => self.sm[sm].clkdiv,
-                    0x04 => (self.sm[sm].execctrl & !(1u32 << 31)) | (u32::from(self.sm[sm].stalled) << 31),
+                    0x04 => {
+                        (self.sm[sm].execctrl & !(1u32 << 31))
+                            | (u32::from(self.sm[sm].stalled) << 31)
+                    }
                     0x08 => self.sm[sm].shiftctrl,
                     0x0C => u32::from(self.sm[sm].pc),
                     0x10 => u32::from(self.instr_mem[self.sm[sm].pc as usize]),
@@ -695,13 +710,13 @@ impl Rp2040Pio {
                 self.ctrl = next & 0xF;
                 for (i, sm) in self.sm.iter_mut().enumerate() {
                     if (val & (1 << (4 + i))) != 0 && op != AtomicOp::Clear {
-                        self.sm[i].isr = 0;
-                        self.sm[i].isr_count = 0;
-                        self.sm[i].osr_count = 32;
-                        self.sm[i].delay = 0;
-                        self.sm[i].stalled = false;
-                        self.sm[i].irq_wait_pending = None;
-                        self.sm[i].pending_exec = None;
+                        sm.isr = 0;
+                        sm.isr_count = 0;
+                        sm.osr_count = 32;
+                        sm.delay = 0;
+                        sm.stalled = false;
+                        sm.irq_wait_pending = None;
+                        sm.pending_exec = None;
                     }
                     if (val & (1 << (8 + i))) != 0 && op != AtomicOp::Clear {
                         sm.clk_acc = 0;

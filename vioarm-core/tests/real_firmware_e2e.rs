@@ -3,6 +3,8 @@
 //! hardware FPU, NVIC/ICU `WFI` ISRs, DMA/EasyDMA/DMAC, PIO, timers, serial,
 //! and analog) and execute them live on VioARM for RP2040, nRF52840, and RA4M1.
 
+#![allow(clippy::identity_op)]
+
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -27,7 +29,8 @@ fn compile_and_run(
     ld_script: &str,
     c_src: &str,
 ) -> String {
-    let dir: PathBuf = std::env::temp_dir().join(format!("vioarm_e2e_{tag}_{}", std::process::id()));
+    let dir: PathBuf =
+        std::env::temp_dir().join(format!("vioarm_e2e_{tag}_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create temp dir");
     let ld_path = dir.join("link.ld");
@@ -38,7 +41,14 @@ fn compile_and_run(
 
     let mut cmd = Command::new("arm-none-eabi-gcc");
     cmd.args(gcc_flags)
-        .args(["-O2", "-Wall", "-Wextra", "-ffreestanding", "-nostdlib", "-T"])
+        .args([
+            "-O2",
+            "-Wall",
+            "-Wextra",
+            "-ffreestanding",
+            "-nostdlib",
+            "-T",
+        ])
         .arg(&ld_path)
         .arg(&c_path)
         .arg("-o")
@@ -57,7 +67,13 @@ fn compile_and_run(
     let mut m = Machine::for_mem(board_name, mem);
     m.load_image(&image);
     m.reset().expect("machine.reset");
-    assert!(matches!(m.run(500_000), Err(vioarm_core::error::HaltCause::CycleBudgetExhausted)), "firmware should reach idle loop without faulting");
+    assert!(
+        matches!(
+            m.run(500_000),
+            Err(vioarm_core::error::HaltCause::CycleBudgetExhausted)
+        ),
+        "firmware should reach idle loop without faulting"
+    );
     let tx = m.drain_device(uart_dev);
     String::from_utf8_lossy(&tx).into_owned()
 }
@@ -369,7 +385,12 @@ void Reset_Handler(void) {
         "nrf52840",
         board::nrf52840(),
         "uart0",
-        &["-mcpu=cortex-m4", "-mthumb", "-mfpu=fpv4-sp-d16", "-mfloat-abi=hard"],
+        &[
+            "-mcpu=cortex-m4",
+            "-mthumb",
+            "-mfpu=fpv4-sp-d16",
+            "-mfloat-abi=hard",
+        ],
         ld,
         c_src,
     );
@@ -527,7 +548,12 @@ void Reset_Handler(void) {
         "uno_r4_minima",
         board::uno_r4_minima(),
         "usart3",
-        &["-mcpu=cortex-m4", "-mthumb", "-mfpu=fpv4-sp-d16", "-mfloat-abi=hard"],
+        &[
+            "-mcpu=cortex-m4",
+            "-mthumb",
+            "-mfpu=fpv4-sp-d16",
+            "-mfloat-abi=hard",
+        ],
         ld,
         c_src,
     );

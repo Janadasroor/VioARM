@@ -306,7 +306,9 @@ impl Peripheral for Nrf52Saadc {
             OVERSAMPLE => self.oversample = merge_byte(self.oversample, val, shift) & 0xF,
             SAMPLERATE => self.samplerate = merge_byte(self.samplerate, val, shift),
             RESULT_PTR => self.result_ptr = merge_byte(self.result_ptr, val, shift),
-            RESULT_MAXCNT => self.result_maxcnt = merge_byte(self.result_maxcnt, val, shift) & 0x7FFF,
+            RESULT_MAXCNT => {
+                self.result_maxcnt = merge_byte(self.result_maxcnt, val, shift) & 0x7FFF
+            }
             _ => {}
         }
         Ok(())

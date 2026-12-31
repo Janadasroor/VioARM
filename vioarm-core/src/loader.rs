@@ -94,7 +94,9 @@ pub fn load_elf(bytes: &[u8]) -> Result<LoadedImage, ImageError> {
         if p_filesz > p_memsz || p_memsz > MAX_SEGMENT_MEMSZ {
             return Err(ImageError::UnsupportedBss);
         }
-        let data_end = p_offset.checked_add(p_filesz).ok_or(ImageError::Truncated)?;
+        let data_end = p_offset
+            .checked_add(p_filesz)
+            .ok_or(ImageError::Truncated)?;
         if data_end > bytes.len() {
             return Err(ImageError::Truncated);
         }

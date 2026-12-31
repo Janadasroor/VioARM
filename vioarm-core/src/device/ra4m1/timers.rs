@@ -456,12 +456,16 @@ impl Peripheral for Ra4m1Gpt {
                         let ccra = (self.gtber >> 16) & 3;
                         if ccra != 0 {
                             self.gtccr[0] = self.gtccr[2];
-                            if ccra >= 2 { self.gtccr[2] = self.gtccr[4]; }
+                            if ccra >= 2 {
+                                self.gtccr[2] = self.gtccr[4];
+                            }
                         }
                         let ccrb = (self.gtber >> 18) & 3;
                         if ccrb != 0 {
                             self.gtccr[1] = self.gtccr[3];
-                            if ccrb >= 2 { self.gtccr[3] = self.gtccr[5]; }
+                            if ccrb >= 2 {
+                                self.gtccr[3] = self.gtccr[5];
+                            }
                         }
                     }
                 }
@@ -499,9 +503,7 @@ impl Peripheral for Ra4m1Gpt {
         // Evaluate compare matches against the active cycle's GTCCRA/B before committing buffer reloads.
         let ccra_cmp = u64::from(self.gtccr[0]);
         let ccrb_cmp = u64::from(self.gtccr[1]);
-        if (prev < ccra_cmp && u64::from(next) >= ccra_cmp)
-            || (sum >= period && ccra_cmp <= top)
-        {
+        if (prev < ccra_cmp && u64::from(next) >= ccra_cmp) || (sum >= period && ccra_cmp <= top) {
             self.gtst |= 1 << 0; // TCFA
             if let Some(ref icu) = self.icu {
                 icu.lock()
@@ -509,9 +511,7 @@ impl Peripheral for Ra4m1Gpt {
                     .raise_event(elc::GPT0_CCMPA + 8 * self.channel);
             }
         }
-        if (prev < ccrb_cmp && u64::from(next) >= ccrb_cmp)
-            || (sum >= period && ccrb_cmp <= top)
-        {
+        if (prev < ccrb_cmp && u64::from(next) >= ccrb_cmp) || (sum >= period && ccrb_cmp <= top) {
             self.gtst |= 1 << 1; // TCFB
         }
         if sum >= period {

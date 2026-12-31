@@ -1299,7 +1299,10 @@ mod tests {
         };
         let pkt = super::read_packet(&mut d, false).unwrap();
         assert_eq!(pkt.as_deref(), Some("?"));
-        assert_eq!(d.w, b"-+", "NACK invalid hex checksum then ACK valid packet");
+        assert_eq!(
+            d.w, b"-+",
+            "NACK invalid hex checksum then ACK valid packet"
+        );
 
         // In no_ack mode, neither invalid checksum nor overflow writes `-`.
         let mut big = Vec::from(&b"$"[..]);
@@ -1311,6 +1314,9 @@ mod tests {
         };
         let pkt2 = super::read_packet(&mut d2, true).unwrap();
         assert_eq!(pkt2.as_deref(), Some("?"));
-        assert!(d2.w.is_empty(), "no_ack mode must suppress both '-' and '+'");
+        assert!(
+            d2.w.is_empty(),
+            "no_ack mode must suppress both '-' and '+'"
+        );
     }
 }

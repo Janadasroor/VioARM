@@ -99,7 +99,11 @@ impl DmaBehavior {
         Self {
             mailbox,
             num_channels,
-            multi_trig_off: if is_rp2350 { 0x450 } else { DMA_MULTI_CHAN_TRIGGER },
+            multi_trig_off: if is_rp2350 {
+                0x450
+            } else {
+                DMA_MULTI_CHAN_TRIGGER
+            },
             chan_abort_off: if is_rp2350 { 0x464 } else { DMA_CHAN_ABORT },
             n_channels_off: if is_rp2350 { 0x468 } else { DMA_N_CHANNELS },
             ch: [ChannelState::default(); MAX_CHANNELS],
@@ -111,7 +115,11 @@ impl DmaBehavior {
 
     #[inline]
     fn num_irqs(&self) -> usize {
-        if self.num_channels == 16 { 4 } else { 2 }
+        if self.num_channels == 16 {
+            4
+        } else {
+            2
+        }
     }
 
     #[inline]
@@ -232,7 +240,7 @@ impl Behavior for DmaBehavior {
                 0
             }
             off if off == self.chan_abort_off => {
-                for ch in 0..self.num_channels {
+                for (ch, c) in self.ch[..self.num_channels].iter_mut().enumerate() {
                     if (lane & (1u32 << ch)) != 0 {
                         c.active = false;
                         c.trans_count = 0;
@@ -376,9 +384,14 @@ impl Rp2040Dma {
         } else {
             12
         };
-        let exc = def.irqs.first().map_or(Some(16 + 11), |irq| Some(16 + irq.number));
+        let exc = def
+            .irqs
+            .first()
+            .map_or(Some(16 + 11), |irq| Some(16 + irq.number));
         let w1c = if num_channels == 16 {
-            &[DMA_INTR, DMA_INTR1, DMA_INTS0, DMA_INTS1, 0x420, 0x42C, 0x430, 0x43C][..]
+            &[
+                DMA_INTR, DMA_INTR1, DMA_INTS0, DMA_INTS1, 0x420, 0x42C, 0x430, 0x43C,
+            ][..]
         } else {
             &[DMA_INTR, DMA_INTR1, DMA_INTS0, DMA_INTS1][..]
         };

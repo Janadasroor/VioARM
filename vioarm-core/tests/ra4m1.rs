@@ -345,7 +345,7 @@ fn ra4m1_dmac0_audit_repeat_mode() {
     write32(m.core.mem(), DMAC0 + 0x04, dst);
     write32(m.core.mem(), DMAC0 + 0x08, 2); // block_len = 2
     write16(m.core.mem(), DMAC0 + 0x0C, 2); // repeat 2 times
-    // DMTMD: MD=1 (Repeat), DTS=1 (reload src), SZ=2 (32-bit)
+                                            // DMTMD: MD=1 (Repeat), DTS=1 (reload src), SZ=2 (32-bit)
     write16(m.core.mem(), DMAC0 + 0x10, (1 << 14) | (1 << 12) | (2 << 8));
     write16(m.core.mem(), DMAC0 + 0x14, (2 << 14) | (2 << 6)); // inc both
     m.core.mem().write(DMAC0 + 0x1C, 1).unwrap();
@@ -407,7 +407,7 @@ fn ra4m1_deep_audit_p0_p1_regressions() {
     // 5. P1: ADC140 native 14-bit precision via adc_inject_mv
     write16(m.core.mem(), ADC + 0x00E, 0x0006); // ADCER.ADPRC = 3 (14-bit)
     write16(m.core.mem(), ADC + 0x004, 0x0001); // AN000
-    assert!(m.adc_inject_mv(0, 1650));          // ~50% of 3300 mV -> ~8191
+    assert!(m.adc_inject_mv(0, 1650)); // ~50% of 3300 mV -> ~8191
     write16(m.core.mem(), ADC + 0x000, 0x8000); // ADST
     let sample14 = read16(m.core.mem(), ADC + 0x020);
     assert!((8100..=8280).contains(&sample14), "got {sample14}");
@@ -473,12 +473,12 @@ fn ra4m1_patch83_p0_p1_regressions() {
     m.core.mem().write(DMA, 1).unwrap(); // DMAST.DMST=1
     write32(m.core.mem(), DMAC0 + 0x00, 0x2000_4000); // DMSAR
     write32(m.core.mem(), DMAC0 + 0x04, 0x2000_4100); // DMDAR
-    write32(m.core.mem(), DMAC0 + 0x08, 2);           // DMCRA = 2 words
-    write16(m.core.mem(), DMAC0 + 0x10, 0x0200);      // DMTMD: 32-bit, Normal
-    write16(m.core.mem(), DMAC0 + 0x14, 0x4080);      // DMAMD: SM=1 (offset), DM=2 (inc)
-    write32(m.core.mem(), DMAC0 + 0x18, 8);           // DMOFR = +8 bytes
-    m.core.mem().write(DMAC0 + 0x1C, 1).unwrap();     // DMCNT.DTE=1
-    m.core.mem().write(DMAC0 + 0x1D, 0x11).unwrap();  // DMREQ: CLRS=1 | SWREQ=1
+    write32(m.core.mem(), DMAC0 + 0x08, 2); // DMCRA = 2 words
+    write16(m.core.mem(), DMAC0 + 0x10, 0x0200); // DMTMD: 32-bit, Normal
+    write16(m.core.mem(), DMAC0 + 0x14, 0x4080); // DMAMD: SM=1 (offset), DM=2 (inc)
+    write32(m.core.mem(), DMAC0 + 0x18, 8); // DMOFR = +8 bytes
+    m.core.mem().write(DMAC0 + 0x1C, 1).unwrap(); // DMCNT.DTE=1
+    m.core.mem().write(DMAC0 + 0x1D, 0x11).unwrap(); // DMREQ: CLRS=1 | SWREQ=1
     m.core.mem().tick_by(4);
     assert_eq!(read32(m.core.mem(), 0x2000_4100), 0x1111_1111);
     assert_eq!(read32(m.core.mem(), 0x2000_4104), 0x2222_2222);

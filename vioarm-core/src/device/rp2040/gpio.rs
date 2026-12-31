@@ -785,7 +785,10 @@ impl Sio {
     #[must_use]
     pub fn for_device<D: Device>(state: Arc<Mutex<Rp2040GpioState>>) -> Self {
         let def: &'static PeripheralDef = D::peripheral("SIO").expect("RP2040 SIO missing in SVD");
-        let is_rp2350 = def.registers.iter().any(|r| r.name == "GPIO_OUT_SET" && r.offset == 0x18);
+        let is_rp2350 = def
+            .registers
+            .iter()
+            .any(|r| r.name == "GPIO_OUT_SET" && r.offset == 0x18);
         let behavior = SioBehavior {
             state: state.clone(),
             is_rp2350,
@@ -991,10 +994,26 @@ impl IoBank0 {
     #[must_use]
     pub fn for_device<D: Device>(state: Arc<Mutex<Rp2040GpioState>>) -> Self {
         let def = D::peripheral("IO_BANK0").expect("RP2040 IO_BANK0 missing in SVD");
-        let intr0 = def.registers.iter().find(|r| r.name == "INTR0").map_or(IO_INTR0, |r| r.offset);
-        let inte0 = def.registers.iter().find(|r| r.name == "PROC0_INTE0").map_or(IO_PROC0_INTE0, |r| r.offset);
-        let intf0 = def.registers.iter().find(|r| r.name == "PROC0_INTF0").map_or(IO_PROC0_INTF0, |r| r.offset);
-        let ints0 = def.registers.iter().find(|r| r.name == "PROC0_INTS0").map_or(IO_PROC0_INTS0, |r| r.offset);
+        let intr0 = def
+            .registers
+            .iter()
+            .find(|r| r.name == "INTR0")
+            .map_or(IO_INTR0, |r| r.offset);
+        let inte0 = def
+            .registers
+            .iter()
+            .find(|r| r.name == "PROC0_INTE0")
+            .map_or(IO_PROC0_INTE0, |r| r.offset);
+        let intf0 = def
+            .registers
+            .iter()
+            .find(|r| r.name == "PROC0_INTF0")
+            .map_or(IO_PROC0_INTF0, |r| r.offset);
+        let ints0 = def
+            .registers
+            .iter()
+            .find(|r| r.name == "PROC0_INTS0")
+            .map_or(IO_PROC0_INTS0, |r| r.offset);
         let behavior = IoBank0Behavior {
             state: state.clone(),
             intr0,
@@ -1121,7 +1140,10 @@ impl PadsBank0 {
             .registers
             .iter()
             .find(|r| r.offset == 0x04)
-            .map_or(PAD_RESET, |r| if r.reset != 0 { r.reset } else { PAD_RESET });
+            .map_or(
+                PAD_RESET,
+                |r| if r.reset != 0 { r.reset } else { PAD_RESET },
+            );
         {
             let mut st = state.lock().unwrap();
             st.pad_reset = pad_reset;

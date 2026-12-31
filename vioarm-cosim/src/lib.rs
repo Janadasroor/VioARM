@@ -2106,7 +2106,7 @@ mod header_sync_tests {
             VIOARM_STEP_OK,
         };
         // Minimal Cortex-M33 image at 0x1000_0000 with 520 KiB SRAM stack top (0x2008_2000).
-        let mut fw = vec![0u8; 0x20];
+        let mut fw = [0u8; 0x20];
         fw[0..4].copy_from_slice(&0x2008_2000u32.to_le_bytes());
         fw[4..8].copy_from_slice(&0x1000_0011u32.to_le_bytes());
         fw[0x10..0x12].copy_from_slice(&0xE7FEu16.to_le_bytes());
@@ -2121,7 +2121,10 @@ mod header_sync_tests {
         assert!(!h.is_null(), "pico2 create failed");
         assert_eq!(vioarm_cosim_cpu_hz(h), 12_000_000);
         assert_eq!(vioarm_cosim_step_duration(h, 10e-6), VIOARM_STEP_OK);
-        assert_eq!(vioarm_cosim_set_external_voltage(h, 0, 2.35), VIOARM_STEP_OK);
+        assert_eq!(
+            vioarm_cosim_set_external_voltage(h, 0, 2.35),
+            VIOARM_STEP_OK
+        );
         let mut level = 99u8;
         let mut driving = 99u8;
         let mut mode = 99u32;

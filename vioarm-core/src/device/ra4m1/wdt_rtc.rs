@@ -130,16 +130,28 @@ impl Peripheral for Ra4m1Wdt {
                     self.refresh_armed = false;
                 }
             }
-            0x02 => if !self.cfg_locked { self.wdtcr = (self.wdtcr & 0xFF00) | u16::from(val); },
-            0x03 => if !self.cfg_locked {
-                self.wdtcr = (self.wdtcr & 0x00FF) | (u16::from(val) << 8);
-            },
+            0x02 => {
+                if !self.cfg_locked {
+                    self.wdtcr = (self.wdtcr & 0xFF00) | u16::from(val);
+                }
+            }
+            0x03 => {
+                if !self.cfg_locked {
+                    self.wdtcr = (self.wdtcr & 0x00FF) | (u16::from(val) << 8);
+                }
+            }
             0x05 => {
                 // Writing 0 clears UNDFF (bit 14) / REFEF (bit 15)
                 self.wdtsr &= (u16::from(val) << 8) | 0x3FFF;
             }
-            0x06 => if !self.cfg_locked { self.wdtrcr = val & 0x80; },
-            0x08 => if !self.cfg_locked { self.wdtcstpr = val & 0x80; },
+            0x06 => {
+                if !self.cfg_locked {
+                    self.wdtrcr = val & 0x80;
+                }
+            }
+            0x08 if !self.cfg_locked => {
+                self.wdtcstpr = val & 0x80;
+            }
             _ => {}
         }
         Ok(())
@@ -321,12 +333,19 @@ impl Peripheral for Ra4m1Rtc {
                         self.rhrcnt = h;
                         if c {
                             self.rwkcnt = (self.rwkcnt + 1) % 7;
-                            let mon = ((self.rmoncnt >> 4) * 10 + (self.rmoncnt & 0xF)).clamp(1, 12);
+                            let mon =
+                                ((self.rmoncnt >> 4) * 10 + (self.rmoncnt & 0xF)).clamp(1, 12);
                             let yr_lo = (self.ryrcnt & 0xFF) as u8;
                             let yr = 2000u32 + u32::from((yr_lo >> 4) * 10 + (yr_lo & 0xF));
                             let leap = (yr % 4 == 0 && yr % 100 != 0) || (yr % 400 == 0);
                             let max_d = match mon {
-                                2 => if leap { 29 } else { 28 },
+                                2 => {
+                                    if leap {
+                                        29
+                                    } else {
+                                        28
+                                    }
+                                }
                                 4 | 6 | 9 | 11 => 30,
                                 _ => 31,
                             };

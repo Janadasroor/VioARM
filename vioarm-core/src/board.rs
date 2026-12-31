@@ -15442,20 +15442,34 @@ pub fn rp2350() -> BoardMemory {
     mem.attach(Box::new(Resets::for_device::<Rp2350>()));
     mem.attach(Box::new(Xosc::for_device::<Rp2350>()));
     mem.attach(Box::new(Rosc::for_device::<Rp2350>()));
-    mem.attach(Box::new(Pll::for_device::<Rp2350>("PLL_SYS", clock_tree.clone())));
-    mem.attach(Box::new(Pll::for_device::<Rp2350>("PLL_USB", clock_tree.clone())));
+    mem.attach(Box::new(Pll::for_device::<Rp2350>(
+        "PLL_SYS",
+        clock_tree.clone(),
+    )));
+    mem.attach(Box::new(Pll::for_device::<Rp2350>(
+        "PLL_USB",
+        clock_tree.clone(),
+    )));
     mem.attach(Box::new(Clocks::for_device::<Rp2350>(clock_tree)));
     mem.attach(Box::new(Sio::for_device::<Rp2350>(gpio_state.clone())));
     mem.attach(Box::new(IoBank0::for_device::<Rp2350>(gpio_state.clone())));
-    mem.attach(Box::new(PadsBank0::for_device::<Rp2350>(gpio_state.clone())));
+    mem.attach(Box::new(PadsBank0::for_device::<Rp2350>(
+        gpio_state.clone(),
+    )));
     mem.attach(Box::new(Pl011Uart::for_device::<Rp2350>("UART0")));
     mem.attach(Box::new(Pl011Uart::for_device::<Rp2350>("UART1")));
     mem.attach(Box::new(Pl022Spi::for_device::<Rp2350>("SPI0")));
     mem.attach(Box::new(Pl022Spi::for_device::<Rp2350>("SPI1")));
     mem.attach(Box::new(DwI2c::for_device::<Rp2350>("I2C0")));
     mem.attach(Box::new(DwI2c::for_device::<Rp2350>("I2C1")));
-    mem.attach(Box::new(Rp2040Timer::for_device_named::<Rp2350>("TIMER0", clock.clone())));
-    mem.attach(Box::new(Rp2040Timer::for_device_named::<Rp2350>("TIMER1", clock.clone())));
+    mem.attach(Box::new(Rp2040Timer::for_device_named::<Rp2350>(
+        "TIMER0",
+        clock.clone(),
+    )));
+    mem.attach(Box::new(Rp2040Timer::for_device_named::<Rp2350>(
+        "TIMER1",
+        clock.clone(),
+    )));
     let wdg_flag = Arc::new(Mutex::new(false));
     mem.set_watchdog_reset(wdg_flag.clone());
     mem.attach(Box::new(Rp2040Watchdog::for_device::<Rp2350>(
@@ -15506,7 +15520,9 @@ pub fn rp2350() -> BoardMemory {
         if p.base >= 0xE000_0000 || p.base == 0 || MODELED.contains(&p.name) {
             continue;
         }
-        mem.attach(Box::new(AtomicRegisterFile::<NoBehavior>::new(p, NoBehavior)));
+        mem.attach(Box::new(AtomicRegisterFile::<NoBehavior>::new(
+            p, NoBehavior,
+        )));
     }
     mem.attach(Box::new(Dwt::new()));
     mem.attach(Box::new(SysTick::new().with_clock(clock)));
@@ -15518,7 +15534,6 @@ pub fn rp2350() -> BoardMemory {
 pub fn pico2() -> BoardMemory {
     rp2350()
 }
-
 
 /// Build a core-only board from any generated table: flash + RAM + every
 /// peripheral window mounted as a `NoBehavior` register file (pure latch),

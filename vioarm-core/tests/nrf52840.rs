@@ -547,7 +547,7 @@ fn nrf52840_usbd_audit_framecntr_epstatus_and_shorts() {
     m.core.mem().tick_by(192_000);
     assert_eq!(read32(m.core.mem(), USBD + 0x520), 3);
     assert_eq!(read32(m.core.mem(), USBD + 0x154), 1); // EVENTS_SOF
-    // EPIN0 completion sets EPSTATUS[0]
+                                                       // EPIN0 completion sets EPSTATUS[0]
     write32(m.core.mem(), USBD + 0x608, 0);
     write32(m.core.mem(), USBD + 0x004, 1); // TASKS_STARTEPIN[0]
     assert_ne!(read32(m.core.mem(), USBD + 0x468) & 1, 0);
@@ -564,17 +564,17 @@ fn nrf52840_deep_audit_p0_p1_regressions() {
 
     // 1. P0: SAADC channel limit LIMITH raises NVIC IRQ 7 when INTEN bit 6 is set, and reset() clears it
     assert!(m.adc_inject_mv(0, 3000));
-    write32(m.core.mem(), SAADC + 0x500, 1);            // ENABLE
-    write32(m.core.mem(), SAADC + 0x510, 1);            // CH[0].PSELP = AIN0
+    write32(m.core.mem(), SAADC + 0x500, 1); // ENABLE
+    write32(m.core.mem(), SAADC + 0x510, 1); // CH[0].PSELP = AIN0
     write32(m.core.mem(), SAADC + 0x51C, (100u32 << 16) | 0); // CH[0].LIMIT: HIGH=100, LOW=0
-    write32(m.core.mem(), SAADC + 0x5F0, 2);            // RESOLUTION = 12-bit
-    write32(m.core.mem(), SAADC + 0x62C, 0x2000_2000);  // RESULT.PTR
-    write32(m.core.mem(), SAADC + 0x630, 1);            // RESULT.MAXCNT = 1
-    write32(m.core.mem(), SAADC + 0x304, 1 << 6);       // INTENSET.CH0LIMITH (bit 6)
-    write32(m.core.mem(), SAADC + 0x000, 1);            // TASKS_START
-    write32(m.core.mem(), SAADC + 0x004, 1);            // TASKS_SAMPLE
+    write32(m.core.mem(), SAADC + 0x5F0, 2); // RESOLUTION = 12-bit
+    write32(m.core.mem(), SAADC + 0x62C, 0x2000_2000); // RESULT.PTR
+    write32(m.core.mem(), SAADC + 0x630, 1); // RESULT.MAXCNT = 1
+    write32(m.core.mem(), SAADC + 0x304, 1 << 6); // INTENSET.CH0LIMITH (bit 6)
+    write32(m.core.mem(), SAADC + 0x000, 1); // TASKS_START
+    write32(m.core.mem(), SAADC + 0x004, 1); // TASKS_SAMPLE
     assert_eq!(read32(m.core.mem(), SAADC + 0x118), 1); // EVENTS_CH[0].LIMITH
-    write32(m.core.mem(), 0xE000_E100, 1 << 7);         // NVIC_ISER0: enable IRQ 7 (SAADC)
+    write32(m.core.mem(), 0xE000_E100, 1 << 7); // NVIC_ISER0: enable IRQ 7 (SAADC)
     m.core.mem().tick_by(1);
     let icsr = read32(m.core.mem(), 0xE000_ED04); // SCB.ICSR.VECTPENDING[17:12]
     assert_eq!((icsr >> 12) & 0x3F, 16 + 7);
@@ -588,8 +588,8 @@ fn nrf52840_deep_audit_p0_p1_regressions() {
     write32(m.core.mem(), 0x2000_3000, 0x4433_2211);
     write32(m.core.mem(), USBD + 0x510, 0x03); // EPINEN: EP0 + EP1
     write32(m.core.mem(), USBD + 0x614, 0x2000_3000); // EPIN[1].PTR
-    write32(m.core.mem(), USBD + 0x618, 4);           // EPIN[1].MAXCNT
-    write32(m.core.mem(), USBD + 0x008, 1);           // TASKS_STARTEPIN[1]
+    write32(m.core.mem(), USBD + 0x618, 4); // EPIN[1].MAXCNT
+    write32(m.core.mem(), USBD + 0x008, 1); // TASKS_STARTEPIN[1]
     m.core.mem().tick_by(4);
     assert_eq!(read32(m.core.mem(), USBD + 0x61C), 4); // EPIN[1].AMOUNT
     assert_eq!(read32(m.core.mem(), USBD + 0x10C), 1); // EVENTS_ENDEPIN[1]

@@ -168,8 +168,8 @@ impl Peripheral for Rp2040Watchdog {
         // so subsequent atomic alias RMW writes read the retained values.
         self.inner.inner_mut().with_view(|view, beh| {
             view.set(0x08, beh.reason);
-            for i in 0..8 {
-                view.set(0x0C + (i as u32) * 4, beh.scratch[i]);
+            for (i, &word) in beh.scratch.iter().enumerate() {
+                view.set(0x0C + (i as u32) * 4, word);
             }
         });
     }

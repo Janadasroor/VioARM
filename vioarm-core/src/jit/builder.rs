@@ -654,24 +654,33 @@ fn seal32(inst: &Inst32) -> Seal {
         | Inst32::Div { rd: 15, .. }
         | Inst32::Mul { rd: 15, .. } => Seal::ControlFlow,
         Inst32::Mul {
-            op: crate::cpu::decode32::MulOp::Smull
+            op:
+                crate::cpu::decode32::MulOp::Smull
                 | crate::cpu::decode32::MulOp::Umull
                 | crate::cpu::decode32::MulOp::Smlal
                 | crate::cpu::decode32::MulOp::Umlal,
             ra: 15,
             ..
         } => Seal::ControlFlow,
-        Inst32::Mem { rt: 15, .. } | Inst32::Mem { rn: 15, writeback: true, .. } => {
-            Seal::ControlFlow
-        }
+        Inst32::Mem { rt: 15, .. }
+        | Inst32::Mem {
+            rn: 15,
+            writeback: true,
+            ..
+        } => Seal::ControlFlow,
         Inst32::LdrdStrd { rt: 15, .. }
         | Inst32::LdrdStrd { rt2: 15, .. }
-        | Inst32::LdrdStrd { rn: 15, writeback: true, .. } => Seal::ControlFlow,
-        Inst32::LdmStm { regs, rn, writeback, .. }
-            if (regs & (1_u16 << 15) != 0) || (*rn == 15 && *writeback) =>
-        {
-            Seal::ControlFlow
-        }
+        | Inst32::LdrdStrd {
+            rn: 15,
+            writeback: true,
+            ..
+        } => Seal::ControlFlow,
+        Inst32::LdmStm {
+            regs,
+            rn,
+            writeback,
+            ..
+        } if (regs & (1_u16 << 15) != 0) || (*rn == 15 && *writeback) => Seal::ControlFlow,
         Inst32::Lda { rt: 15, .. } => Seal::ControlFlow,
         Inst32::DpReg { .. }
         | Inst32::DpImm { .. }

@@ -151,8 +151,12 @@ impl Peripheral for Ra4m1Sci {
             0x14 => {
                 self.fcr = (self.fcr & 0xFF00) | u16::from(val);
                 if (self.fcr & 1) != 0 {
-                    if (val & (1 << 1)) != 0 { self.rx_buf.clear(); }
-                    if (val & (1 << 2)) != 0 { self.tx_buf.clear(); }
+                    if (val & (1 << 1)) != 0 {
+                        self.rx_buf.clear();
+                    }
+                    if (val & (1 << 2)) != 0 {
+                        self.tx_buf.clear();
+                    }
                 }
             }
             0x15 => self.fcr = (self.fcr & 0x00FF) | (u16::from(val) << 8),

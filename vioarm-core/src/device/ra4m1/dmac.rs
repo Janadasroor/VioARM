@@ -76,7 +76,11 @@ impl Ra4m1Dmac {
         let block_len = if free_running {
             1
         } else if md != 0 && dmcral == 0 {
-            if dmcrah > 0 { dmcrah } else { 1024 }
+            if dmcrah > 0 {
+                dmcrah
+            } else {
+                1024
+            }
         } else {
             dmcral
         }
@@ -84,7 +88,7 @@ impl Ra4m1Dmac {
         let repeats = if md == 0 {
             1u32
         } else {
-            u32::from(c.dmcrb).max(1).min(256)
+            u32::from(c.dmcrb).clamp(1, 256)
         };
         let src_mode = (c.dmamd >> 14) & 3;
         let dst_mode = (c.dmamd >> 6) & 3;

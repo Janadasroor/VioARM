@@ -330,10 +330,7 @@ impl Behavior for UsartBehavior {
         };
         let mut req = requests.lock().unwrap_or_else(|e| e.into_inner());
         let cr1 = view.try_get(self.cr1_off).unwrap_or(0);
-        let cr3 = self
-            .cr3_off
-            .and_then(|off| view.try_get(off))
-            .unwrap_or(0);
+        let cr3 = self.cr3_off.and_then(|off| view.try_get(off)).unwrap_or(0);
         // CR3.DMAT (bit 7) gates TX DMA requests; CR3.DMAR (bit 6) gates RX DMA requests.
         let dmat = self.cr3_off.is_none() || (cr3 & (1 << 7)) != 0;
         let dmar = self.cr3_off.is_none() || (cr3 & (1 << 6)) != 0;

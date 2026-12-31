@@ -123,7 +123,11 @@ impl Rp2040ClockTree {
         self.pll_sys_hz = 0;
         self.pll_usb_hz = 0;
         self.clk_ref_ctrl = 0;
-        let div_reset = if self.is_rp2350 { 0x0001_0000 } else { 0x0000_0100 };
+        let div_reset = if self.is_rp2350 {
+            0x0001_0000
+        } else {
+            0x0000_0100
+        };
         self.clk_ref_div = div_reset;
         self.clk_sys_ctrl = 0;
         self.clk_sys_div = div_reset;
@@ -614,7 +618,11 @@ impl Clocks {
             tree,
             clk_usb_selected: if is_rp2350 { 0x68 } else { CLK_USB_SELECTED },
             clk_adc_selected: if is_rp2350 { 0x74 } else { CLK_ADC_SELECTED },
-            clk_rtc_selected: if is_rp2350 { None } else { Some(CLK_RTC_SELECTED) },
+            clk_rtc_selected: if is_rp2350 {
+                None
+            } else {
+                Some(CLK_RTC_SELECTED)
+            },
             wake_en0: if is_rp2350 { 0xAC } else { WAKE_EN0 },
             wake_en1: if is_rp2350 { 0xB0 } else { WAKE_EN1 },
             enabled0: if is_rp2350 { 0xBC } else { ENABLED0 },

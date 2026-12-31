@@ -123,7 +123,9 @@ impl Behavior for TimerBehavior {
             TIMERAWH => (self.time_us >> 32) as u32,
             ARMED => self.armed & 0x0F,
             off if off == self.intr_off => self.intr & 0x0F,
-            off if off == self.ints_off => ((self.intr & view.get(self.inte_off)) | view.get(self.intf_off)) & 0x0F,
+            off if off == self.ints_off => {
+                ((self.intr & view.get(self.inte_off)) | view.get(self.intf_off)) & 0x0F
+            }
             _ => value,
         }
     }
@@ -201,7 +203,10 @@ impl Rp2040Timer {
         } else {
             &[0x20u32, 0x34][..]
         };
-        let exc = def.irqs.first().map_or(Some(16), |irq| Some(16 + irq.number));
+        let exc = def
+            .irqs
+            .first()
+            .map_or(Some(16), |irq| Some(16 + irq.number));
         Self {
             inner: AtomicRegisterFile::new(def, TimerBehavior::new(clock, intr_off))
                 .with_w1c_offsets(w1c)

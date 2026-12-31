@@ -2875,7 +2875,13 @@ fn decode_vfp_sel(hi: u16, lo: u16, allow_dp: bool) -> Option<Result<Inst32, Dec
     } else {
         (vd_sp(w), vn_sp(w), vm_sp(w))
     };
-    Some(Ok(Inst32::VfpSel { cc, vd, vn, vm, is_dp }))
+    Some(Ok(Inst32::VfpSel {
+        cc,
+        vd,
+        vn,
+        vm,
+        is_dp,
+    }))
 }
 
 fn decode_vfp_v7em(hi: u16, lo: u16) -> Option<Result<Inst32, DecodeError>> {

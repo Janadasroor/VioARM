@@ -2568,8 +2568,8 @@ mod tests {
         );
         // Enable USART CR3.DMAR (bit 6) so RXNE asserts the DMAMUX request.
         write_word(&mut u, ubase + 0x08, 1 << 6); // CR3.DMAR
-        // Stream 2: USART DR → RAM, 2 bytes, MINC.
-        // (H7 USART RDR sits at +0x24; the address is recorded, not read.)
+                                                  // Stream 2: USART DR → RAM, 2 bytes, MINC.
+                                                  // (H7 USART RDR sits at +0x24; the address is recorded, not read.)
         write_word(&mut d, par2, ubase + 0x24); // PAR2
         write_word(&mut d, m0ar2, 0x2000_1000); // M0AR2
         write_word(&mut d, ndtr2, 2); // NDTR2

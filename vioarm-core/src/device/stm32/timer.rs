@@ -1900,14 +1900,22 @@ mod tests {
         write_word(&mut t, BASE + 0x18, 6 << 4); // CCMR1: PWM1 on CH1
         write_word(&mut t, BASE + 0x20, CC1E); // CCER: enable CH1
         write_word(&mut t, BASE, CEN | (1 << 5)); // CR1: CEN | CMS=1
-        // Up: 0 -> 1 -> 2 (match while counting up)
+                                                  // Up: 0 -> 1 -> 2 (match while counting up)
         t.tick(2);
         assert_eq!(read_word(&mut t, BASE + 0x24), 2);
-        assert_eq!(read_word(&mut t, BASE + 0x10) & CC1IF, 0, "CMS=1 ignores up-count match");
+        assert_eq!(
+            read_word(&mut t, BASE + 0x10) & CC1IF,
+            0,
+            "CMS=1 ignores up-count match"
+        );
         // Continue to peak 4 -> 3 -> 2 (match while counting down)
         t.tick(4);
         assert_eq!(read_word(&mut t, BASE + 0x24), 2);
-        assert_ne!(read_word(&mut t, BASE + 0x10) & CC1IF, 0, "CMS=1 sets CC1IF on down-count");
+        assert_ne!(
+            read_word(&mut t, BASE + 0x10) & CC1IF,
+            0,
+            "CMS=1 sets CC1IF on down-count"
+        );
 
         // CMS=2 (up-counting only): match on up-count MUST set CC1IF; down-count must NOT.
         let mut t2 = Timer::tim2();
@@ -1917,10 +1925,18 @@ mod tests {
         write_word(&mut t2, BASE + 0x20, CC1E);
         write_word(&mut t2, BASE, CEN | (2 << 5)); // CR1: CEN | CMS=2
         t2.tick(2);
-        assert_ne!(read_word(&mut t2, BASE + 0x10) & CC1IF, 0, "CMS=2 sets CC1IF on up-count");
+        assert_ne!(
+            read_word(&mut t2, BASE + 0x10) & CC1IF,
+            0,
+            "CMS=2 sets CC1IF on up-count"
+        );
         write_word(&mut t2, BASE + 0x10, 0); // clear SR
         t2.tick(4);
         assert_eq!(read_word(&mut t2, BASE + 0x24), 2);
-        assert_eq!(read_word(&mut t2, BASE + 0x10) & CC1IF, 0, "CMS=2 ignores down-count match");
+        assert_eq!(
+            read_word(&mut t2, BASE + 0x10) & CC1IF,
+            0,
+            "CMS=2 ignores down-count match"
+        );
     }
 }

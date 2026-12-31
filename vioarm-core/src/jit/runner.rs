@@ -324,8 +324,10 @@ impl TbRunner {
         // additionally requires validated code bytes (gated on the write
         // generation: a matching generation means no byte could have
         // changed since the last validation). Any mismatch rebuilds.
-        let probed: Option<(TbMeta, Option<NativeBlock>, Vec<TbOp>)> =
-            self.cache.get(pc, secure, isa, it_entry).map(|hit| match hit {
+        let probed: Option<(TbMeta, Option<NativeBlock>, Vec<TbOp>)> = self
+            .cache
+            .get(pc, secure, isa, it_entry)
+            .map(|hit| match hit {
                 Got::Native(meta, native) => (*meta, Some(native.clone()), Vec::new()),
                 Got::Interp(meta, ops) => (*meta, None, ops.to_vec()),
             });
@@ -484,13 +486,13 @@ impl TbRunner {
             // `emit_chain_entry` addition so nothing is dropped or double-counted).
             let prior_ops = if ch_blocks > 0 {
                 let p_ops = (u64::from(meta.insns) + ch_ops).saturating_sub(u64::from(exit.insns));
-                let p_cc = (meta.cycle_estimate + ctx.acc_cyccnt)
-                    .saturating_sub(exit.cycle_estimate);
+                let p_cc =
+                    (meta.cycle_estimate + ctx.acc_cyccnt).saturating_sub(exit.cycle_estimate);
                 core.cycles += p_ops;
                 core.cyccnt += p_cc;
                 let prior_flash = (ctx.acc_flash_ops
                     + u64::from(meta.insns) * u64::from(meta.key.pc < 0x2000_0000))
-                    .saturating_sub(u64::from(exit.insns) * u64::from(exit.pc < 0x2000_0000));
+                .saturating_sub(u64::from(exit.insns) * u64::from(exit.pc < 0x2000_0000));
                 if prior_flash != 0 {
                     core.cyccnt += core.flash_ws() * prior_flash;
                 }

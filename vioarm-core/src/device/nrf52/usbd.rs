@@ -177,7 +177,8 @@ impl Nrf52Usbd {
                 // ENDEPOUT0_EP0RCVOUT
                 self.ev_ep0datadone = 1;
             }
-            if (self.shorts & (1 << 0)) != 0 && self.ev_ep0datadone != 0 && self.epin_maxcnt[0] > 0 {
+            if (self.shorts & (1 << 0)) != 0 && self.ev_ep0datadone != 0 && self.epin_maxcnt[0] > 0
+            {
                 // EP0DATADONE_STARTEPIN0
                 self.start_epin(0);
             }

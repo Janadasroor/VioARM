@@ -2499,7 +2499,7 @@ impl<B: PeripheralBus> Core<B> {
         matches!(
             inst,
             I::VfpSel { .. }
-            | I::Vfp3 { .. }
+                | I::Vfp3 { .. }
                 | I::Vfp2 { .. }
                 | I::VfpCmp { .. }
                 | I::VfpVrint { .. }
@@ -2999,7 +2999,12 @@ impl<B: PeripheralBus> Core<B> {
                 if addr & 3 != 0 {
                     return self.data_fault(addr, pc);
                 }
-                if !is_load && rn == 13 && writeback && dec_before && self.stack_limit_violation(wb_addr) {
+                if !is_load
+                    && rn == 13
+                    && writeback
+                    && dec_before
+                    && self.stack_limit_violation(wb_addr)
+                {
                     return self.stack_fault(pc);
                 }
                 for i in 0..words {
@@ -3787,16 +3792,24 @@ impl<B: PeripheralBus> Core<B> {
                 is_dp,
             } => {
                 let take_vn = match cc {
-                    0 => self.xpsr.z(),                          // EQ
-                    1 => self.xpsr.v(),                          // VS
-                    2 => self.xpsr.n() == self.xpsr.v(),         // GE
+                    0 => self.xpsr.z(),                                      // EQ
+                    1 => self.xpsr.v(),                                      // VS
+                    2 => self.xpsr.n() == self.xpsr.v(),                     // GE
                     _ => !self.xpsr.z() && (self.xpsr.n() == self.xpsr.v()), // GT
                 };
                 if is_dp {
-                    let val = if take_vn { self.vfp.read_d(vn) } else { self.vfp.read_d(vm) };
+                    let val = if take_vn {
+                        self.vfp.read_d(vn)
+                    } else {
+                        self.vfp.read_d(vm)
+                    };
                     self.vfp.write_d(vd, val);
                 } else {
-                    let val = if take_vn { self.vfp.read_s(vn) } else { self.vfp.read_s(vm) };
+                    let val = if take_vn {
+                        self.vfp.read_s(vn)
+                    } else {
+                        self.vfp.read_s(vm)
+                    };
                     self.vfp.write_s(vd, val);
                 }
                 Ok(Next::Advance(pc + 4))
@@ -5788,7 +5801,8 @@ impl<B: PeripheralBus> Core<B> {
 
     fn write_shift_flags(&mut self, res: u32, c: Option<bool>) {
         let c = c.unwrap_or_else(|| self.xpsr.c());
-        self.xpsr.set_nzcv(res >> 31 == 1, res == 0, c, self.xpsr.v());
+        self.xpsr
+            .set_nzcv(res >> 31 == 1, res == 0, c, self.xpsr.v());
     }
 
     /// `set_nzcv` gated on IT-block state: the 16-bit data-processing
@@ -6150,11 +6164,20 @@ mod tests {
         assert_eq!(shift_imm(ShiftImm::Lsr, 0x7FFF_FFFF, 0), (0, Some(false)));
         assert_eq!(shift_imm(ShiftImm::Lsr, 0x8000_0000, 32), (0, Some(true)));
         // ASR #0 / #32 -> sign-fill, C = bit 31
-        assert_eq!(shift_imm(ShiftImm::Asr, 0x8000_0000, 0), (0xFFFF_FFFF, Some(true)));
+        assert_eq!(
+            shift_imm(ShiftImm::Asr, 0x8000_0000, 0),
+            (0xFFFF_FFFF, Some(true))
+        );
         assert_eq!(shift_imm(ShiftImm::Asr, 0x7FFF_FFFF, 0), (0, Some(false)));
-        assert_eq!(shift_imm(ShiftImm::Asr, 0x8000_0000, 32), (0xFFFF_FFFF, Some(true)));
+        assert_eq!(
+            shift_imm(ShiftImm::Asr, 0x8000_0000, 32),
+            (0xFFFF_FFFF, Some(true))
+        );
         // LSL #0 stays shift-by-0 with C unchanged
-        assert_eq!(shift_imm(ShiftImm::Lsl, 0x8000_0001, 0), (0x8000_0001, None));
+        assert_eq!(
+            shift_imm(ShiftImm::Lsl, 0x8000_0001, 0),
+            (0x8000_0001, None)
+        );
     }
 
     fn core() -> Core<crate::mem::flat::FlatMemory> {

@@ -164,7 +164,11 @@ impl<M: PeripheralBus> Machine<M> {
             } else if !self.core.sleeping {
                 if let Some(n) = self.scan_pending() {
                     self.deliver(n)?;
-                    let extra = self.core.cyccnt.wrapping_sub(start).wrapping_sub(burst_cycles);
+                    let extra = self
+                        .core
+                        .cyccnt
+                        .wrapping_sub(start)
+                        .wrapping_sub(burst_cycles);
                     if extra > 0 {
                         self.core.mem().tick_by(extra);
                     }
@@ -192,7 +196,12 @@ impl<M: PeripheralBus> Machine<M> {
                 // even when masked by PRIMASK/FAULTMASK/BASEPRI; deliver only
                 // if unmasked.
                 let ipsr = self.core.ipsr;
-                if self.core.mem().next_exception(false, false, 0, ipsr).is_some() {
+                if self
+                    .core
+                    .mem()
+                    .next_exception(false, false, 0, ipsr)
+                    .is_some()
+                {
                     self.core.sleeping = false;
                     if let Some(n) = self.scan_pending() {
                         self.deliver(n)?;

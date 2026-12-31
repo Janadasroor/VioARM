@@ -29,7 +29,6 @@ pub enum HaltOutcome {
     Fault,
 }
 
-
 /// Optional env-var-driven timed & live interactive UART RX/TX console bridge
 /// for SPICE co-simulation. Activated only when at least one of
 /// `VIOARM_UART_RX_SCRIPT`, `VIOARM_UART_RX_FIFO`, `VIOARM_UART_RX_STDIN`,
@@ -114,10 +113,16 @@ impl UartConsoleBridge {
     /// Construct from `VIOARM_UART_*` environment variables, or `None` if unset.
     #[must_use]
     pub fn from_env() -> Option<Self> {
-        let rx_script = std::env::var("VIOARM_UART_RX_SCRIPT").ok().filter(|s| !s.is_empty());
-        let rx_fifo = std::env::var("VIOARM_UART_RX_FIFO").ok().filter(|s| !s.is_empty());
+        let rx_script = std::env::var("VIOARM_UART_RX_SCRIPT")
+            .ok()
+            .filter(|s| !s.is_empty());
+        let rx_fifo = std::env::var("VIOARM_UART_RX_FIFO")
+            .ok()
+            .filter(|s| !s.is_empty());
         let rx_stdin = Self::env_truthy("VIOARM_UART_RX_STDIN");
-        let tx_path = std::env::var("VIOARM_UART_TX_LOG").ok().filter(|s| !s.is_empty());
+        let tx_path = std::env::var("VIOARM_UART_TX_LOG")
+            .ok()
+            .filter(|s| !s.is_empty());
         let tx_echo = Self::env_truthy("VIOARM_UART_TX_ECHO");
 
         if rx_script.is_none() && rx_fifo.is_none() && !rx_stdin && tx_path.is_none() && !tx_echo {

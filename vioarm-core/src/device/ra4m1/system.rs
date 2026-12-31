@@ -172,15 +172,51 @@ impl Peripheral for Ra4m1System {
                     self.sync_clock();
                 }
             }
-            0x02A => if (self.prcr.load(Ordering::Relaxed) & 0x01) != 0 { self.pllcr = val & 1; },
-            0x02B => if (self.prcr.load(Ordering::Relaxed) & 0x01) != 0 { self.pllccr2 = val; },
-            0x032 => if (self.prcr.load(Ordering::Relaxed) & 0x01) != 0 { self.mosccr = val & 1; },
-            0x036 => if (self.prcr.load(Ordering::Relaxed) & 0x01) != 0 { self.hococr = val & 1; },
-            0x038 => if (self.prcr.load(Ordering::Relaxed) & 0x01) != 0 { self.mococr = val & 1; },
-            0x0A0 => if (self.prcr.load(Ordering::Relaxed) & 0x02) != 0 { self.opccr = val & 0x03; },
-            0x0A2 => if (self.prcr.load(Ordering::Relaxed) & 0x01) != 0 { self.moscwtcr = val & 0x0F; },
-            0x0A5 => if (self.prcr.load(Ordering::Relaxed) & 0x01) != 0 { self.hocowtcr = val & 0x07; },
-            0x0AA => if (self.prcr.load(Ordering::Relaxed) & 0x02) != 0 { self.sopccr = val & 0x01; },
+            0x02A => {
+                if (self.prcr.load(Ordering::Relaxed) & 0x01) != 0 {
+                    self.pllcr = val & 1;
+                }
+            }
+            0x02B => {
+                if (self.prcr.load(Ordering::Relaxed) & 0x01) != 0 {
+                    self.pllccr2 = val;
+                }
+            }
+            0x032 => {
+                if (self.prcr.load(Ordering::Relaxed) & 0x01) != 0 {
+                    self.mosccr = val & 1;
+                }
+            }
+            0x036 => {
+                if (self.prcr.load(Ordering::Relaxed) & 0x01) != 0 {
+                    self.hococr = val & 1;
+                }
+            }
+            0x038 => {
+                if (self.prcr.load(Ordering::Relaxed) & 0x01) != 0 {
+                    self.mococr = val & 1;
+                }
+            }
+            0x0A0 => {
+                if (self.prcr.load(Ordering::Relaxed) & 0x02) != 0 {
+                    self.opccr = val & 0x03;
+                }
+            }
+            0x0A2 => {
+                if (self.prcr.load(Ordering::Relaxed) & 0x01) != 0 {
+                    self.moscwtcr = val & 0x0F;
+                }
+            }
+            0x0A5 => {
+                if (self.prcr.load(Ordering::Relaxed) & 0x01) != 0 {
+                    self.hocowtcr = val & 0x07;
+                }
+            }
+            0x0AA => {
+                if (self.prcr.load(Ordering::Relaxed) & 0x02) != 0 {
+                    self.sopccr = val & 0x01;
+                }
+            }
             0x0C0 => self.rstsr1 &= u16::from(val) | 0xFF00, // W0C
             0x0C1 => self.rstsr1 &= (u16::from(val) << 8) | 0x00FF, // W0C
             0x3FE => {
@@ -188,13 +224,20 @@ impl Peripheral for Ra4m1System {
             }
             0x3FF => {
                 if val == 0xA5 {
-                    self.prcr.store(u16::from(self.prcr_pending_lo), Ordering::Relaxed);
+                    self.prcr
+                        .store(u16::from(self.prcr_pending_lo), Ordering::Relaxed);
                 }
             }
             0x410 => self.rstsr0 &= val,        // W0C
             0x411 => self.rstsr2 |= val & 0x01, // W1S (CWSF)
-            0x480 => if (self.prcr.load(Ordering::Relaxed) & 0x01) != 0 { self.sosccr = val & 1; },
-            0x490 => if (self.prcr.load(Ordering::Relaxed) & 0x01) != 0 { self.lococr = val & 1; },
+            0x480 => {
+                if (self.prcr.load(Ordering::Relaxed) & 0x01) != 0 {
+                    self.sosccr = val & 1;
+                }
+            }
+            0x490 if (self.prcr.load(Ordering::Relaxed) & 0x01) != 0 => {
+                self.lococr = val & 1;
+            }
             _ => {}
         }
         Ok(())

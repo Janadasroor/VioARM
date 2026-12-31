@@ -11,12 +11,14 @@
 //! 7. 16-channel `DMA` (`0x5000_0000`, channel 15 at `0x3C0`, `N_CHANNELS=0x468` == 16, `MULTI_CHAN_TRIGGER=0x450`).
 //! 8. Real `arm-none-eabi-gcc -mcpu=cortex-m33 -mfpu=fpv5-sp-d16 -mfloat-abi=hard -O2` C firmware running end-to-end on `pico2` (150 MHz PLL + FPU + PIO2 + UART0 + TIMER1 + 16-ch DMA).
 
+#![allow(clippy::identity_op)]
+
 use vioarm_core::board;
 use vioarm_core::device::GpioPinMode;
-use vioarm_core::mem::PeripheralBus;
 use vioarm_core::loader;
 use vioarm_core::machine::Machine;
 use vioarm_core::mem::bus::Bus;
+use vioarm_core::mem::PeripheralBus;
 
 fn w32(mem: &mut board::BoardMemory, addr: u32, val: u32) {
     mem.write_word(addr, val).expect("write_word");
@@ -96,7 +98,11 @@ fn rp2350_dual_timers_and_12_slice_pwm_and_16ch_dma() {
     w32(&mut mem, 0x400A_80F0, 1 << 11); // EN slice 11
     assert_eq!(r32(&mut mem, 0x400A_80F0), 1 << 11);
     mem.tick_by(20);
-    assert_ne!(r32(&mut mem, 0x400A_80F4) & (1 << 11), 0, "PWM slice 11 wrap INTR");
+    assert_ne!(
+        r32(&mut mem, 0x400A_80F4) & (1 << 11),
+        0,
+        "PWM slice 11 wrap INTR"
+    );
 
     // DMA @ 0x5000_0000: 16 channels, N_CHANNELS @ 0x468 == 16
     assert_eq!(r32(&mut mem, 0x5000_0468), 16);
@@ -108,8 +114,12 @@ fn rp2350_dual_timers_and_12_slice_pwm_and_16ch_dma() {
     w32(&mut mem, ch15 + 0x00, 0x2000_1000); // READ_ADDR
     w32(&mut mem, ch15 + 0x04, 0x2000_2000); // WRITE_ADDR
     w32(&mut mem, ch15 + 0x08, 4); // TRANS_COUNT
-    // EN=1, DATA_SIZE=2 (32-bit), INCR_READ=1, INCR_WRITE=1, CHAIN_TO=15
-    w32(&mut mem, ch15 + 0x0C, 1 | (2 << 2) | (1 << 4) | (1 << 5) | (15 << 11));
+                                   // EN=1, DATA_SIZE=2 (32-bit), INCR_READ=1, INCR_WRITE=1, CHAIN_TO=15
+    w32(
+        &mut mem,
+        ch15 + 0x0C,
+        1 | (2 << 2) | (1 << 4) | (1 << 5) | (15 << 11),
+    );
     mem.tick_by(10);
     for i in 0..4u32 {
         assert_eq!(r32(&mut mem, 0x2000_2000 + i * 4), 0x2350_0000 + i);
@@ -125,7 +135,7 @@ fn rp2350_pio2_drives_gp25_and_fires_irq19() {
     w32(&mut mem, 0x5040_00DC, (1 << 26) | (25 << 5)); // SM0_PINCTRL: SET_COUNT=1, SET_BASE=25
     w32(&mut mem, 0x5040_00D8, 0xE081); // SET PINDIRS, 1
     w32(&mut mem, 0x5040_00D8, 0xE001); // SET PINS, 1
-    // Verify RP2350 PIO2 IRQ0_INTF @ 0x174 and IRQ0_INTS @ 0x178
+                                        // Verify RP2350 PIO2 IRQ0_INTF @ 0x174 and IRQ0_INTS @ 0x178
     w32(&mut mem, 0x5040_0174, 1 << 8); // Force SM0 IRQ
     assert_eq!(r32(&mut mem, 0x5040_0178) & (1 << 8), 1 << 8);
     // Enable NVIC IRQ 19 (PIO2_IRQ_0) and check next_exception
@@ -133,13 +143,21 @@ fn rp2350_pio2_drives_gp25_and_fires_irq19() {
     mem.tick_by(1);
     assert_eq!(mem.next_exception(false, false, 0, 0), Some(16 + 19));
     let mut m = Machine::for_mem("rp2350", mem);
-    assert_eq!(m.gpio_pin(1, 9), Some((GpioPinMode::OutputPushPull, true)), "PIO2 drives GP25 high");
+    assert_eq!(
+        m.gpio_pin(1, 9),
+        Some((GpioPinMode::OutputPushPull, true)),
+        "PIO2 drives GP25 high"
+    );
 }
 
 #[test]
 fn rp2350_real_c_firmware_cortex_m33_fpu_pio2_uart_dma() {
     use std::process::Command;
-    if Command::new("arm-none-eabi-gcc").arg("--version").output().is_err() {
+    if Command::new("arm-none-eabi-gcc")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
         eprintln!("arm-none-eabi-gcc not installed; skipping real RP2350 C firmware test");
         return;
     }
@@ -304,13 +322,30 @@ SECTIONS {
     let img = loader::load_elf(&elf).expect("load RP2350 ELF");
     let mut m = Machine::for_name("pico2", &img).expect("boot pico2");
     let _ = std::fs::remove_dir_all(&tmp);
-    assert!(matches!(m.run(50_000), Err(vioarm_core::error::HaltCause::CycleBudgetExhausted)), "RP2350 firmware should park in idle WFI without faulting");
+    assert!(
+        matches!(
+            m.run(50_000),
+            Err(vioarm_core::error::HaltCause::CycleBudgetExhausted)
+        ),
+        "RP2350 firmware should park in idle WFI without faulting"
+    );
 
-    let tx = m.core.mem().devices_mut().iter_mut().find(|d| d.name() == "uart0").expect("uart0").drain_output();
+    let tx = m
+        .core
+        .mem()
+        .devices_mut()
+        .iter_mut()
+        .find(|d| d.name() == "uart0")
+        .expect("uart0")
+        .drain_output();
     let out = String::from_utf8_lossy(&tx);
     assert_eq!(out, "RP2350_M33_OK\n", "unexpected UART0 output: {out:?}");
     assert_eq!(m.core.mem().cpu_hz(), 150_000_000);
-    assert_eq!(m.gpio_pin(1, 9), Some((GpioPinMode::OutputPushPull, true)), "PIO2 GP25 LED should be high");
+    assert_eq!(
+        m.gpio_pin(1, 9),
+        Some((GpioPinMode::OutputPushPull, true)),
+        "PIO2 GP25 LED should be high"
+    );
 }
 
 #[test]
@@ -319,10 +354,18 @@ fn rp2350_patch85_audit_regressions() {
 
     // 1. RESETS_DONE reports full 29-bit RP2350 mask (bits 25..28 = TRNG/UART0/UART1/USBCTRL)
     w32(&mut mem, 0x4002_3000, 0x1FFF_FFFF);
-    assert_eq!(r32(&mut mem, 0x4002_0008), 0x1FFF_FFFF, "RP2350 RESETS_DONE 29-bit mask");
+    assert_eq!(
+        r32(&mut mem, 0x4002_0008),
+        0x1FFF_FFFF,
+        "RP2350 RESETS_DONE 29-bit mask"
+    );
 
     // 2. ROSC.STATUS sits at 0x1C on RP2350 (shifted +4 by ROSC.RANDOM)
-    assert_ne!(r32(&mut mem, 0x400E_801C) & (1 << 31), 0, "RP2350 ROSC.STATUS STABLE at 0x1C");
+    assert_ne!(
+        r32(&mut mem, 0x400E_801C) & (1 << 31),
+        0,
+        "RP2350 ROSC.STATUS STABLE at 0x1C"
+    );
 
     // 3. CLK_SYS_DIV uses INT[31:16] on RP2350 (unity = 0x0001_0000, NOT 0x100)
     w32(&mut mem, 0x4004_8000, 0x00FA_BAA0); // XOSC
@@ -332,13 +375,25 @@ fn rp2350_patch85_audit_regressions() {
     w32(&mut mem, 0x4005_000C, (5 << 16) | (2 << 12)); // 150 MHz PLL_SYS
     w32(&mut mem, 0x4001_003C, 1); // CLK_SYS_CTRL -> PLL_SYS
     w32(&mut mem, 0x4001_0040, 0x0001_0000); // unity divider
-    assert_eq!(mem.cpu_hz(), 150_000_000, "RP2350 CLK_SYS_DIV=0x1_0000 must stay 150 MHz");
+    assert_eq!(
+        mem.cpu_hz(),
+        150_000_000,
+        "RP2350 CLK_SYS_DIV=0x1_0000 must stay 150 MHz"
+    );
     w32(&mut mem, 0x4001_0040, 0x0002_0000); // divide by 2
-    assert_eq!(mem.cpu_hz(), 75_000_000, "RP2350 CLK_SYS_DIV=0x2_0000 must divide to 75 MHz");
+    assert_eq!(
+        mem.cpu_hz(),
+        75_000_000,
+        "RP2350 CLK_SYS_DIV=0x2_0000 must divide to 75 MHz"
+    );
 
     // 4. CLOCKS WAKE_EN0/ENABLED0 at 0xAC/0xBC (no collision with FC0_SRC at 0xA0)
     w32(&mut mem, 0x4001_00AC, 0x1234_5678);
-    assert_eq!(r32(&mut mem, 0x4001_00BC), 0x1234_5678, "RP2350 CLOCKS ENABLED0 mirrors WAKE_EN0");
+    assert_eq!(
+        r32(&mut mem, 0x4001_00BC),
+        0x1234_5678,
+        "RP2350 CLOCKS ENABLED0 mirrors WAKE_EN0"
+    );
 
     // 5. DMA_IRQ_2 (IRQ 12) and DMA_IRQ_3 (IRQ 13) via INTF2/INTF3
     w32(&mut mem, 0x5000_0428, 1 << 15); // INTF2
@@ -350,8 +405,15 @@ fn rp2350_patch85_audit_regressions() {
     w32(&mut mem, 0x400A_80DC + 0x0C, 0xFFFF_FFFF); // CH11_CC high
     w32(&mut mem, 0x400A_80F0, 1 << 11);
     w32(&mut mem, 0x400A_8108, 1 << 11); // IRQ1_INTF
-    assert_eq!(r32(&mut mem, 0x400A_810C) & (1 << 11), 1 << 11, "PWM IRQ1_INTS");
+    assert_eq!(
+        r32(&mut mem, 0x400A_810C) & (1 << 11),
+        1 << 11,
+        "PWM IRQ1_INTS"
+    );
 
     // 7. SIO_NS (0xD002_0000) is mounted as a latch instead of unmapped fault
-    assert!(mem.read_word(0xD002_0000).is_ok(), "SIO_NS should be mapped");
+    assert!(
+        mem.read_word(0xD002_0000).is_ok(),
+        "SIO_NS should be mapped"
+    );
 }

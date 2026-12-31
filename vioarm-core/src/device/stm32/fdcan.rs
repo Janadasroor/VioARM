@@ -2318,7 +2318,11 @@ mod tests {
         assert_eq!(word(&mut f, RXF0S) & 0x7F, 2, "two frames queued");
         // Acknowledge an out-of-window stale index (3, when active indices are 0 and 1).
         write_word(&mut f, RXF0A, 3);
-        assert_eq!(word(&mut f, RXF0S) & 0x7F, 2, "stale F0AI must not drain FIFO");
+        assert_eq!(
+            word(&mut f, RXF0S) & 0x7F,
+            2,
+            "stale F0AI must not drain FIFO"
+        );
         // Valid acknowledge of index 0 pops 1 frame.
         write_word(&mut f, RXF0A, 0);
         assert_eq!(word(&mut f, RXF0S) & 0x7F, 1, "valid F0AI pops 1 frame");
