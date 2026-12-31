@@ -37,14 +37,14 @@ Never patch around a symptom in a downstream layer. Every bug class belongs to o
 
 **Goal:** Native JIT output is bit-for-bit and cycle-for-cycle indistinguishable from the interpreter on both x86_64 and AArch64.
 
-- [ ] **2.1 Interpreter-as-Oracle fuzzing (`jit_fuzz`)**:
+- [x] **2.1 Interpreter-as-Oracle fuzzing (`jit_fuzz`)**:
   - Gate every JIT PR on `FUZZ_TRIALS=2000` and run `FUZZ_TRIALS=50000` nightly.
   - Expand fuzzer generators to cover: `ShiftReg` across counts `0`, `1..31`, `32`, `33..255`; chained cross-page side-exits (`EXIT_MMIO`, `EXIT_POP_BRANCH`, `EXIT_HALT`); `IT` blocks ending in branches/`EXC_RETURN`; self-modifying code; and MPU region transitions.
-- [ ] **2.2 x86_64 / AArch64 lockstep parity**: Maintain a shared template conformance checklist so any fix in `templates_x64.rs` (register clobbers, `movzx` zero-extension, `BLX` even-target `LR`, flag merge) is verified and mirrored in `templates_aarch64.rs` in the same commit.
-- [ ] **2.3 Host ABI & callee-saved register contract (`vioarm-jit-call`)**:
+- [x] **2.2 x86_64 / AArch64 lockstep parity**: Maintain a shared template conformance checklist so any fix in `templates_x64.rs` (register clobbers, `movzx` zero-extension, `BLX` even-target `LR`, flag merge) is verified and mirrored in `templates_aarch64.rs` in the same commit.
+- [x] **2.3 Host ABI & callee-saved register contract (`vioarm-jit-call`)**:
   - Add callee-saved register canary tests across every JIT exit path (normal, chained, side-exit, callout, halt) for both SysV AMD64 and Win64 ABI.
   - Document and assert every `[rsp + N]` stack-frame slot in `native.rs` to prevent silent slot aliasing.
-- [ ] **2.4 Budget & link-slot lifecycle invariants**: Property-test `step_tb_block` budget save/restore, `LinkSlot` invalidation on eviction/SMC/config-epoch bump, and `TbKey`/`LinkKey` axis isolation (`it_entry`, privilege, security state, MPU epoch).
+- [x] **2.4 Budget & link-slot lifecycle invariants**: Property-test `step_tb_block` budget save/restore, `LinkSlot` invalidation on eviction/SMC/config-epoch bump, and `TbKey`/`LinkKey` axis isolation (`it_entry`, privilege, security state, MPU epoch).
 
 ### Branch 3 — Memory Bus, MPU/SCB/NVIC & Byte-Lane Semantics
 

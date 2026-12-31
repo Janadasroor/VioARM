@@ -580,7 +580,72 @@ pub fn rebucket(p: &mut Prog) {
     }
 }
 
-/// Trial program for index `i` (shape round-robins spin/salad/calls/mem).
+/// Branch 2.1 (QUALITY-ROADMAP): register-shift & `LSR/ASR #0 -> 32` stress
+/// shape exercising `shift_reg_seq` across counts `0, 1, 15, 31, 32, 33, 64, 255`
+/// interleaved with flag-setting ALU ops and conditional branches.
+pub fn shape_shifts(fz: &mut Fz, p: &mut Prog) {
+    // 16-bit LSLS/LSRS/ASRS/RORS reg encodings: 0x4080, 0x40C0, 0x4100, 0x41C0
+    const SHIFT_REG_BASES: [u16; 4] = [0x4080, 0x40C0, 0x4100, 0x41C0];
+    let ops = 6 + fz.below(6);
+    for _ in 0..ops {
+        match fz.below(4) {
+            0 | 1 => {
+                // Register-controlled shift with rd in r0..r7 and count in r3/r4/r5.
+                let base = SHIFT_REG_BASES[fz.below(4) as usize];
+                let rd = fz.below(8) as u16;
+                let rm = [3u16, 4, 5, 6][fz.below(4) as usize];
+                p.halves.push(base | (rm << 3) | rd);
+            }
+            2 => {
+                // Thumb-16 LSRS #32 (0x0800) or ASRS #32 (0x1000) with imm5 = 0.
+                let base = if fz.below(2) == 0 { 0x0800 } else { 0x1000 };
+                let rd = fz.below(8) as u16;
+                let rm = fz.below(8) as u16;
+                p.halves.push(base | (rm << 3) | rd);
+            }
+            _ => {
+                if let Some(d) = draw_cont(fz, &[0, 5]) {
+                    let _ = push_draw(p, &d);
+                }
+            }
+        }
+    }
+    p.halves.push(B_SELF);
+}
+
+/// Branch 2.1 (QUALITY-ROADMAP): IT blocks ending in a branch or containing
+/// page-crossing loads/stores (mid-IT side-exit with `ITSTATE` active), chained
+/// into a follow-up block.
+pub fn shape_it_branch_and_side_exit(fz: &mut Fz, p: &mut Prog) {
+    // Seed flags with a continuing ALU op.
+    if let Some(d) = draw_cont(fz, &[0]) {
+        let _ = push_draw(p, &d);
+    }
+    let cond = fz.below(14) as u16;
+    if fz.below(2) == 0 {
+        // 2-slot IT block: slot 0 is a load from r0 (frequently page-crossing
+        // near WIN + 0x0FFC -> mid-IT side-exit), slot 1 is a forward branch.
+        let mask = ((fz.below(2) as u16) << 3) | 0x4;
+        p.halves.push(0xBF00 | (cond << 4) | mask);
+        p.halves.push(0x6801); // ldr r1, [r0, #0]
+        p.halves.push(0xE001); // b +2 (skips 1 halfword)
+        p.halves.push(0x3201); // adds r2, #1 (skipped when branch taken)
+    } else {
+        // 3-slot IT block with a mid-block page-crossing store + ALU tail.
+        let mask = ((fz.below(2) as u16) << 3) | ((fz.below(2) as u16) << 2) | 0x2;
+        p.halves.push(0xBF00 | (cond << 4) | mask);
+        p.halves.push(0x3107); // adds r1, #7
+        p.halves.push(0x6001); // str r1, [r0, #0]
+        p.halves.push(0x404A); // eors r2, r1
+    }
+    // Chained follow-up block with a second memory op + self-loop.
+    if let Some(d) = draw_cont(fz, &[0, 1]) {
+        let _ = push_draw(p, &d);
+    }
+    p.halves.push(B_SELF);
+}
+
+/// Trial program for index `i` (shape round-robins across all 7 shapes).
 #[must_use]
 pub fn trial_program(i: u64) -> Prog {
     let mut fz = Fz::new();
@@ -591,14 +656,16 @@ pub fn trial_program(i: u64) -> Prog {
         halves: Vec::new(),
         buckets: [0; 10],
     };
-    match i % 5 {
+    match i % 7 {
         0 => shape_spin(&mut fz, &mut p),
         1 => shape_salad(&mut fz, &mut p),
         2 => shape_calls(&mut fz, &mut p),
         3 => shape_mem(&mut fz, &mut p),
-        _ => shape_it(&mut fz, &mut p),
+        4 => shape_it(&mut fz, &mut p),
+        5 => shape_shifts(&mut fz, &mut p),
+        _ => shape_it_branch_and_side_exit(&mut fz, &mut p),
     }
-    if i % 5 != 2 {
+    if i % 7 != 2 {
         rebucket(&mut p);
     }
     p
@@ -635,8 +702,17 @@ pub fn build_state(fz: &mut Fz) -> FuzzState {
             _ => WIN + 4 * fz.below(WIN_WORDS),
         };
     }
-    r[3] = fz.below(128);
-    r[4] = fz.below(64);
+    const SHIFT_EDGES: [u32; 8] = [0, 1, 15, 31, 32, 33, 64, 255];
+    r[3] = if fz.below(2) == 0 {
+        SHIFT_EDGES[fz.below(8) as usize]
+    } else {
+        fz.below(128)
+    };
+    r[4] = if fz.below(2) == 0 {
+        SHIFT_EDGES[fz.below(8) as usize]
+    } else {
+        fz.below(64)
+    };
     for v in r.iter_mut().skip(5) {
         *v = fz.edge();
     }

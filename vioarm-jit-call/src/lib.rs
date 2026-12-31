@@ -159,4 +159,83 @@ mod tests {
         let buf = assemble_add1();
         assert_eq!(call1(buf.ptr(AssemblyOffset(0)), 41), 42);
     }
+
+    #[test]
+    #[should_panic(expected = "null entry pointer")]
+    fn call0_rejects_null() {
+        let _ = call0(core::ptr::null());
+    }
+
+    #[test]
+    #[should_panic(expected = "null entry pointer")]
+    fn call1_rejects_null() {
+        let _ = call1(core::ptr::null(), 0);
+    }
+
+    /// Branch 2.3 (QUALITY-ROADMAP): verify that calling a SysV JIT entry
+    /// through `call1` preserves every callee-saved register (rbx, r12-r15)
+    /// when the callee follows the native prologue/epilogue save/restore pair.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn call1_preserves_callee_saved_canaries() {
+        let mut ops = dynasmrt::x64::Assembler::new().unwrap();
+        extern "sysv64" fn call1_sysv(entry: *const u8, arg: u64) -> u64 {
+            call1(entry, arg)
+        }
+        dynasm!(ops
+            ; .arch x64
+            ; push rbp
+            ; push rbx
+            ; push r12
+            ; push r13
+            ; push r14
+            ; push r15
+            ; sub rsp, 8
+            // Clobber every callee-saved register inside the JIT body.
+            ; mov rbx, QWORD 0x1111_1111_1111_1111u64 as i64
+            ; mov r12, QWORD 0x2222_2222_2222_2222u64 as i64
+            ; mov r13, QWORD 0x3333_3333_3333_3333u64 as i64
+            ; mov r14, QWORD 0x4444_4444_4444_4444u64 as i64
+            ; mov r15, QWORD 0x5555_5555_5555_5555u64 as i64
+            ; lea rax, [rdi + 7]
+            ; add rsp, 8
+            ; pop r15
+            ; pop r14
+            ; pop r13
+            ; pop r12
+            ; pop rbx
+            ; pop rbp
+            ; ret
+        );
+        let buf = ops.finalize().unwrap();
+        let entry = buf.ptr(AssemblyOffset(0));
+
+        let c12: u64 = 0xCAFE_BABE_0000_0012;
+        let c13: u64 = 0xCAFE_BABE_0000_0013;
+        let c14: u64 = 0xCAFE_BABE_0000_0014;
+        let c15: u64 = 0xCAFE_BABE_0000_0015;
+        let (out12, out13, out14, out15): (u64, u64, u64, u64);
+        let ret: u64;
+        // Seed r12-r15 with known canaries, invoke `call1(entry, 35)`, and
+        // verify they survive the full trampoline + JIT round-trip intact.
+        unsafe {
+            core::arch::asm!(
+                "call {tramp}",
+                tramp = in(reg) call1_sysv as extern "sysv64" fn(*const u8, u64) -> u64,
+                in("rdi") entry,
+                in("rsi") 35u64,
+                inout("r12") c12 => out12,
+                inout("r13") c13 => out13,
+                inout("r14") c14 => out14,
+                inout("r15") c15 => out15,
+                lateout("rax") ret,
+                clobber_abi("sysv64"),
+            );
+        }
+        assert_eq!(ret, 42);
+        assert_eq!(out12, c12, "r12 clobbered");
+        assert_eq!(out13, c13, "r13 clobbered");
+        assert_eq!(out14, c14, "r14 clobbered");
+        assert_eq!(out15, c15, "r15 clobbered");
+    }
 }

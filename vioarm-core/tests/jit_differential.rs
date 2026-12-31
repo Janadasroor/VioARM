@@ -1088,3 +1088,37 @@ fn host_pokes_between_quanta_match() {
     assert_eq!(a.core.regs.r[0], 2);
     assert_eq!(b.core.regs.r[0], 2);
 }
+
+/// Branch 2.1 / 2.4 (QUALITY-ROADMAP): `IT` block ending in `EXC_RETURN`
+/// (`ITE EQ; BXEQ lr` inside an SVC handler) must clear `ITSTATE`, skip the
+/// else slot, and match the stepper bit-for-bit in both interpreted and native
+/// JIT modes.
+#[test]
+fn it_exc_return_matches_stepper() {
+    let e = ENTRY;
+    let handler = e + 0x100;
+    let b_at = e + 6;
+    // Main: MOVS r0, #1; SVC #0; ADDS r0, #2; B .
+    let code = halves(&[0x2001, 0xDF00, 0x3002, b(b_at, b_at)]);
+    let code_len = code.len() as u32;
+    let setup = |m: &mut Machine<FlatMemory>| {
+        m.core.mem().write_word(0x2C, handler | 1).unwrap(); // SVCall vector
+        // Handler: MOVS r4, #0 (Z=1); ITE EQ; BXEQ lr (EXC_RETURN); MOVS r4, #99 (skipped)
+        let svc_bytes = halves(&[0x2400, 0xBF0C, 0x4770, 0x2463]);
+        let mem = m.core.mem();
+        for (i, byte) in svc_bytes.iter().enumerate() {
+            mem.write(handler + i as u32, *byte).unwrap();
+        }
+    };
+    let mut m = boot(&code);
+    setup(&mut m);
+    for _ in 0..20 {
+        m.step().unwrap();
+    }
+    assert_eq!(m.core.regs.r[0], 3, "main resumed and executed ADDS r0, #2");
+    assert_eq!(m.core.regs.r[4], 0, "handler else-slot must not execute");
+    assert_eq!(m.core.itstate, 0, "ITSTATE cleared on EXC_RETURN");
+    assert_eq!(m.core.ipsr, 0, "returned to thread mode");
+    drop(m);
+    check_with(&code, code_len, 40, setup);
+}
