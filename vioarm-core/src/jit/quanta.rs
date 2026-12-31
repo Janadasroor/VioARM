@@ -100,10 +100,13 @@ impl<M: PeripheralBus> Machine<M> {
     /// Propagates halts exactly as the stepper reports them.
     pub fn step_tb_block(&mut self, runner: &mut TbRunner) -> Result<Vec<u32>, HaltCause> {
         let start = self.core.regs.pc;
-        // Single-block mode: disable chaining so `outcome.ops` strictly
-        // reflects one linear basic block starting at `start`.
+        // Single-block mode: temporarily disable chaining so `outcome.ops`
+        // strictly reflects one linear basic block starting at `start`.
+        let (saved_ops, saved_blocks) = runner.chain_budgets();
         runner.set_chain_budgets(0, 0);
-        let Some(outcome) = runner.run_block(&mut self.core)? else {
+        let res = runner.run_block(&mut self.core);
+        runner.set_chain_budgets(saved_ops, saved_blocks);
+        let Some(outcome) = res? else {
             self.step()?;
             return Ok(vec![start]);
         };

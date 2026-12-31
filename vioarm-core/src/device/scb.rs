@@ -745,7 +745,11 @@ impl Scb {
     /// True when the MPU is disabled so a full 4 KiB page is safe to cache in the JIT TLB.
     #[must_use]
     pub fn mpu_page_uniform(&self, _page_base: u32) -> bool {
-        (self.mpu.ctrl & 0x1) == 0
+        if self.pmsav8 {
+            (self.mpu_v8.ctrl[usize::from(self.secure)] & 0x1) == 0
+        } else {
+            (self.mpu.ctrl & 0x1) == 0
+        }
     }
 
     /// Whether the MPU permits the core's `access` to `addr` in the given

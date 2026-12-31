@@ -540,7 +540,8 @@ mod tests {
     fn elf_data_segment_lands_at_lma_with_zero_tail() {
         let mut img = vec![0u8; 52];
         img[0..4].copy_from_slice(b"\x7fELF");
-        img[4] = 1;
+        img[4] = 1; // ELFCLASS32
+        img[5] = 1; // ELFDATA2LSB
         img[18..20].copy_from_slice(&40u16.to_le_bytes()); // EM_ARM
         img[24..28].copy_from_slice(&0x100u32.to_le_bytes()); // entry
         img[28..32].copy_from_slice(&52u32.to_le_bytes()); // phoff

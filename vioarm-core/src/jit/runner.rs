@@ -152,6 +152,10 @@ struct ExitBlock {
     last_load: Option<u8>,
     /// Its conditional-taken delta (for `BRANCH`-exit accounting).
     branch_delta: u64,
+    /// Instruction count of the exit-owning block (for chained side-exit adjustment).
+    insns: u16,
+    /// Cycle estimate of the exit-owning block (for chained side-exit adjustment).
+    cycle_estimate: u64,
 }
 
 /// Interpreted-TB execution driver over a [`TbCache`].
@@ -241,6 +245,12 @@ impl TbRunner {
         const MAX: u64 = i64::MAX as u64;
         self.chain_ops = ops.min(MAX);
         self.chain_blocks = blocks.min(MAX);
+    }
+
+    /// Current chaining `(ops, blocks)` budgets (for save/restore around single-block steps).
+    #[must_use]
+    pub fn chain_budgets(&self) -> (u64, u64) {
+        (self.chain_ops, self.chain_blocks)
     }
 
     /// Force interpreted (`false`) or native-where-coverable (`true`)
@@ -457,11 +467,64 @@ impl TbRunner {
         let code = vioarm_jit_call::call1(native.entry_ptr(), &mut *ctx as *mut NativeCtx as u64);
         let reason = exit_reason(code);
         let npc = exit_pc(code);
-        // Chained accounting first (every reason: the entered block ran,
-        // plus whatever the chain reached before this exit). Block/op
-        // totals derive from the budget deltas (no separate accumulators).
+        // Block/op totals derive from the budget deltas (no separate accumulators).
         let ch_ops = (init_budget_ops - ctx.budget_ops) as u64;
         let ch_blocks = (init_budget_blocks - ctx.budget_blocks) as u64;
+        self.stats.chained += ch_blocks;
+        self.stats.hits += ch_blocks;
+        // Exit-owning block (P2-6): the entered one, unless the chain
+        // moved on (its stub stamps every entry). Resolved once here for
+        // the tracker, the linker, and the side-exit walks below.
+        let exit = self.exit_block(meta, native, ctx.cur_pc);
+        if reason == EXIT_MMIO || reason == EXIT_POP_BRANCH || reason == EXIT_HALT {
+            // For side-exits, `commit_prefix` commits the exiting block's
+            // prefix (and faulting op) op-by-op. If we chained (`ch_blocks > 0`),
+            // account for the entered block plus all completed chained blocks
+            // before the exiting block (excluding the exiting block's own
+            // `emit_chain_entry` addition so nothing is dropped or double-counted).
+            let prior_ops = if ch_blocks > 0 {
+                let p_ops = (u64::from(meta.insns) + ch_ops).saturating_sub(u64::from(exit.insns));
+                let p_cc = (meta.cycle_estimate + ctx.acc_cyccnt)
+                    .saturating_sub(exit.cycle_estimate);
+                core.cycles += p_ops;
+                core.cyccnt += p_cc;
+                let prior_flash = (ctx.acc_flash_ops
+                    + u64::from(meta.insns) * u64::from(meta.key.pc < 0x2000_0000))
+                    .saturating_sub(u64::from(exit.insns) * u64::from(exit.pc < 0x2000_0000));
+                if prior_flash != 0 {
+                    core.cyccnt += core.flash_ws() * prior_flash;
+                }
+                p_ops
+            } else {
+                0
+            };
+            if reason == EXIT_MMIO {
+                return self.native_mmio_exit(
+                    core,
+                    exit.pc,
+                    exit.key.it_entry,
+                    npc,
+                    ctx.fault_addr,
+                    prior_ops,
+                    ch_blocks,
+                );
+            }
+            if reason == EXIT_POP_BRANCH {
+                return self.native_pop_branch(
+                    core,
+                    exit.pc,
+                    exit.key.it_entry,
+                    npc,
+                    ctx.fault_addr,
+                    prior_ops,
+                    ch_blocks,
+                );
+            }
+            // EXIT_HALT: commit the native prefix exactly, then report NonThumbTarget.
+            self.commit_prefix(core, exit.pc, exit.key.it_entry, npc)?;
+            core.regs.pc = npc;
+            return Err(HaltCause::NonThumbTarget);
+        }
         core.cycles += ch_ops;
         core.cyccnt += ctx.acc_cyccnt;
         // Flash wait states over chained flash-gated ops (P2-7): sampled
@@ -473,42 +536,6 @@ impl TbRunner {
         if flash_ops != 0 {
             let ws = core.flash_ws();
             core.cyccnt += ws * flash_ops;
-        }
-        self.stats.chained += ch_blocks;
-        self.stats.hits += ch_blocks;
-        // Exit-owning block (P2-6): the entered one, unless the chain
-        // moved on (its stub stamps every entry). Resolved once here for
-        // the tracker, the linker, and the side-exit walks below.
-        let exit = self.exit_block(meta, native, ctx.cur_pc);
-        if reason == EXIT_MMIO {
-            return self.native_mmio_exit(
-                core,
-                exit.pc,
-                exit.key.it_entry,
-                npc,
-                ctx.fault_addr,
-                ch_ops,
-                ch_blocks,
-            );
-        }
-        if reason == EXIT_POP_BRANCH {
-            return self.native_pop_branch(
-                core,
-                exit.pc,
-                exit.key.it_entry,
-                npc,
-                ctx.fault_addr,
-                ch_ops,
-                ch_blocks,
-            );
-        }
-        if reason == EXIT_HALT {
-            // Architected halt at the faulting op (`BX`/`BLX` to an even
-            // target): commit the native prefix exactly, then report what
-            // the stepper reports — no commit for the trapping op itself.
-            self.commit_prefix(core, exit.pc, exit.key.it_entry, npc)?;
-            core.regs.pc = npc;
-            return Err(HaltCause::NonThumbTarget);
         }
         let end_pc = npc;
         // A sleeping core never chains on (mirrors the interpreted tail:
@@ -567,6 +594,8 @@ impl TbRunner {
                 last_load: native.last_load(),
                 branch_delta: meta.branch_delta,
                 pc: meta.key.pc,
+                insns: meta.insns,
+                cycle_estimate: meta.cycle_estimate,
             };
         }
         let found: Option<(TbMeta, NativeBlock)> = self
@@ -588,6 +617,8 @@ impl TbRunner {
                 branch_delta: tmeta.branch_delta,
                 native: tnative,
                 pc: tmeta.key.pc,
+                insns: tmeta.insns,
+                cycle_estimate: tmeta.cycle_estimate,
             },
             None => {
                 debug_assert!(false, "chained block evicted mid-call");
@@ -602,6 +633,8 @@ impl TbRunner {
                     last_load: native.last_load(),
                     branch_delta: meta.branch_delta,
                     pc: meta.key.pc,
+                    insns: meta.insns,
+                    cycle_estimate: meta.cycle_estimate,
                 }
             }
         }
@@ -685,9 +718,14 @@ impl TbRunner {
                 return Err(cause);
             }
         };
-        // Mirror `Core::step`: advance ITSTATE after executing a predicated op
-        // (exception entry already cleared `core.itstate` to 0).
-        if core.itstate != 0 && !matches!(op, TbOp::V16(crate::cpu::decode16::Inst16::It { .. })) {
+        let fall = op_pc.wrapping_add(len);
+        // Mirror `Core::exec_it_step`: only advance ITSTATE when the predicated
+        // op fell through sequentially (not on branches or EXC_RETURN restoring
+        // a stacked ITSTATE).
+        if core.itstate != 0
+            && npc == fall
+            && !matches!(op, TbOp::V16(crate::cpu::decode16::Inst16::It { .. }))
+        {
             core.itstate = it_advance(core.itstate);
         }
         core.commit_step(op_pc, npc);
@@ -708,7 +746,6 @@ impl TbRunner {
                 is_code,
             );
         }
-        let fall = op_pc.wrapping_add(len);
         Ok(BlockOutcome {
             ops: ops + chained_ops as usize,
             blocks: (1 + chained_blocks).min(u64::from(u32::MAX)) as u32,
@@ -742,7 +779,8 @@ impl TbRunner {
                 return Err(cause);
             }
         };
-        if core.itstate != 0 {
+        // Do not advance a newly restored ITSTATE after EXC_RETURN/FNC_RETURN.
+        if core.itstate != 0 && target < crate::cpu::FNC_RETURN_MIN_MAGIC {
             core.itstate = super::templates::it_advance(core.itstate);
         }
         core.commit_step(op_pc, npc);

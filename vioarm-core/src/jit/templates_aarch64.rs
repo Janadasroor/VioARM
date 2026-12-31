@@ -1128,7 +1128,7 @@ fn emit_access(ops: &mut A, size: u32, is_write: bool, sext: bool, rt: u8, wb_rn
 /// code pages (split generations — mirrors x64 `bump_if_code`): the
 /// guest address is still in `W1` per the guard contract, so re-derive
 /// its TLB index and test the code bit. Data-only stores skip the bump.
-/// Clobbers `X9`/`X10` (guard scratch); preserves pins, `W11`/`W12`,
+/// Clobbers `X9`/`X10`/`W14`/`W15` (guard scratch); preserves pins, `W11`/`W12`,
 /// and `W1`.
 fn bump_if_code(ops: &mut A) {
     let tlb = tlb_off();

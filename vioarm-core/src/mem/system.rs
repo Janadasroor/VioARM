@@ -1635,11 +1635,8 @@ impl<M: Bus> Bus for SystemMemory<M> {
         // enabled window is plain backing flash (mirrors `read_backing`).
         for gate in [&self.qspi, &self.qspi2].into_iter().flatten() {
             let guard = gate.lock().unwrap_or_else(|e| e.into_inner());
-            if overlaps(&guard.region) {
-                if !guard.enabled {
-                    return DataTranslate::Indirect;
-                }
-                break;
+            if overlaps(&guard.region) && !guard.enabled {
+                return DataTranslate::Indirect;
             }
         }
         // The gated flash region reads through erase handling and writes

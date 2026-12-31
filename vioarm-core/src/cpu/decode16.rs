@@ -858,6 +858,26 @@ mod tests {
                 amount: 2
             })
         );
+        // lsrs r0, r1, #32 (encoded imm5 = 0 -> 0x0808)
+        assert_eq!(
+            decode16(0x0808),
+            Ok(Inst16::ShiftImm {
+                rd: 0,
+                rm: 1,
+                kind: ShiftImm::Lsr,
+                amount: 32
+            })
+        );
+        // asrs r2, r3, #32 (encoded imm5 = 0 -> 0x101A)
+        assert_eq!(
+            decode16(0x101A),
+            Ok(Inst16::ShiftImm {
+                rd: 2,
+                rm: 3,
+                kind: ShiftImm::Asr,
+                amount: 32
+            })
+        );
     }
 
     #[test]

@@ -2599,7 +2599,7 @@ fn shift_reg_seq(ops: &mut A, rd: u8, kind: crate::cpu::decode16::Shift, pred: b
         merge_nzc(ops);
     }
     dynasm!(ops ; .arch x64 ; jmp =>end);
-    // Zero count: copy through with N/Z set, C preserved, V cleared
+    // Zero count: copy through with N/Z set, C and V preserved
     // (matches `write_shift_flags(res, None)` — only C is conditional).
     dynasm!(ops ; .arch x64 ; =>copy);
     store(ops, rd);
@@ -2608,23 +2608,20 @@ fn shift_reg_seq(ops: &mut A, rd: u8, kind: crate::cpu::decode16::Shift, pred: b
         merge_nz(ops);
     }
     dynasm!(ops ; .arch x64 ; jmp =>end);
-    // Big counts per kind. NOTE: mem-path stores reload `rsi`, killing
-    // `esi` — so `v` is spilled to the frame pad slot `[rsp + 8]` on entry
-    // and reloaded after the store (caught by differential: pinned stores
-    // don't touch `rsi`, which is why this only failed for mem lanes).
+    // Big counts per kind: `rbp` pins `ctx.regs`, so `store()` never
+    // touches `esi` — keep the original operand `v` in `esi` across `store`.
     dynasm!(ops ; .arch x64 ; =>big);
     match kind {
         S::Lsl => {
-            // Result 0; C = (count == 32) & bit0(v); N = 0, Z = 1, V = 0.
+            // Result 0; C = (count == 32) & bit0(v); N = 0, Z = 1, V preserved.
             dynasm!(ops
                 ; .arch x64
-                ; mov [rsp + 8], eax
+                ; mov esi, eax
                 ; xor eax, eax
             );
             store(ops, rd);
             dynasm!(ops
                 ; .arch x64
-                ; mov esi, [rsp + 8]
                 ; cmp ecx, 32
                 ; sete dl
                 ; and esi, 1
@@ -2637,16 +2634,15 @@ fn shift_reg_seq(ops: &mut A, rd: u8, kind: crate::cpu::decode16::Shift, pred: b
             }
         }
         S::Lsr => {
-            // Result 0; C = (count == 32) & bit31(v); N = 0, Z = 1, V = 0.
+            // Result 0; C = (count == 32) & bit31(v); N = 0, Z = 1, V preserved.
             dynasm!(ops
                 ; .arch x64
-                ; mov [rsp + 8], eax
+                ; mov esi, eax
                 ; xor eax, eax
             );
             store(ops, rd);
             dynasm!(ops
                 ; .arch x64
-                ; mov esi, [rsp + 8]
                 ; cmp ecx, 32
                 ; sete dl
                 ; shr esi, 31
@@ -2659,16 +2655,15 @@ fn shift_reg_seq(ops: &mut A, rd: u8, kind: crate::cpu::decode16::Shift, pred: b
             }
         }
         S::Asr => {
-            // Result signfill; C = N = sign(v); Z = !sign; V = 0.
+            // Result signfill; C = N = sign(v); Z = !sign; V preserved.
             dynasm!(ops
                 ; .arch x64
-                ; mov [rsp + 8], eax
+                ; mov esi, eax
                 ; sar eax, 31
             );
             store(ops, rd);
             dynasm!(ops
                 ; .arch x64
-                ; mov esi, [rsp + 8]
                 ; shr esi, 31
                 ; mov edx, esi
                 ; shl edx, 29

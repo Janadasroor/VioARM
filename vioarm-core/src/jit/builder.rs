@@ -653,17 +653,14 @@ fn seal32(inst: &Inst32) -> Seal {
         | Inst32::MovWide { rd: 15, .. }
         | Inst32::Div { rd: 15, .. }
         | Inst32::Mul { rd: 15, .. } => Seal::ControlFlow,
-        Inst32::Mul { op, ra: 15, .. }
-            if matches!(
-                op,
-                crate::cpu::decode32::MulOp::Smull
-                    | crate::cpu::decode32::MulOp::Umull
-                    | crate::cpu::decode32::MulOp::Smlal
-                    | crate::cpu::decode32::MulOp::Umlal
-            ) =>
-        {
-            Seal::ControlFlow
-        }
+        Inst32::Mul {
+            op: crate::cpu::decode32::MulOp::Smull
+                | crate::cpu::decode32::MulOp::Umull
+                | crate::cpu::decode32::MulOp::Smlal
+                | crate::cpu::decode32::MulOp::Umlal,
+            ra: 15,
+            ..
+        } => Seal::ControlFlow,
         Inst32::Mem { rt: 15, .. } | Inst32::Mem { rn: 15, writeback: true, .. } => {
             Seal::ControlFlow
         }

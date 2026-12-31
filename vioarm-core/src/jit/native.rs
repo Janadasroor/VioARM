@@ -26,25 +26,19 @@
 //! | r3 | r14 | x22 | |
 //! | xPSR word | r15 | x23 | full word; templates mask NZCV |
 //!
-//! `rbp` is deliberately NOT pinned (unwind-friendly frames); `r4`–`r12`,
-//! `sp`, `lr`, `pc` are memory-backed in P2-1 (sp/lr/pc get template rules
-//! in P2-2). Scratch: `rax`/`rcx`/`rdx`/`rsi` (x64), `x9`–`x15` (AArch64) —
-//! caller-saved on both ABIs, free for templates to clobber.
+//! On x86-64, `rbp` pins `ctx.regs` so memory-backed `r4`–`r12`, `sp`,
+//! and `lr` are single-instruction `[rbp + off]` accesses (without
+//! clobbering `rsi`). Scratch: `rax`/`rcx`/`rdx`/`rsi` (x64), `x9`–`x15`
+//! (AArch64) — caller-saved on both ABIs, free for templates to clobber.
 //!
 //! # Frame discipline
 //!
 //! The prologue saves the pinned set plus a context spill slot; sizes are
-//! chosen so `rsp`/`sp` is 16-aligned before any `call` (x64: 5 pushes +
-//! 16 slot = 56; AArch64: 64-byte frame). Templates (P2-2) MUST keep the
+//! chosen so `rsp`/`sp` is 16-aligned before any `call` (x64: 6 pushes +
+//! 8-byte slot = 56; AArch64: 64-byte frame). Templates MUST keep the
 //! spill slot at `[rsp]`/`[sp,#48]` intact and the stack balanced at every
 //! exit: the epilogue and callout sequences address the slot absolutely.
-//! The remaining pad bytes (`[rsp+8]` / `[sp,#56]`) are template scratch
-//! (e.g. shift big-case value spills), clobbered freely between ops.
-//!
-//! Template-author rule (load-bearing): memory-path loads/stores reload
-//! the base through `rsi`/`x9`, killing any value carried in the low half.
-//! Never carry values in `esi`/`w9` across a mem-path access — recompute
-//! after, or spill to the pad slot first. Terminator templates (P2-2)
+//! On x86-64, `[rsp+8]` is the saved host `r15` — never use it as scratch. Terminator templates (P2-2)
 //! must additionally preserve the pinned set: scratch is `eax`/`ecx`/
 //! `edx`/`esi` (`w0`/`w1`/`w9`–`w11`) only, and dynamic exits deliver the
 //! target PC in `edx`/`w0` for the dynamic epilogue. Pointers (ctx, TLB,
