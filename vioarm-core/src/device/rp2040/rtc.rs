@@ -275,8 +275,9 @@ impl Rp2040Rtc {
     #[must_use]
     pub fn for_device<D: Device>(clock: Arc<Mutex<ClockState>>) -> Self {
         let def = D::peripheral("RTC").expect("RP2040 RTC missing in SVD");
+        let exc = def.irqs.first().map(|irq| 16 + irq.number).or(Some(16 + 25));
         Self {
-            inner: AtomicRegisterFile::new(def, RtcBehavior::new(clock)),
+            inner: AtomicRegisterFile::new(def, RtcBehavior::new(clock)).with_exception(exc),
         }
     }
 }

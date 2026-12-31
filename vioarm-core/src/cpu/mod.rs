@@ -2122,7 +2122,7 @@ impl<B: PeripheralBus> Core<B> {
             I::MovImm { rd, imm } => {
                 let res = u32::from(imm);
                 self.regs.write(rd, res);
-                self.set_nz_it(res, false);
+                self.set_nz_it(res, self.xpsr.v());
                 Ok(Next::Advance(pc + 2))
             }
             I::CmpImm { rn, imm } => {
@@ -3835,11 +3835,19 @@ impl<B: PeripheralBus> Core<B> {
                         Vfp3Op::Vsub => fpu::sub_f64(a, b, &mut st),
                         Vfp3Op::Vdiv => fpu::div_f64(a, b, &mut st),
                         Vfp3Op::Vfma => fpu::muladd_neg_f64(a, b, c, 0, &mut st),
-                        Vfp3Op::Vfms => fpu::muladd_neg_f64(a, b, c, 0x8000_0000, &mut st),
-                        Vfp3Op::Vfnma => {
-                            fpu::muladd_neg_f64(a, b, c, 0x8000_0000 | 0x4000_0000, &mut st)
+                        Vfp3Op::Vfms => {
+                            fpu::muladd_neg_f64(a, b, c, fpu::MULADD_NEGATE_PRODUCT, &mut st)
                         }
-                        Vfp3Op::Vfnms => fpu::muladd_neg_f64(a, b, c, 0x4000_0000, &mut st),
+                        Vfp3Op::Vfnma => fpu::muladd_neg_f64(
+                            a,
+                            b,
+                            c,
+                            fpu::MULADD_NEGATE_PRODUCT | fpu::MULADD_NEGATE_C,
+                            &mut st,
+                        ),
+                        Vfp3Op::Vfnms => {
+                            fpu::muladd_neg_f64(a, b, c, fpu::MULADD_NEGATE_C, &mut st)
+                        }
                     };
                     self.vfp.write_d(vd, result);
                     self.vfp.fold_flags(st.flags);
@@ -4579,14 +4587,14 @@ impl<B: PeripheralBus> Core<B> {
                 let res = a & b;
                 self.regs.write(rd, res);
                 if set_flags {
-                    self.set_nz(res, false);
+                    self.set_nz(res, self.xpsr.v());
                 }
             }
             AluOp::Eor => {
                 let res = a ^ b;
                 self.regs.write(rd, res);
                 if set_flags {
-                    self.set_nz(res, false);
+                    self.set_nz(res, self.xpsr.v());
                 }
             }
             AluOp::Lsl => {
@@ -4633,7 +4641,7 @@ impl<B: PeripheralBus> Core<B> {
             }
             AluOp::Tst => {
                 let res = a & b;
-                self.set_nz(res, false);
+                self.set_nz(res, self.xpsr.v());
             }
             AluOp::Neg => {
                 let (res, c, v) = sub_flags(0, b, false);
@@ -4654,7 +4662,7 @@ impl<B: PeripheralBus> Core<B> {
                 let res = a | b;
                 self.regs.write(rd, res);
                 if set_flags {
-                    self.set_nz(res, false);
+                    self.set_nz(res, self.xpsr.v());
                 }
             }
             AluOp::Mul => {
@@ -4662,21 +4670,21 @@ impl<B: PeripheralBus> Core<B> {
                 self.regs.write(rd, res);
                 if set_flags {
                     // MULS on ARMv7-M sets N/Z but leaves C alone.
-                    self.set_nz(res, false);
+                    self.set_nz(res, self.xpsr.v());
                 }
             }
             AluOp::Bic => {
                 let res = a & !b;
                 self.regs.write(rd, res);
                 if set_flags {
-                    self.set_nz(res, false);
+                    self.set_nz(res, self.xpsr.v());
                 }
             }
             AluOp::Mvn => {
                 let res = !b;
                 self.regs.write(rd, res);
                 if set_flags {
-                    self.set_nz(res, false);
+                    self.set_nz(res, self.xpsr.v());
                 }
             }
         }
@@ -5772,7 +5780,7 @@ impl<B: PeripheralBus> Core<B> {
 
     fn write_shift_flags(&mut self, res: u32, c: Option<bool>) {
         let c = c.unwrap_or_else(|| self.xpsr.c());
-        self.xpsr.set_nzcv(res >> 31 == 1, res == 0, c, false);
+        self.xpsr.set_nzcv(res >> 31 == 1, res == 0, c, self.xpsr.v());
     }
 
     /// `set_nzcv` gated on IT-block state: the 16-bit data-processing

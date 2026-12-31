@@ -58,6 +58,7 @@ struct AdcBehavior {
     overflow: bool,
     free_run_acc: u64,
     last_popped: u16,
+    pending_start_once: bool,
 }
 
 impl Default for AdcBehavior {
@@ -69,6 +70,7 @@ impl Default for AdcBehavior {
             overflow: false,
             free_run_acc: 0,
             last_popped: 0,
+            pending_start_once: false,
         }
     }
 }
@@ -144,14 +146,21 @@ impl Behavior for AdcBehavior {
         match offset {
             ADC_CS => {
                 // START_ONCE is self-clearing after triggering a conversion.
-                let start_once = (lane & CS_START_ONCE) != 0;
+                // Defer conversion until shift == 24 so a single 32-bit LE write
+                // setting AINSEL/RROBIN + START_ONCE converts the new channel.
+                if shift == 0 && (lane & CS_START_ONCE) != 0 {
+                    self.pending_start_once = true;
+                }
                 let mut stored = next & !CS_START_ONCE;
                 if (lane & CS_ERR_STICKY) != 0 {
                     stored &= !CS_ERR_STICKY;
                 }
                 view.set(ADC_CS, stored);
-                if start_once && (stored & CS_EN) != 0 {
-                    self.convert_once(view);
+                if shift == 24 && self.pending_start_once {
+                    self.pending_start_once = false;
+                    if (stored & CS_EN) != 0 {
+                        self.convert_once(view);
+                    }
                 }
                 view.get(ADC_CS)
             }
@@ -264,8 +273,16 @@ impl Rp2040Adc {
     #[must_use]
     pub fn for_device<D: Device>() -> Self {
         let def = D::peripheral("ADC").expect("RP2040 ADC missing in SVD");
+        let is_rp2350 = D::peripheral("PIO2").is_some();
+        let exc = def
+            .irqs
+            .first()
+            .map(|irq| 16 + irq.number)
+            .or(Some(if is_rp2350 { 16 + 35 } else { 16 + 22 }));
         Self {
-            inner: AtomicRegisterFile::new(def, AdcBehavior::default()).with_name("adc"),
+            inner: AtomicRegisterFile::new(def, AdcBehavior::default())
+                .with_name("adc")
+                .with_exception(exc),
             latched_fifo: 0,
         }
     }

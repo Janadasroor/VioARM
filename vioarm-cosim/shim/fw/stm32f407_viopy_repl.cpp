@@ -753,15 +753,15 @@ public:
             if (trim > 0 && line[trim - 1] == ':') {
                 size_t bpos = 0;
                 for (size_t i = 0; i < len && bpos + 2 < sizeof(block); ++i) block[bpos++] = line[i];
-                block[bpos++] = '\n';
+                if (bpos + 1 < sizeof(block)) block[bpos++] = '\n';
                 while (true) {
                     uart_.puts("... ");
                     size_t clen = uart_.readline(line, sizeof(line));
                     if (clen == 0) break;
                     for (size_t i = 0; i < clen && bpos + 2 < sizeof(block); ++i) block[bpos++] = line[i];
-                    block[bpos++] = '\n';
+                    if (bpos + 1 < sizeof(block)) block[bpos++] = '\n';
                 }
-                block[bpos] = '\0';
+                block[bpos < sizeof(block) ? bpos : sizeof(block) - 1] = '\0';
                 run_chunk(block, false);
             } else {
                 run_chunk(line, true);

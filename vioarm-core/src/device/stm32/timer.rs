@@ -748,7 +748,7 @@ impl Behavior for TimerBehavior {
             if view.get(SMCR) & 0x7 == 0b100 {
                 // Hall-sensor / reset mode: a rising TI1 edge captures the
                 // counter into CCR1 and clears it (RM0008 §17.3.14).
-                if (prev >> 2) & 1 == 0 && ti1 {
+                if (prev & 1) == 0 && ti1 {
                     let cnt = view.get(CNT);
                     if view.try_get(CCR1).is_some() {
                         view.set(CCR1, cnt);

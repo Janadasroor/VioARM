@@ -146,8 +146,19 @@ impl Pl011Uart {
         } else {
             "uart1"
         };
+        let is_rp2350 = D::peripheral("PIO2").is_some();
+        let fallback_irq = match (is_rp2350, svd_name) {
+            (false, "UART0") => Some(16 + 20),
+            (false, "UART1") => Some(16 + 21),
+            (true, "UART0") => Some(16 + 33),
+            (true, "UART1") => Some(16 + 34),
+            _ => None,
+        };
+        let exc = def.irqs.first().map(|irq| 16 + irq.number).or(fallback_irq);
         Self {
-            inner: AtomicRegisterFile::new(def, Pl011Behavior::default()).with_w1c_offsets(&[UARTICR]),
+            inner: AtomicRegisterFile::new(def, Pl011Behavior::default())
+                .with_w1c_offsets(&[UARTICR])
+                .with_exception(exc),
             name,
         }
     }

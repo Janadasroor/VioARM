@@ -298,9 +298,15 @@ impl Rp2040Pwm {
         let num_slices = if is_rp2350 { 12 } else { 8 };
         let en_off = if is_rp2350 { 0xF0 } else { PWM_EN };
         let w1c = if is_rp2350 { &[0xF4u32][..] } else { &[PWM_INTR][..] };
+        let exc = def
+            .irqs
+            .first()
+            .map(|irq| 16 + irq.number)
+            .or(Some(if is_rp2350 { 16 + 8 } else { 16 + 4 }));
         Self {
             inner: AtomicRegisterFile::new(def, PwmBehavior::new(gpio, num_slices, en_off))
-                .with_w1c_offsets(w1c),
+                .with_w1c_offsets(w1c)
+                .with_exception(exc),
         }
     }
 }

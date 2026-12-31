@@ -487,8 +487,8 @@ impl Behavior for I2cBehavior {
                 view.merged(offset, val, shift)
             }
             NG_ICR if self.new_gen => {
-                // Write-1-to-clear for the acknowledged flags.
-                let new = view.merged(NG_ICR, val, shift);
+                // Write-1-to-clear only the written byte lane; ICR is write-only (reads 0).
+                let new = u32::from(val) << shift;
                 let mut isr = view.get(NG_ISR);
                 if new & NG_ADDRCF != 0 {
                     isr &= !NG_ADDR;
@@ -506,7 +506,7 @@ impl Behavior for I2cBehavior {
                 isr &= !(new & 0x3F00);
 
                 view.set(NG_ISR, isr);
-                new
+                0
             }
             _ => view.merged(offset, val, shift),
         }

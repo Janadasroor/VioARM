@@ -657,8 +657,9 @@ impl Behavior for FdcanBehavior {
         let word = view.merged(offset, val, shift);
         match offset {
             IR => {
-                // Write-1-to-clear the pending interrupt flags.
-                view.set(IR, view.get(IR) & !word);
+                // Write-1-to-clear only the written byte lane (never merge live IR flags).
+                let clr = u32::from(val) << shift;
+                view.set(IR, view.get(IR) & !clr);
                 view.get(IR)
             }
             TXBAR => {

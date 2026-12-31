@@ -404,7 +404,7 @@ impl Behavior for DmaBehavior {
             // four flags of channel `n`, and `CTCIF{n}`/`CHTIF{n}`/`CTEIF{n}`
             // drop the transfer-complete / half-transfer / error flag.
             IFCR => {
-                let word = view.merged(IFCR, val, shift);
+                let word = u32::from(val) << shift;
                 let mut isr = view.get(ISR);
                 for ch in 0..self.channels {
                     let base = 4 * u32::from(ch);
@@ -422,7 +422,7 @@ impl Behavior for DmaBehavior {
                     }
                 }
                 view.set(ISR, isr);
-                word
+                0
             }
             // `CNDTR` is writable only while the channel is disabled.
             offset if offset >= CNDTR_CH && (offset - CNDTR_CH) % CH_STRIDE == 0 => {

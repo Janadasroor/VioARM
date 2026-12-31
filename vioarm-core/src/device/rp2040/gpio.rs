@@ -994,8 +994,17 @@ impl IoBank0 {
         } else {
             &[0x0F0u32, 0x0F4, 0x0F8, 0x0FC][..]
         };
+        let is_rp2350 = D::peripheral("PIO2").is_some();
+        let exc = def
+            .irqs
+            .first()
+            .map(|irq| 16 + irq.number)
+            .or(Some(if is_rp2350 { 16 + 21 } else { 16 + 13 }));
         Self {
-            inner: AtomicRegisterFile::new(def, behavior).with_name("gpiob").with_w1c_offsets(w1c),
+            inner: AtomicRegisterFile::new(def, behavior)
+                .with_name("gpiob")
+                .with_w1c_offsets(w1c)
+                .with_exception(exc),
             state,
         }
     }

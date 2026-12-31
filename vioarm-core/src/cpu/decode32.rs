@@ -2677,6 +2677,10 @@ fn decode_vfp_mov64_ldm(hi: u16, lo: u16, w: u32) -> Option<Result<Inst32, Decod
     if hi & 0x0FE0 == 0x0C40 && lo & 0x0FD0 == 0x0A10 {
         let to_gp = (w >> 20) & 1 == 1;
         let vm = vm_sp(w);
+        if vm >= 31 {
+            // Two-single-register VMOV accesses Sm and S(m+1); S32 does not exist.
+            return Some(Err(err_for(hi)));
+        }
         return Some(Ok(Inst32::VfpMov64 {
             to_gp,
             vm,

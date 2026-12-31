@@ -792,9 +792,14 @@ impl Behavior for AdcBehavior {
             return u32::from((sr & ier & mask) != 0);
         }
         let cr1 = view.get(CR1);
-        // H7 uses IER at sr_off+4 with EOCIE at bit 2, while F1/F4 use CR1 at 0x04 with EOCIE at bit 5
-        let ier = view.get(self.config.sr_off + 4);
-        let eocie = (cr1 & EOCIE != 0) || (ier & (1 << 2) != 0);
+        // H7/F0 use IER at sr_off+4 (has_adrdy) with EOCIE at bit 2; F1/F4/L1 use CR1.EOCIE at bit 5
+        // (on F1/F4, bit 2 of offset 0x04 is CR1.AWDCH[2], not EOCIE).
+        let eocie = if self.config.has_adrdy {
+            let ier = view.get(self.config.sr_off + 4);
+            (cr1 & EOCIE != 0) || (ier & (1 << 2) != 0)
+        } else {
+            cr1 & EOCIE != 0
+        };
         u32::from(
             (sr & self.config.eoc_bit != 0 && eocie)
                 || (sr & JEOC != 0 && cr1 & JEOCIE != 0)
