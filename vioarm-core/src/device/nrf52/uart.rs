@@ -210,6 +210,15 @@ impl Peripheral for Nrf52Uart {
                         self.rx_armed = count < self.rxd_maxcnt;
                         if !self.rx_armed {
                             self.ev_endrx = 1;
+                            if (self.shorts & (1 << 5)) != 0 {
+                                // ENDRX_STARTRX
+                                self.rxd_amount = 0;
+                                self.rx_armed = true;
+                                self.ev_rxstarted = 1;
+                            } else if (self.shorts & (1 << 6)) != 0 {
+                                // ENDRX_STOPRX
+                                self.rx_armed = false;
+                            }
                         }
                     } else {
                         self.rx_armed = true;
@@ -296,6 +305,12 @@ impl Peripheral for Nrf52Uart {
             if self.rxd_amount >= self.rxd_maxcnt {
                 self.rx_armed = false;
                 self.ev_endrx = 1;
+                if (self.shorts & (1 << 5)) != 0 {
+                    // ENDRX_STARTRX
+                    self.rxd_amount = 0;
+                    self.rx_armed = true;
+                    self.ev_rxstarted = 1;
+                }
             }
         }
     }

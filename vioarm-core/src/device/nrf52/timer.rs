@@ -86,31 +86,27 @@ impl Nrf52Timer {
         let next = ((u64::from(prev).wrapping_add(steps)) % period) as u32;
         self.counter = next;
 
-        let mut order: [(u32, usize); 6] = core::array::from_fn(|i| {
+        let mut order: [(u64, usize); 6] = core::array::from_fn(|i| {
             let target = self.cc[i] & mask;
-            let dist = target.wrapping_sub(prev) & mask;
-            let sort_key = if dist == 0 && steps >= period { mask } else { dist };
-            (sort_key, i)
+            let raw = u64::from(target.wrapping_sub(prev) & mask);
+            let dist = if raw == 0 { period } else { raw };
+            (dist, i)
         });
         order.sort_by_key(|&(d, i)| (d, i));
         let mut effective_steps = steps;
         for (dist, i) in order {
-            let target = self.cc[i] & mask;
-            let raw_dist = target.wrapping_sub(prev) & mask;
-            if (raw_dist > 0 && u64::from(raw_dist) <= effective_steps)
-                || (effective_steps >= period)
-            {
+            if dist <= effective_steps {
                 self.ev_compare[i] = 1;
                 let clears = (self.shorts & (1u32 << i)) != 0;
                 let stops = (self.shorts & (1u32 << (i + 8))) != 0;
-                if clears {
-                    self.counter = 0;
-                }
                 if stops {
                     self.running = false;
-                }
-                if clears || stops {
-                    effective_steps = u64::from(dist);
+                    self.counter = if clears { 0 } else { self.cc[i] & mask };
+                    effective_steps = dist;
+                } else if clears {
+                    let rem = steps.saturating_sub(dist);
+                    self.counter = (rem % period) as u32;
+                    effective_steps = dist;
                 }
             }
         }

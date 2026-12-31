@@ -292,6 +292,8 @@ impl Peripheral for Xosc {
 impl InterruptSource for Xosc {}
 
 const ROSC_STATUS: u32 = 0x18;
+const ROSC_RANDOMBIT: u32 = 0x1C;
+const ROSC_LFSR_SEED: u32 = 0xA5A5_5A5A;
 
 /// RP2040 `ROSC` ring oscillator (`0x4006_0000`), stable on reset.
 #[derive(Debug)]
@@ -302,6 +304,8 @@ pub struct Rosc {
 #[derive(Debug)]
 struct RoscBehavior {
     status_off: u32,
+    randombit_off: u32,
+    lfsr: u32,
 }
 
 impl Behavior for RoscBehavior {
@@ -313,7 +317,19 @@ impl Behavior for RoscBehavior {
         if offset == self.status_off {
             return OSC_STATUS_STABLE | OSC_STATUS_ENABLED;
         }
+        if offset == self.randombit_off {
+            let mut x = self.lfsr;
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            self.lfsr = if x == 0 { ROSC_LFSR_SEED } else { x };
+            return self.lfsr & 1;
+        }
         value
+    }
+
+    fn reset(&mut self) {
+        self.lfsr = ROSC_LFSR_SEED;
     }
 }
 
@@ -327,8 +343,20 @@ impl Rosc {
             .iter()
             .find(|r| r.name == "STATUS")
             .map_or(ROSC_STATUS, |r| r.offset);
+        let randombit_off = def
+            .registers
+            .iter()
+            .find(|r| r.name == "RANDOMBIT")
+            .map_or(ROSC_RANDOMBIT, |r| r.offset);
         Self {
-            inner: AtomicRegisterFile::new(def, RoscBehavior { status_off }),
+            inner: AtomicRegisterFile::new(
+                def,
+                RoscBehavior {
+                    status_off,
+                    randombit_off,
+                    lfsr: ROSC_LFSR_SEED,
+                },
+            ),
         }
     }
 }

@@ -72,8 +72,11 @@ impl Ra4m1Dmac {
         let md = (c.dmtmd >> 14) & 3; // 0=Normal, 1=Repeat, 2=Block
         let dmcral = c.dmcra & 0xFFFF;
         let dmcrah = (c.dmcra >> 16) & 0x3FF;
-        let block_len = if md != 0 && dmcral == 0 && dmcrah > 0 {
-            dmcrah
+        let free_running = md == 0 && dmcral == 0;
+        let block_len = if free_running {
+            1
+        } else if md != 0 && dmcral == 0 {
+            if dmcrah > 0 { dmcrah } else { 1024 }
         } else {
             dmcral
         }
@@ -114,23 +117,25 @@ impl Ra4m1Dmac {
             }
         }
         drop(mb);
-        c.dmcra &= !0xFFFF;
-        if md != 0 {
-            if dmcrah > 0 {
-                c.dmcra |= dmcrah;
-            }
-            c.dmcrb = c.dmcrb.saturating_sub(repeats as u16);
-        }
         if (c.dmreq & (1 << 4)) == 0 {
             c.dmreq &= !1; // CLRS == 0: auto-clear SWREQ
         }
-        c.dmcnt &= !1;
-        c.dmsts |= 1 << 4; // DTIF
-        if (c.dmint & (1 << 4)) != 0 {
-            self.icu
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .raise_event(ELC_DMAC0_INT + idx as u8);
+        if !free_running {
+            c.dmcra &= !0xFFFF;
+            if md != 0 {
+                if dmcrah > 0 {
+                    c.dmcra |= dmcrah;
+                }
+                c.dmcrb = c.dmcrb.saturating_sub(repeats as u16);
+            }
+            c.dmcnt &= !1;
+            c.dmsts |= 1 << 4; // DTIF
+            if (c.dmint & (1 << 4)) != 0 {
+                self.icu
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .raise_event(ELC_DMAC0_INT + idx as u8);
+            }
         }
     }
 }

@@ -64,6 +64,8 @@ pub struct Nrf52Pwm {
     psel_out: [u32; 4],
     /// Raw 16-bit compare entries (bit 15 = polarity: 0=falling, 1=rising).
     compare: [u16; 4],
+    /// Staging buffer for incoming EasyDMA halfwords so Grouped mode does not clobber `compare[1]`.
+    dma_raw: [u16; 4],
     running: bool,
     counter: u32,
     counting_down: bool,
@@ -104,6 +106,7 @@ impl Nrf52Pwm {
             seq_cnt: [0; 2],
             psel_out: [0xFFFF_FFFF; 4],
             compare: [0; 4],
+            dma_raw: [0; 4],
             running: false,
             counter: 0,
             counting_down: false,
@@ -233,21 +236,26 @@ impl Peripheral for Nrf52Pwm {
             let rel = (off - DMA_CMP_BASE) as usize;
             let idx = rel / 2;
             if (rel & 1) == 0 {
-                self.compare[idx] = (self.compare[idx] & 0xFF00) | u16::from(val);
+                self.dma_raw[idx] = (self.dma_raw[idx] & 0xFF00) | u16::from(val);
             } else {
-                self.compare[idx] = (self.compare[idx] & 0x00FF) | (u16::from(val) << 8);
+                self.dma_raw[idx] = (self.dma_raw[idx] & 0x00FF) | (u16::from(val) << 8);
+                let v = self.dma_raw[idx];
                 let load_mode = self.decoder & 3;
-                if load_mode == 0 && idx == 0 {
-                    let v = self.compare[0];
-                    self.compare = [v; 4];
-                } else if load_mode == 1 && idx == 0 {
-                    self.compare[1] = self.compare[0];
-                } else if load_mode == 1 && idx == 1 {
-                    self.compare[2] = self.compare[1];
-                    self.compare[3] = self.compare[1];
-                } else if load_mode == 3 && idx == 3 {
-                    // WaveForm mode: 4th halfword sets COUNTERTOP (ch 0..2 are compare values)
-                    self.countertop = u32::from(self.compare[3]) & 0x7FFF;
+                match (load_mode, idx) {
+                    (0, 0) => self.compare = [v; 4],
+                    (1, 0) => {
+                        self.compare[0] = v;
+                        self.compare[1] = v;
+                    }
+                    (1, 1) => {
+                        self.compare[2] = v;
+                        self.compare[3] = v;
+                    }
+                    (3, 3) => {
+                        // WaveForm mode: 4th halfword sets COUNTERTOP (ch 0..2 are compare values)
+                        self.countertop = u32::from(v) & 0x7FFF;
+                    }
+                    _ => self.compare[idx] = v,
                 }
                 self.update_pins();
             }
@@ -373,6 +381,7 @@ impl Peripheral for Nrf52Pwm {
         self.seq_cnt = [0; 2];
         self.psel_out = [0xFFFF_FFFF; 4];
         self.compare = [0; 4];
+        self.dma_raw = [0; 4];
         self.running = false;
         self.counter = 0;
         self.counting_down = false;

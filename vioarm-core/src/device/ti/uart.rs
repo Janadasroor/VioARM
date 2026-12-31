@@ -167,11 +167,17 @@ impl UartBehavior {
     }
 
     fn rx_trigger(&self, view: &Registers<&mut [u32]>) -> usize {
+        if view.get(LCRH_OFF) & LCRH_FEN == 0 {
+            return 1;
+        }
         let sel = ((view.get(IFLS_OFF) >> 3) & 0x07) as usize;
         RX_TRIGGER.get(sel).copied().unwrap_or(FIFO_DEPTH)
     }
 
     fn tx_trigger(&self, view: &Registers<&mut [u32]>) -> usize {
+        if view.get(LCRH_OFF) & LCRH_FEN == 0 {
+            return 0;
+        }
         let sel = (view.get(IFLS_OFF) & 0x07) as usize;
         TX_TRIGGER.get(sel).copied().unwrap_or(0)
     }

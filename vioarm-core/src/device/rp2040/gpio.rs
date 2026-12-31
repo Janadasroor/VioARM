@@ -70,8 +70,10 @@ pub struct Rp2040GpioState {
     pub oeover: [u8; NUM_GPIOS],
     /// Per-pin `INOVER` (`GPIO{n}_CTRL[17:16]`): 0=norm, 1=inv, 2=low, 3=high.
     pub inover: [u8; NUM_GPIOS],
-    /// Per-pin `PADS_BANK0.GPIO{n}` control word, reset to `0x56`.
+    /// Per-pin `PADS_BANK0.GPIO{n}` control word (`0x56` on RP2040, `0x116` on RP2350).
     pub pad_ctrl: [u32; NUM_GPIOS],
+    /// Power-on reset value for `pad_ctrl` (`0x56` on RP2040, `0x116` on RP2350).
+    pub pad_reset: u32,
     /// Raw interrupt latches (`INTR0..3`), 4 bits per GPIO:
     /// `[0]=LEVEL_LOW, [1]=LEVEL_HIGH, [2]=EDGE_LOW, [3]=EDGE_HIGH`.
     pub intr: [u32; 4],
@@ -109,6 +111,7 @@ impl Rp2040GpioState {
             oeover: [0; NUM_GPIOS],
             inover: [0; NUM_GPIOS],
             pad_ctrl: [PAD_RESET; NUM_GPIOS],
+            pad_reset: PAD_RESET,
             intr: [0; 4],
             inte: [0; 4],
             intf: [0; 4],
@@ -124,7 +127,10 @@ impl Rp2040GpioState {
 
     /// Reset all GPIO state back to power-on defaults.
     pub fn reset(&mut self) {
+        let pad_reset = self.pad_reset;
         *self = Self::new();
+        self.pad_reset = pad_reset;
+        self.pad_ctrl = [pad_reset; NUM_GPIOS];
     }
 
     fn apply_override(val: bool, over: u8) -> bool {
@@ -1104,6 +1110,16 @@ impl PadsBank0 {
     #[must_use]
     pub fn for_device<D: Device>(state: Arc<Mutex<Rp2040GpioState>>) -> Self {
         let def = D::peripheral("PADS_BANK0").expect("RP2040 PADS_BANK0 missing in SVD");
+        let pad_reset = def
+            .registers
+            .iter()
+            .find(|r| r.offset == 0x04)
+            .map_or(PAD_RESET, |r| if r.reset != 0 { r.reset } else { PAD_RESET });
+        {
+            let mut st = state.lock().unwrap();
+            st.pad_reset = pad_reset;
+            st.pad_ctrl = [pad_reset; NUM_GPIOS];
+        }
         Self {
             inner: AtomicRegisterFile::new(def, PadsBank0Behavior { state }),
         }

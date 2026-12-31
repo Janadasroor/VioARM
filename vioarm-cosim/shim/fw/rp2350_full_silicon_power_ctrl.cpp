@@ -225,7 +225,7 @@ int main() {
     // 3. ROSC hardware entropy seed
     uint32_t entropy = 0u;
     for (int i = 0; i < 16; ++i) {
-        entropy = (entropy << 1) | (reg32(ROSC_BASE + 0x1Cu) & 1u);
+        entropy = (entropy << 1) | (reg32(ROSC_BASE + 0x20u) & 1u);
     }
 
     // 4. DWT CYCCNT + SysTick (1 kHz @ 150 MHz)

@@ -59,7 +59,10 @@ const BKE: u32 = 1 << 12;
 
 /// `CEN` bit in `CR1`.
 const CEN: u32 = 1 << 0;
+const UDIS: u32 = 1 << 1;
 const OPM: u32 = 1 << 3;
+const DIR: u32 = 1 << 4;
+const CMS_MASK: u32 = 0x3 << 5;
 /// `UIF` bit in `SR` / `UG` bit in `EGR` / `UIE` bit in `DIER`.
 const UIF: u32 = 1 << 0;
 const UIE: u32 = 1 << 0;
@@ -153,10 +156,36 @@ impl TimerBehavior {
     /// One external-clock step: advance `CNT` past `ARR` into an update
     /// event (shared by the prescaler path and the bus edge path).
     fn step_count(&mut self, view: &mut Registers<&mut [u32]>) {
+        let cr1 = view.get(CR1);
         let arr = view.get(ARR) & self.width_mask;
         let cnt = view.get(CNT) & self.width_mask;
-        let overflow = cnt >= arr;
-        let next = if overflow { 0 } else { cnt + 1 };
+        let cms = (cr1 & CMS_MASK) >> 5;
+        let down = cr1 & DIR != 0;
+        let (next, overflow) = if cms != 0 {
+            if !down {
+                if cnt >= arr {
+                    view.set(CR1, cr1 | DIR);
+                    (arr.saturating_sub(1), true)
+                } else {
+                    (cnt + 1, false)
+                }
+            } else if cnt == 0 {
+                view.set(CR1, cr1 & !DIR);
+                (if arr > 0 { 1 } else { 0 }, true)
+            } else {
+                (cnt - 1, false)
+            }
+        } else if down {
+            if cnt == 0 {
+                (arr, true)
+            } else {
+                (cnt - 1, false)
+            }
+        } else if cnt >= arr {
+            (0, true)
+        } else {
+            (cnt + 1, false)
+        };
         if overflow {
             let fire_update = if let Some(rcr) = view.try_get(RCR) {
                 if self.rep_cnt > 0 {
@@ -169,7 +198,7 @@ impl TimerBehavior {
             } else {
                 true
             };
-            if fire_update {
+            if fire_update && view.get(CR1) & UDIS == 0 {
                 view.set(SR, view.get(SR) | UIF);
                 if view.get(CR1) & OPM != 0 {
                     view.set(CR1, view.get(CR1) & !CEN);
@@ -435,12 +464,19 @@ impl TimerBehavior {
         if ccer & en_bit == 0 {
             return;
         }
+        let pol_bit = match ch {
+            0 => 1u32 << 1,
+            1 => 1u32 << 5,
+            2 => 1u32 << 9,
+            _ => 1u32 << 13,
+        };
+        let active_low = ccer & pol_bit != 0;
         let ccr_masked = ccr & self.width_mask;
         // For PWM modes we update output every tick, otherwise on match.
         match ocm {
             6 => {
                 // PWM1: active while CNT < CCR
-                self.output[ch] = next < ccr_masked;
+                self.output[ch] = (next < ccr_masked) ^ active_low;
                 if next == ccr_masked {
                     // Also set flag on match for interrupt.
                     let flag = match ch {
@@ -454,7 +490,7 @@ impl TimerBehavior {
             }
             7 => {
                 // PWM2: inactive while CNT < CCR (inverted)
-                self.output[ch] = next >= ccr_masked;
+                self.output[ch] = (next >= ccr_masked) ^ active_low;
                 if next == ccr_masked {
                     let flag = match ch {
                         0 => CC1IF,
@@ -480,7 +516,7 @@ impl TimerBehavior {
             1 => {
                 // Active on match
                 if next == ccr_masked {
-                    self.output[ch] = true;
+                    self.output[ch] = !active_low;
                     let flag = match ch {
                         0 => CC1IF,
                         1 => CC2IF,
@@ -493,7 +529,7 @@ impl TimerBehavior {
             2 => {
                 // Inactive on match
                 if next == ccr_masked {
-                    self.output[ch] = false;
+                    self.output[ch] = active_low;
                     let flag = match ch {
                         0 => CC1IF,
                         1 => CC2IF,
@@ -577,11 +613,8 @@ impl Behavior for TimerBehavior {
                 if cr1 & ((1 << 2) | (1 << 1)) == 0 {
                     view.set(SR, view.get(SR) | UIF);
                 }
-                // OPM: if set, UG also clears CEN? On silicon update event
-                // clears CEN when OPM=1. For UG we also handle.
-                if view.get(CR1) & OPM != 0 {
-                    view.set(CR1, view.get(CR1) & !CEN);
-                }
+                // RM0008 §15.3.10: software EGR.UG does not clear CR1.CEN in OPM;
+                // only counter overflow/underflow stops a one-pulse timer.
                 if view.get(DIER) & UDE != 0 {
                     if let Some((reqs, ctrl, ch)) = self.dma_update.as_ref() {
                         let reqs = Arc::clone(reqs);
@@ -642,6 +675,12 @@ impl Behavior for TimerBehavior {
                     }
                 }
             }
+        }
+        if offset == SR {
+            // STM32 TIMx_SR is rc_w0: writing 0 clears a flag, writing 1 leaves it unchanged.
+            let old = view.get(SR);
+            let merged = view.merged(SR, val, shift);
+            return old & merged;
         }
         let word = view.merged(offset, val, shift);
         match offset {

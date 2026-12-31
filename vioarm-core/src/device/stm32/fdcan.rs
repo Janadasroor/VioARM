@@ -306,9 +306,11 @@ struct FdcanBehavior {
     filters_outstanding: bool,
     /// Received frames awaiting FIFO insertion.
     rx_queue: VecDeque<CanFrame>,
-    /// RX FIFO0/1 contents.
+    /// RX FIFO0/1 contents and monotonic put counters for ring indexing.
     fifo0: VecDeque<CanFrame>,
     fifo1: VecDeque<CanFrame>,
+    put0: u32,
+    put1: u32,
     mailbox: Option<Arc<Mutex<FdcanMailbox>>>,
     /// Transmit error counter (bus-off at 256; `ECR` shows it capped).
     tec: u16,
@@ -474,6 +476,14 @@ impl FdcanBehavior {
             }
             fifo.pop_front();
         }
+        let put = if fifo_no == 0 {
+            &mut self.put0
+        } else {
+            &mut self.put1
+        };
+        let idx = (*put as usize) % size;
+        *put = put.wrapping_add(1);
+        let put_now = *put;
         let elen = 8 + Self::data_bytes(view, false, fifo_no);
         let mut bytes = Vec::with_capacity(elen);
         bytes.extend_from_slice(
@@ -492,49 +502,65 @@ impl FdcanBehavior {
             mb.lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .writes
-                .push((base.wrapping_add(fifo.len() as u32 * elen as u32), bytes));
+                .push((base.wrapping_add(idx as u32 * elen as u32), bytes));
         }
         fifo.push_back(frame);
-        Self::write_fifo_status(view, s_off, fifo.len(), size);
+        Self::write_fifo_status(view, s_off, fifo.len(), put_now, size);
         Self::raise_ir(view, if fifo_no == 0 { IR_RF0N } else { IR_RF1N });
         if watermark > 0 && fifo.len() >= watermark {
             Self::raise_ir(view, if fifo_no == 0 { IR_RF0W } else { IR_RF1W });
         }
     }
 
-    /// Rewrite an `RxFnS` word from FIFO state: fill count and put index;
+    /// Rewrite an `RxFnS` word from FIFO state: fill count, get index, and put index;
     /// the full flag recomputes, the lost flag sticks until acknowledged.
-    fn write_fifo_status(view: &mut Registers<&mut [u32]>, s_off: u32, fill: usize, size: usize) {
+    fn write_fifo_status(
+        view: &mut Registers<&mut [u32]>,
+        s_off: u32,
+        fill: usize,
+        put: u32,
+        size: usize,
+    ) {
         let mut s = view.get(s_off) & !(0x007F_FFFF | F0F);
+        let get_idx = if size > 0 {
+            (put as usize).wrapping_sub(fill) % size
+        } else {
+            0
+        };
+        let put_idx = if size > 0 { (put as usize) % size } else { 0 };
         s |= (fill.min(0x7F)) as u32;
-        s |= ((fill.min(size).min(0x7F)) as u32) << 16;
+        s |= ((get_idx.min(0x3F)) as u32) << 8;
+        s |= ((put_idx.min(0x3F)) as u32) << 16;
         if fill >= size && size > 0 {
             s |= F0F;
         }
         view.set(s_off, s);
     }
 
-    /// Drain one RXFIFO acknowledge: drop `n` frames from the front and clear
-    /// the lost flag.
-    fn acknowledge_fifo(&mut self, view: &mut Registers<&mut [u32]>, fifo_no: u32, n: usize) {
+    /// Drain one RXFIFO acknowledge by index `ack_idx` (`F0AI`/`F1AI`): pop
+    /// from `get_idx` through `ack_idx` inclusive and clear the lost flag.
+    fn acknowledge_fifo(&mut self, view: &mut Registers<&mut [u32]>, fifo_no: u32, ack_idx: usize) {
         let (c_off, s_off) = if fifo_no == 0 {
             (RXF0C, RXF0S)
         } else {
             (RXF1C, RXF1S)
         };
         let (size, _, _, _) = self.fifo_cfg(view.get(c_off));
+        let put = if fifo_no == 0 { self.put0 } else { self.put1 };
         let fifo = if fifo_no == 0 {
             &mut self.fifo0
         } else {
             &mut self.fifo1
         };
-        for _ in 0..n {
-            if fifo.pop_front().is_none() {
-                break;
+        if size > 0 && !fifo.is_empty() {
+            let get_idx = (put as usize).wrapping_sub(fifo.len()) % size;
+            let count = ((ack_idx % size) + size - get_idx) % size + 1;
+            for _ in 0..count.min(fifo.len()) {
+                fifo.pop_front();
             }
         }
         view.set(s_off, view.get(s_off) & !F0LOST);
-        Self::write_fifo_status(view, s_off, fifo.len(), size);
+        Self::write_fifo_status(view, s_off, fifo.len(), put, size);
     }
 
     /// Update `TXFQS`/`TXBRP` from request/complete state.
@@ -704,11 +730,11 @@ impl Behavior for FdcanBehavior {
                 0
             }
             RXF0A => {
-                self.acknowledge_fifo(view, 0, (word & 0x7) as usize);
+                self.acknowledge_fifo(view, 0, (word & 0x3F) as usize);
                 0
             }
             RXF1A => {
-                self.acknowledge_fifo(view, 1, (word & 0x7) as usize);
+                self.acknowledge_fifo(view, 1, (word & 0x3F) as usize);
                 0
             }
             SIDFC | TXBC | RXF0C | RXF1C | TXESC | RXESC | GFC | TXEFC => {
