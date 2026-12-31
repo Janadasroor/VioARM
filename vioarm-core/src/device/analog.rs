@@ -173,6 +173,12 @@ impl AnalogBusState {
         guard.mv = None;
         guard.external_adc_lockout = true;
     }
+
+    /// Re-enable internal analog bus driving (clears SPICE external ADC lockout).
+    pub fn clear_external_adc_lockout(bus: &Arc<Mutex<Self>>) {
+        let mut guard = bus.lock().unwrap_or_else(|poison| poison.into_inner());
+        guard.external_adc_lockout = false;
+    }
 }
 
 /// A virtual analog pin: millivolt staging/transmit on one side, last-

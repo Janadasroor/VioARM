@@ -531,6 +531,7 @@ impl<M: Bus> SystemMemory<M> {
         if let Some(latch) = &self.watchdog {
             *latch.lock().unwrap_or_else(|e| e.into_inner()) = false;
         }
+        AnalogBusState::reset(&self.analog);
         if let Some(mb) = &self.dma_mailbox {
             mb.lock().unwrap_or_else(|e| e.into_inner()).clear();
         }
