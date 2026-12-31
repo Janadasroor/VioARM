@@ -1246,7 +1246,9 @@ fn bump_if_code(ops: &mut A) {
     let tlb = tlb_off();
     let epoch = epoch_off();
     let code = super::tlb::TLB_CODE as i8;
-    let bump = ops.new_dynamic_label();
+    let vperms = (super::tlb::TLB_VICTIM_OFF + 4) as i32;
+    let do_bump = ops.new_dynamic_label();
+    let done = ops.new_dynamic_label();
     dynasm!(ops
         ; .arch x64
         ; mov edx, r10d
@@ -1256,11 +1258,14 @@ fn bump_if_code(ops: &mut A) {
         ; mov rsi, [rsp]
         ; mov rsi, [rsi + tlb]
         ; test BYTE [rsi + rdx + 4], code
-        ; jz =>bump
+        ; jnz =>do_bump
+        ; test BYTE [rsi + vperms], code
+        ; jz =>done
+        ; =>do_bump
         ; mov rdi, [rsp]
         ; mov rdi, [rdi + epoch]
         ; inc QWORD [rdi]
-        ; =>bump
+        ; =>done
     );
 }
 

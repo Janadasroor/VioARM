@@ -264,6 +264,10 @@ impl Machine<BoardMemory> {
         self.core.event = get_u32(buf, 112) != 0;
         self.core.cycles = get_u64(buf, 116);
         self.core.cyccnt = get_u64(buf, 124);
+        self.core.just_returned = false;
+        self.core.clear_decode_cache();
+        self.fast_debt = 0;
+        self.fast_countdown = 0;
         for (i, byte) in buf[SNAPSHOT_HEADER_LEN..SNAPSHOT_LEN].iter().enumerate() {
             #[allow(clippy::cast_possible_truncation)]
             let addr = SNAPSHOT_RAM_BASE.wrapping_add(i as u32);

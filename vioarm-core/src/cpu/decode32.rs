@@ -2034,7 +2034,7 @@ const fn decode_tbranch(hi: u16, lo: u16) -> Option<Result<Inst32, DecodeError>>
     let half = match lo & 0xFFF0 {
         0xF000 => false,
         0xF010 => true,
-        _ => return Some(Err(err_for(hi))),
+        _ => return None,
     };
     let rm = (lo & 0xF) as u8;
     Some(Ok(Inst32::TblBranch { rn, rm, half }))

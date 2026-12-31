@@ -53,9 +53,9 @@ pub struct Machine<M: PeripheralBus> {
     /// See [`Machine::set_fast_quantum`].
     fast_quantum: u64,
     /// Steps remaining until the next boundary.
-    fast_countdown: u64,
+    pub(crate) fast_countdown: u64,
     /// Device cycles owed by retired instructions, flushed on boundaries.
-    fast_debt: u64,
+    pub(crate) fast_debt: u64,
     /// Last-retired-instruction ring (observe-only host triage aid; never
     /// influences execution, so reruns stay byte-identical).
     retired: VecDeque<Retired>,
@@ -961,8 +961,11 @@ impl Machine<BoardMemory> {
                 // STM32 ADC drive_inputs encodes bits 20:16 as `channel + 1`
                 // (0 = broadcast to all channels), whereas TI ADC uses 0-based
                 // channel numbers in bits 23:16.
+                if is_stm32_adc && channel > 17 {
+                    continue;
+                }
                 let ch_field = if is_stm32_adc {
-                    u32::from(channel).saturating_add(1)
+                    (u32::from(channel) + 1) & 0x1F
                 } else {
                     u32::from(channel)
                 };

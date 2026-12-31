@@ -68,6 +68,7 @@ const _: () = assert!(core::mem::size_of::<TlbEntry>() == 16);
 
 /// Direct-mapped guest-page translation cache, boxed by the runner for a
 /// stable address across calls.
+#[repr(C)]
 #[derive(Clone, Debug)]
 pub struct Tlb {
     /// Entries indexed by `vpn & TLB_MASK`.
@@ -114,6 +115,9 @@ impl Tlb {
         let e = &mut self.entries[(vpn & TLB_MASK) as usize];
         if e.tag >> 1 == vpn {
             e.perms |= TLB_CODE;
+        }
+        if self.victim.tag >> 1 == vpn {
+            self.victim.perms |= TLB_CODE;
         }
     }
 }

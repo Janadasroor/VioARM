@@ -612,6 +612,11 @@ impl Scb {
         self.nmi_pending
     }
 
+    /// Clear `ICSR.NMIPENDSET` when exception 2 (NMI) is taken.
+    pub fn acknowledge_nmi(&mut self) {
+        self.nmi_pending = false;
+    }
+
     /// Whether `SHCSR.SVCALLPENDED` is set: an SVC is pending and should be
     /// taken by the interrupt controller.
     #[must_use]

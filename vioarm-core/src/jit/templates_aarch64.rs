@@ -1112,7 +1112,9 @@ fn bump_if_code(ops: &mut A) {
     let tlb = tlb_off();
     let epoch = epoch_off();
     let code = super::tlb::TLB_CODE;
-    let bump = ops.new_dynamic_label();
+    let vperms = super::tlb::TLB_VICTIM_OFF + 4;
+    let do_bump = ops.new_dynamic_label();
+    let done = ops.new_dynamic_label();
     dynasm!(ops
         ; .arch aarch64
         ; lsr w9, w1, #12
@@ -1123,13 +1125,17 @@ fn bump_if_code(ops: &mut A) {
         ; add x9, x10, x9
         ; ldrb w9, [x9, #4]
         ; tst w9, code
-        ; b.eq =>bump
+        ; b.ne =>do_bump
+        ; ldrb w9, [x10, vperms]
+        ; tst w9, code
+        ; b.eq =>done
+        ; =>do_bump
         ; ldr x9, [sp, #48]
         ; ldr x9, [x9, epoch]
         ; ldr x10, [x9]
         ; add x10, x10, #1
         ; str x10, [x9]
-        ; =>bump
+        ; =>done
     );
 }
 

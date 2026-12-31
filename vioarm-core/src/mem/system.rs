@@ -510,6 +510,7 @@ impl<M: Bus> SystemMemory<M> {
         self.active.fill(0);
         self.active_stack.clear();
         self.scb.reset();
+        self.config_epoch = self.config_epoch.wrapping_add(1);
         self.itm.reset();
         // Fractional timer phases are simulation bookkeeping, not silicon
         // state, but they restart with the clocks (the `RCC` device resets
@@ -940,6 +941,11 @@ impl<M: Bus> SystemMemory<M> {
         basepri: u8,
         current_ipsr: u8,
     ) -> Option<u8> {
+        // NMI (exception 2, fixed priority -2) escapes PRIMASK/FAULTMASK/BASEPRI
+        // and preempts every configurable exception, but cannot preempt itself.
+        if self.scb.nmi_pending() && current_ipsr != 2 {
+            return Some(2);
+        }
         // PRIMASK and FAULTMASK block every configurable-priority exception we
         // model (only faults escape them).
         if primask || faultmask {
@@ -1031,6 +1037,7 @@ impl<M: Bus> SystemMemory<M> {
     fn consume_exception(&mut self, n: u8) {
         self.active_stack.push(n);
         match n {
+            2 => self.scb.acknowledge_nmi(),
             4 => self.scb.acknowledge_memfault(),
             5 => self.scb.acknowledge_busfault(),
             6 => self.scb.acknowledge_usage_fault(),
