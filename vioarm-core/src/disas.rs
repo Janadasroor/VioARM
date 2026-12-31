@@ -745,18 +745,29 @@ pub fn fmt32(inst: &Inst32, pc: u32) -> String {
             }
         }
         Inst32::DualMul { op, rd, rn, rm, ra } => {
-            let name = format!("{op:?}").to_lowercase();
             let (rd_s, rn_s, rm_s, ra_s) = (reg_name(rd), reg_name(rn), reg_name(rm), reg_name(ra));
-            // Only the rounding `SMMUL` family takes no accumulator; every
-            // other dual form reads `ra` (accumulator or RdLo).
-            if matches!(
-                op,
-                DualMulOp::Smmla | DualMulOp::Smmlar | DualMulOp::Smmls | DualMulOp::Smmlsr
-            ) {
-                format!("{name} {rd_s}, {rn_s}, {rm_s}")
-            } else {
-                format!("{name} {rd_s}, {rn_s}, {rm_s}, {ra_s}")
+            if ra == 15 {
+                let short = match op {
+                    DualMulOp::Smmla => "smmul",
+                    DualMulOp::Smmlar => "smmulr",
+                    DualMulOp::Smlad => "smuad",
+                    DualMulOp::Smladx => "smuadx",
+                    DualMulOp::Smlsd => "smusd",
+                    DualMulOp::Smlsdx => "smusdx",
+                    DualMulOp::Smlabb => "smulbb",
+                    DualMulOp::Smlabt => "smulbt",
+                    DualMulOp::Smlatb => "smultb",
+                    DualMulOp::Smlatt => "smultt",
+                    DualMulOp::Smlawb => "smulwb",
+                    DualMulOp::Smlawt => "smulwt",
+                    _ => "",
+                };
+                if !short.is_empty() {
+                    return format!("{short} {rd_s}, {rn_s}, {rm_s}");
+                }
             }
+            let name = format!("{op:?}").to_lowercase();
+            format!("{name} {rd_s}, {rn_s}, {rm_s}, {ra_s}")
         }
         Inst32::Unary { op, rd, rm } => {
             let name = match op {
@@ -887,9 +898,9 @@ pub fn fmt32(inst: &Inst32, pc: u32) -> String {
             } else {
                 format!(", ror #{}", rot * 8)
             };
-            // `rn == 15` selects the two-operand `SXTH`-style fold.
-            if rn == 15 && rot == 0 {
-                let short = name.trim_end_matches("a").trim_end_matches("16");
+            // `rn == 15` selects the two-operand `SXTH`/`SXTB`/`SXTB16`/`UXT*` fold.
+            if rn == 15 {
+                let short = name.replacen("ta", "t", 1);
                 format!("{short} {}, {}{rot_s}", reg_name(rd), reg_name(rm))
             } else {
                 format!(
@@ -1082,7 +1093,7 @@ pub fn fmt32(inst: &Inst32, pc: u32) -> String {
         } => {
             let last = vd + n - 1;
             let list = format!("{{s{vd}-s{last}}}");
-            if rn == 15 {
+            if rn == 13 && writeback && (is_load != dec_before) {
                 let op = if is_load { "vpop" } else { "vpush" };
                 return format!("{op} {list}");
             }
@@ -1105,7 +1116,7 @@ pub fn fmt32(inst: &Inst32, pc: u32) -> String {
         } => {
             let last = vd + n - 1;
             let list = format!("{{d{vd}-d{last}}}");
-            if rn == 15 {
+            if rn == 13 && writeback && (is_load != dec_before) {
                 let op = if is_load { "vpop" } else { "vpush" };
                 return format!("{op} {list}");
             }

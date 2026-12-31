@@ -442,9 +442,20 @@ class ReplInterpreter {
                 Value r = parse_bitor();
                 bool flt = l.is_float() || r.is_float();
                 float lf = l.as_float(), rf = r.as_float();
+                bool eq_val = false;
+                if (l.kind == Value::None || r.kind == Value::None) {
+                    eq_val = (l.kind == Value::None && r.kind == Value::None);
+                } else if (l.kind == Value::Str || r.kind == Value::Str) {
+                    eq_val = (l.kind == Value::Str && r.kind == Value::Str && l.s.len == r.s.len);
+                    for (size_t k = 0; eq_val && k < l.s.len; ++k) {
+                        if (l.s.ptr[k] != r.s.ptr[k]) eq_val = false;
+                    }
+                } else {
+                    eq_val = flt ? (lf == rf) : (l.i == r.i);
+                }
                 bool res = false;
-                if (op == TokKind::EqEq)  res = flt ? (lf == rf) : (l.i == r.i);
-                if (op == TokKind::NotEq) res = flt ? (lf != rf) : (l.i != r.i);
+                if (op == TokKind::EqEq)  res = eq_val;
+                if (op == TokKind::NotEq) res = !eq_val;
                 if (op == TokKind::Lt)    res = flt ? (lf <  rf) : (l.i <  r.i);
                 if (op == TokKind::Le)    res = flt ? (lf <= rf) : (l.i <= r.i);
                 if (op == TokKind::Gt)    res = flt ? (lf >  rf) : (l.i >  r.i);
@@ -489,7 +500,8 @@ class ReplInterpreter {
                     v = Value::from_float(op == TokKind::Plus ? (v.as_float() + r.as_float())
                                                               : (v.as_float() - r.as_float()));
                 } else {
-                    v = Value::from_int(op == TokKind::Plus ? (v.i + r.i) : (v.i - r.i));
+                    uint32_t lu = static_cast<uint32_t>(v.i), ru = static_cast<uint32_t>(r.i);
+                    v = Value::from_int(static_cast<int32_t>(op == TokKind::Plus ? (lu + ru) : (lu - ru)));
                 }
             }
             return v;
@@ -505,13 +517,23 @@ class ReplInterpreter {
                     v = Value::from_float(d != 0.0f ? (v.as_float() / d) : 0.0f);
                 } else if (v.is_float() || r.is_float()) {
                     float lf = v.as_float(), rf = r.as_float();
-                    v = Value::from_float(op == TokKind::Star ? (lf * rf) : (rf != 0.0f ? (lf / rf) : 0.0f));
+                    if (op == TokKind::Star) {
+                        v = Value::from_float(lf * rf);
+                    } else if (rf == 0.0f) {
+                        v = Value::from_float(0.0f);
+                    } else {
+                        float qf = lf / rf;
+                        int32_t qi = static_cast<int32_t>(qf);
+                        if (static_cast<float>(qi) > qf) --qi;
+                        float fl = static_cast<float>(qi);
+                        v = Value::from_float(op == TokKind::SlashSlash ? fl : (lf - fl * rf));
+                    }
                 } else if (op == TokKind::Star) {
-                    v = Value::from_int(v.i * r.i);
+                    v = Value::from_int(static_cast<int32_t>(static_cast<uint32_t>(v.i) * static_cast<uint32_t>(r.i)));
                 } else if (op == TokKind::SlashSlash) {
-                    v = Value::from_int(r.i ? (v.i / r.i) : 0);
+                    v = Value::from_int((r.i == 0 || (v.i == (-2147483647 - 1) && r.i == -1)) ? 0 : (v.i / r.i));
                 } else {
-                    v = Value::from_int(r.i ? (v.i % r.i) : 0);
+                    v = Value::from_int((r.i == 0 || (v.i == (-2147483647 - 1) && r.i == -1)) ? 0 : (v.i % r.i));
                 }
             }
             return v;
@@ -519,7 +541,8 @@ class ReplInterpreter {
         Value parse_unary() {
             if (cur.kind == TokKind::Minus) {
                 bump(); Value v = parse_unary();
-                return v.is_float() ? Value::from_float(-v.f) : Value::from_int(-v.i);
+                return v.is_float() ? Value::from_float(-v.f)
+                                    : Value::from_int(static_cast<int32_t>(0u - static_cast<uint32_t>(v.i)));
             }
             if (cur.kind == TokKind::Plus) { bump(); return parse_unary(); }
             return parse_primary();
@@ -547,6 +570,7 @@ class ReplInterpreter {
                         Value a = parse_expr();
                         if (nargs < 6) args[nargs++] = a;
                         if (cur.kind == TokKind::Comma) bump();
+                        else if (cur.kind != TokKind::RParen) break;
                     }
                     if (cur.kind == TokKind::RParen) bump();
                     return vm.call_builtin(id, args, nargs);
@@ -673,7 +697,8 @@ class ReplInterpreter {
                 while (p < end && *p != '(') ++p;
                 if (p < end) ++p;
                 const char *rp = end;
-                while (rp > p && *rp != ')') --rp;
+                while (rp > p && rp[-1] != ')') --rp;
+                if (rp > p) --rp;
                 const char *comma = p;
                 while (comma < rp && *comma != ',') ++comma;
                 int32_t start = 0, stop = 0;

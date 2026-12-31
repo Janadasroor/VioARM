@@ -423,6 +423,12 @@ impl VioArmHandle {
         }
     }
 
+    /// Clear stashed channel bytes and reset the UART console bridge on firmware reload.
+    pub fn reset_io_state(&mut self) {
+        self.drain_stash.clear();
+        self.uart_bridge = UartConsoleBridge::from_env();
+    }
+
     /// Mark callback entry/exit (always paired, never observed by hosts).
     pub fn set_in_callback(&self, active: bool) {
         self.in_callback.store(active, Ordering::SeqCst);

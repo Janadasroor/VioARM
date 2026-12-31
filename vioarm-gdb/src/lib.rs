@@ -473,6 +473,7 @@ impl<'a, M: PeripheralBus> Session<'a, M> {
         if len != 2 {
             return Outcome::Reply(String::new());
         }
+        let addr = addr & !1;
         if req.starts_with('Z') {
             self.insert_breakpoint(addr)
         } else {
@@ -554,6 +555,9 @@ impl<'a, M: PeripheralBus> Session<'a, M> {
             return Outcome::Reply("l".to_owned());
         }
         let req_len = usize::try_from(len).unwrap_or(bytes.len());
+        if req_len == 0 {
+            return Outcome::Reply("l".to_owned());
+        }
         let mut out = String::with_capacity(req_len.min(MAX_ENCODED_LEN) + 1);
         out.push('m');
         let mut pos = start;
@@ -725,6 +729,7 @@ impl<'a, M: PeripheralBus> Session<'a, M> {
 /// bytes, and verifying the checksum before acknowledging. Returns `None`
 /// when the connection closes.
 fn read_packet(stream: &mut TcpStream, no_ack: bool) -> io::Result<Option<String>> {
+    const MAX_PACKET_LEN: usize = 64 * 1024;
     let mut byte = [0u8; 1];
     loop {
         let n = stream.read(&mut byte)?;
@@ -734,25 +739,45 @@ fn read_packet(stream: &mut TcpStream, no_ack: bool) -> io::Result<Option<String
         if byte[0] != b'$' {
             continue;
         }
-        let mut payload = Vec::new();
+        let mut raw = Vec::new();
+        let mut overflowed = false;
         loop {
             stream.read_exact(&mut byte)?;
             if byte[0] == b'#' {
                 break;
             }
-            payload.push(byte[0]);
+            if raw.len() < MAX_PACKET_LEN {
+                raw.push(byte[0]);
+            } else {
+                overflowed = true;
+            }
         }
         let mut check = [0u8; 2];
         stream.read_exact(&mut check)?;
+        if overflowed {
+            stream.write_all(b"-")?;
+            continue;
+        }
         let expected = hex_nibble(check[0]).unwrap_or(0) << 4 | hex_nibble(check[1]).unwrap_or(0);
-        if expected != checksum(&payload) {
+        if expected != checksum(&raw) {
             stream.write_all(b"-")?;
             continue;
         }
         if !no_ack {
             stream.write_all(b"+")?;
         }
-        return Ok(Some(String::from_utf8_lossy(&payload).into_owned()));
+        let mut decoded = Vec::with_capacity(raw.len());
+        let mut i = 0;
+        while i < raw.len() {
+            if raw[i] == b'}' && i + 1 < raw.len() {
+                decoded.push(raw[i + 1] ^ 0x20);
+                i += 2;
+            } else {
+                decoded.push(raw[i]);
+                i += 1;
+            }
+        }
+        return Ok(Some(String::from_utf8_lossy(&decoded).into_owned()));
     }
 }
 

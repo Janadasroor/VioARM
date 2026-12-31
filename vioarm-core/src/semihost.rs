@@ -248,7 +248,8 @@ impl RttState {
             return Vec::new();
         };
         let mut out = Vec::new();
-        let mut rd = rd;
+        let wr = wr & mask;
+        let mut rd = rd & mask;
         while rd != wr && out.len() < MAX_TRANSFER {
             if let Ok(b) = mem.read(buf.wrapping_add(rd & mask)) {
                 out.push(b);

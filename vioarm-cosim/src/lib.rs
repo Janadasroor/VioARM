@@ -394,6 +394,10 @@ pub extern "C" fn vioarm_cosim_destroy(handle: *mut VioArmHandle) {
             set_error("reentrant destroy from a host event callback".to_owned());
             return;
         }
+        if !harness.try_claim() {
+            set_error("concurrent destroy while handle is in use".to_owned());
+            return;
+        }
         let _ = ACTIVE_HANDLE.compare_exchange(
             handle,
             ptr::null_mut(),
@@ -1561,6 +1565,7 @@ pub extern "C" fn vioarm_cosim_load(
                 Ok(machine) => {
                     *harness.machine_mut() = machine;
                     harness.clear_driven();
+                    harness.reset_io_state();
                     harness.set_last_halt(HaltOutcome::Completed);
                     0
                 }

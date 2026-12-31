@@ -130,7 +130,7 @@ static inline void vioarm_jit_dac_ch(
     if (!output) return;
     ShimCtx *ctx = g_active_ctx;
     double v = (ctx && ch < NUM_DAC_CH) ? ctx->cached_dac[ch] : 0.0;
-    struct VioArmHandle *h = vioarm_cosim_get_active_handle();
+    struct VioArmHandle *h = (ctx && ctx->vio) ? ctx->vio : vioarm_cosim_get_active_handle();
     if (h) {
         if (vioarm_cosim_get_dac_voltage(h, ch, &v) == 0 && ctx && ch < NUM_DAC_CH) {
             ctx->cached_dac[ch] = v;
@@ -146,8 +146,9 @@ static inline void vioarm_jit_adc_ch(
     double *output,
     double *jacobian) {
     if (!output) return;
+    ShimCtx *ctx = g_active_ctx;
     double vin = inputs ? inputs[0] : 0.0;
-    struct VioArmHandle *h = vioarm_cosim_get_active_handle();
+    struct VioArmHandle *h = (ctx && ctx->vio) ? ctx->vio : vioarm_cosim_get_active_handle();
     if (h) {
         (void)vioarm_cosim_set_external_voltage(h, ch, vin);
     }
@@ -399,6 +400,7 @@ static void vioarm_step(struct co_info *pinfo) {
     if (!pinfo) return;
     ShimCtx *ctx = (ShimCtx *)pinfo->handle;
     if (!ctx || !ctx->vio) return;
+    g_active_ctx = ctx;
 
     double target = pinfo->vtime;
     uint32_t hz_before = vioarm_cosim_cpu_hz(ctx->vio);
@@ -431,7 +433,7 @@ static void vioarm_step(struct co_info *pinfo) {
         }
         uint32_t hz_after = vioarm_cosim_cpu_hz(ctx->vio);
         uint64_t cyc_after = vioarm_cosim_get_cycles(ctx->vio);
-        if (hz_before > 0 && hz_after == hz_before && cyc_after >= cyc_before) {
+        if (rc == 0 && hz_before > 0 && hz_after == hz_before && cyc_after >= cyc_before) {
             ctx->last_time += (double)(cyc_after - cyc_before) / (double)hz_before;
         } else {
             ctx->last_time = target;

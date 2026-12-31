@@ -432,10 +432,10 @@ fn branch_edges(
         let target = pc16.wrapping_add(off);
         return Some((Some(target), Some(pc.wrapping_add(2))));
     }
-    // `BL`: decoded call target + return address.
+    // `BL`: decoded call target + return address (`11 J1 1 J2 imm11` -> mask `0xD000`).
     if h & 0xF800 == 0xF000 {
         let h1 = fetch(pc.wrapping_add(2))?;
-        if h1 & 0xF800 == 0xF800 {
+        if h1 & 0xD000 == 0xD000 {
             let s = u32::from((h >> 10) & 1);
             let j1 = u32::from((h1 >> 13) & 1);
             let j2 = u32::from((h1 >> 11) & 1);
