@@ -2801,4 +2801,136 @@ mod tests {
         let e2 = sys.config_epoch();
         assert!(e2 > e1, "S_VTOR write must bump config_epoch");
     }
+
+    /// Branch 3.1 (QUALITY-ROADMAP): whole-page TLB safety across sub-4 KiB
+    /// MMIO overlaps, bit-band aliases, and PMSAv7/PMSAv8 MPU states.
+    #[test]
+    fn whole_page_tlb_safety_rejects_subpage_mmio_bitband_and_mpu() {
+        use crate::device::gpio::Gpio;
+        use crate::device::scb::Scb;
+        use crate::mem::bus::{DataTranslate, MpuAccess};
+
+        // 1. Plain RAM page is Direct; a sub-4 KiB device at +0xF00 inside
+        //    page 0x2000_0000 makes the entire page Indirect while leaving the
+        //    next page (0x2000_1000) Direct.
+        let two_pages = FlatMemory::with_layout(&[0x2000_0000], &[0x2000]);
+        let mut sys = SystemMemory::new(two_pages);
+        assert!(matches!(
+            sys.translate(0x2000_0000, MpuAccess::Read),
+            DataTranslate::Direct { .. }
+        ));
+        sys.devices.push(Box::new(Gpio::at(0x2000_0F00)));
+        assert!(
+            matches!(
+                sys.translate(0x2000_0000, MpuAccess::Read),
+                DataTranslate::Indirect
+            ),
+            "sub-4 KiB device in page must force whole page Indirect"
+        );
+        assert!(
+            matches!(
+                sys.translate(0x2000_1000, MpuAccess::Read),
+                DataTranslate::Direct { .. }
+            ),
+            "adjacent clean page stays Direct"
+        );
+
+        // 2. Bit-band alias page must never translate Direct.
+        assert!(matches!(
+            sys.translate(0x2200_0000, MpuAccess::Read),
+            DataTranslate::Indirect
+        ));
+
+        // 3. PMSAv7 MPU enabled -> mpu_page_uniform is false; disabled -> true.
+        assert!(sys.scb.mpu_page_uniform(0x2000_0000));
+        sys.write_word(0xE000_ED94, 0x1).unwrap(); // MPU_CTRL.ENABLE = 1
+        assert!(!sys.scb.mpu_page_uniform(0x2000_0000));
+        sys.write_word(0xE000_ED94, 0x0).unwrap();
+        assert!(sys.scb.mpu_page_uniform(0x2000_0000));
+
+        // 4. PMSAv8 MPU enabled -> mpu_page_uniform is false; disabled -> true.
+        let mut scb_v8 = Scb::new();
+        scb_v8.set_pmsav8();
+        assert!(scb_v8.mpu_page_uniform(0x2000_0000));
+        scb_v8.write(0xE000_ED94, 0x1).unwrap(); // PMSAv8 MPU_CTRL.ENABLE = 1
+        assert!(!scb_v8.mpu_page_uniform(0x2000_0000));
+        scb_v8.write(0xE000_ED94, 0x0).unwrap();
+        assert!(scb_v8.mpu_page_uniform(0x2000_0000));
+    }
+
+    /// Branch 3.2 (QUALITY-ROADMAP): 32-bit `write_word` (4 sequential byte
+    /// writes) and single-byte writes on W1C status registers (SCB CFSR,
+    /// NVIC ICPR) must only clear targeted bits without disturbing sibling
+    /// byte lanes.
+    #[test]
+    fn byte_lane_write_idempotency_on_w1c_and_nvic() {
+        let mut sys = SystemMemory::new(ram());
+        // Pend IRQs 0, 8, and 16 via ISPR0, then clear only IRQ 0 via word write to ICPR0.
+        sys.write_word(0xE000_E200, (1 << 0) | (1 << 8) | (1 << 16))
+            .unwrap();
+        sys.write_word(0xE000_E280, 1 << 0).unwrap();
+        assert_eq!(
+            sys.read_word(0xE000_E200).unwrap(),
+            (1 << 8) | (1 << 16),
+            "ICPR0 word write must preserve sibling byte lanes"
+        );
+        // Clear only IRQ 8 via single byte write to ICPR0+1.
+        sys.write(0xE000_E281, 1 << 0).unwrap();
+        assert_eq!(sys.read_word(0xE000_E200).unwrap(), 1 << 16);
+
+        // Latch CFSR bits across MMFSR (byte 0), BFSR (byte 1), UFSR (byte 2).
+        sys.scb.record_mpu_fault(0x2000_0000, false);
+        sys.scb.record_bus_fault(0x2000_0004, 0);
+        sys.scb.record_fault(1 << 16, 0); // UNDEFINSTR
+        let before = sys.read_word(0xE000_ED28).unwrap();
+        assert_ne!(before & 0x0000_00FF, 0, "MMFSR set");
+        assert_ne!(before & 0x0000_FF00, 0, "BFSR set");
+        assert_ne!(before & 0xFFFF_0000, 0, "UFSR set");
+        // W1C only MMFSR via 32-bit write_word; BFSR and UFSR must remain intact.
+        sys.write_word(0xE000_ED28, before & 0x0000_00FF).unwrap();
+        let after = sys.read_word(0xE000_ED28).unwrap();
+        assert_eq!(after & 0x0000_00FF, 0, "MMFSR cleared");
+        assert_eq!(after & 0xFFFF_FF00, before & 0xFFFF_FF00, "BFSR/UFSR preserved");
+    }
+
+    /// Branch 3.3 (QUALITY-ROADMAP): `reset_devices` restores SCB/NVIC/analog
+    /// state cleanly and bumps `config_epoch`.
+    #[test]
+    fn reset_devices_restores_scb_nvic_analog_and_bumps_epoch() {
+        use crate::device::analog::AnalogBusState;
+
+        let analog = AnalogBusState::shared();
+        let mut sys = SystemMemory::new(ram());
+        sys.set_analog(analog.clone());
+        let e0 = sys.config_epoch();
+
+        // Mutate SCB, NVIC, and AnalogBusState (including external ADC lockout).
+        sys.write_word(0xE000_ED08, 0x0000_0400).unwrap(); // VTOR
+        sys.write_word(0xE000_ED0C, 0x05FA_0500).unwrap(); // AIRCR.PRIGROUP = 5
+        sys.write_word(0xE000_E100, 0x0000_00FF).unwrap(); // NVIC ISER0
+        sys.write_word(0xE000_E200, 0x0000_000F).unwrap(); // NVIC ISPR0
+        AnalogBusState::set_millivolts(&analog, 2500);
+        assert_eq!(AnalogBusState::millivolts(&analog), Some(2500));
+        AnalogBusState::set_external_adc_lockout(&analog);
+        assert_eq!(
+            AnalogBusState::millivolts(&analog),
+            None,
+            "external ADC lockout suppresses bus millivolts"
+        );
+
+        sys.reset_devices();
+
+        assert!(sys.config_epoch() > e0, "reset_devices must bump config_epoch");
+        assert_eq!(sys.read_word(0xE000_ED08).unwrap(), 0, "VTOR reset");
+        assert_eq!(sys.read_word(0xE000_E100).unwrap(), 0, "NVIC ISER0 reset");
+        assert_eq!(sys.read_word(0xE000_E200).unwrap(), 0, "NVIC ISPR0 reset");
+        assert_eq!(AnalogBusState::millivolts(&analog), None, "bus cleared on reset");
+        // Setting millivolts again succeeds, proving external ADC lockout was cleared.
+        AnalogBusState::set_millivolts(&analog, 1800);
+        assert_eq!(
+            AnalogBusState::millivolts(&analog),
+            Some(1800),
+            "lockout cleared by reset_devices"
+        );
+    }
 }

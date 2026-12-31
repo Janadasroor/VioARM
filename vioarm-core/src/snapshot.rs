@@ -383,4 +383,32 @@ mod tests {
         );
         assert_eq!(m.core.regs.pc, pc, "rejected buffer touches nothing");
     }
+
+    /// Branch 3.3 (QUALITY-ROADMAP): restoring a snapshot and continuing
+    /// execution produces byte-identical registers, cycles, and RAM across
+    /// repeated restores.
+    #[test]
+    fn restore_rerun_is_deterministic() {
+        let mut m = boot();
+        let _ = m.run(4);
+        let mut snap = vec![0u8; SNAPSHOT_LEN];
+        m.snapshot_save(&mut snap).unwrap();
+
+        let _ = m.run(24);
+        let r_a = m.core.regs.r;
+        let pc_a = m.core.regs.pc;
+        let cyc_a = m.core.cycles;
+        let ram_a = m.core.mem().read_word(SNAPSHOT_RAM_BASE).unwrap();
+
+        // Corrupt RAM & registers, restore, and re-run the exact same budget.
+        m.core.regs.r = [0xDEAD_BEEF; 13];
+        m.core.mem().write_word(SNAPSHOT_RAM_BASE, 0xCAFE_BABE).unwrap();
+        m.snapshot_restore(&snap).unwrap();
+        let _ = m.run(24);
+
+        assert_eq!(m.core.regs.r, r_a);
+        assert_eq!(m.core.regs.pc, pc_a);
+        assert_eq!(m.core.cycles, cyc_a);
+        assert_eq!(m.core.mem().read_word(SNAPSHOT_RAM_BASE).unwrap(), ram_a);
+    }
 }

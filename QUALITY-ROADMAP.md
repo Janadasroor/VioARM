@@ -50,9 +50,9 @@ Never patch around a symptom in a downstream layer. Every bug class belongs to o
 
 **Goal:** Eliminate silent memory corruption, stale TLB/cache state, and byte-vs-word peripheral mismatches.
 
-- [ ] **3.1 Whole-page TLB safety invariant**: Property-test `SystemMemory::translate` and `Scb::mpu_page_uniform` across arbitrary 32-byte MPU regions, subregions, PMSAv8 regions, bit-band aliases, disabled/enabled QSPI windows, and sub-4 KiB MMIO windows — asserting no non-uniform page ever enters the fast TLB.
-- [ ] **3.2 Byte-lane write idempotency audit**: Test every side-effecting peripheral register (FIFO acknowledges such as `FDCAN RXF0A`/`RXF1A`, W1C status registers, trigger/command registers) under 32-bit `write_word` (4 sequential byte writes), 16-bit halfword writes, and 8-bit byte writes so byte-lane replay cannot double-trigger or corrupt state.
-- [ ] **3.3 Deterministic Reset, Snapshot & Replay contract**:
+- [x] **3.1 Whole-page TLB safety invariant**: Property-test `SystemMemory::translate` and `Scb::mpu_page_uniform` across arbitrary 32-byte MPU regions, subregions, PMSAv8 regions, bit-band aliases, disabled/enabled QSPI windows, and sub-4 KiB MMIO windows — asserting no non-uniform page ever enters the fast TLB.
+- [x] **3.2 Byte-lane write idempotency audit**: Test every side-effecting peripheral register (FIFO acknowledges such as `FDCAN RXF0A`/`RXF1A`, W1C status registers, trigger/command registers) under 32-bit `write_word` (4 sequential byte writes), 16-bit halfword writes, and 8-bit byte writes so byte-lane replay cannot double-trigger or corrupt state.
+- [x] **3.3 Deterministic Reset, Snapshot & Replay contract**:
   - Mutate CPU + FPU + SCB + NVIC + `AnalogBusState` + mailboxes + peripherals, call `reset()`, and assert byte-identical state to a fresh machine (including `config_epoch` bump).
   - Assert `snapshot -> restore` and `replay` produce byte-identical traces under both interpreter and JIT modes.
 
