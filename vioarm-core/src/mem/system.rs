@@ -34,7 +34,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Clone, Copy, Debug)]
 struct DevWindow {
     base: u32,
-    end: u32,
+    last: u32,
     dev: usize,
 }
 
@@ -263,10 +263,13 @@ impl<M: Bus> SystemMemory<M> {
         let mut max_len = 0;
         for (dev, d) in self.devices.iter().enumerate() {
             for r in d.ranges() {
+                if r.len == 0 {
+                    continue;
+                }
                 max_len = max_len.max(r.len);
                 index.push(DevWindow {
                     base: r.base,
-                    end: r.base.saturating_add(r.len),
+                    last: r.base.saturating_add(r.len - 1),
                     dev,
                 });
             }
@@ -315,7 +318,7 @@ impl<M: Bus> SystemMemory<M> {
         let to = self.dev_index.partition_point(|w| w.base <= addr);
         self.dev_index[from..to]
             .iter()
-            .filter(|w| addr < w.end)
+            .filter(|w| addr <= w.last)
             .map(|w| w.dev)
             .min()
     }
@@ -1249,18 +1252,30 @@ impl<M: Bus> SystemMemory<M> {
         match erase {
             FlashErase::Mass => {
                 for off in 0..region.len {
-                    let _ = self.backing.write(region.base + off, 0);
+                    let Some(a) = region.base.checked_add(off) else {
+                        break;
+                    };
+                    let _ = self.backing.write(a, 0);
                 }
             }
             FlashErase::Page(addr) => {
+                if page_size == 0 {
+                    return;
+                }
                 let base = (addr / page_size) * page_size;
                 for off in 0..page_size {
-                    let _ = self.backing.write(base + off, 0);
+                    let Some(a) = base.checked_add(off) else {
+                        break;
+                    };
+                    let _ = self.backing.write(a, 0);
                 }
             }
             FlashErase::Range(addr, len) => {
                 for off in 0..len {
-                    let _ = self.backing.write(addr + off, 0);
+                    let Some(a) = addr.checked_add(off) else {
+                        break;
+                    };
+                    let _ = self.backing.write(a, 0);
                 }
             }
         }
@@ -2978,5 +2993,43 @@ mod tests {
             Some(1800),
             "lockout cleared by reset_devices"
         );
+    }
+
+    #[test]
+    fn route_device_handles_top_of_address_space_and_safe_erase() {
+        use super::FlashErase;
+        use crate::device::InterruptSource;
+        struct TopEndDev;
+        impl InterruptSource for TopEndDev {}
+        impl Peripheral for TopEndDev {
+            fn name(&self) -> &'static str {
+                "top_end"
+            }
+            fn ranges(&self) -> &[Region] {
+                &[Region {
+                    base: 0xFFFF_FFFC,
+                    len: 4,
+                }]
+            }
+            fn read(&mut self, _addr: u32) -> Result<u8, BusError> {
+                Ok(0xA5)
+            }
+            fn write(&mut self, _addr: u32, _v: u8) -> Result<(), BusError> {
+                Ok(())
+            }
+        }
+
+        let mut sys = SystemMemory::new(ram());
+        sys.devices.push(Box::new(TopEndDev));
+        assert_eq!(sys.read(0xFFFF_FFFF).unwrap(), 0xA5);
+
+        // Zero page_size and near-u32::MAX range erase must not panic.
+        let r = Region {
+            base: 0xFFFF_FFFE,
+            len: 4,
+        };
+        sys.perform_erase(FlashErase::Page(0x0800_0000), r, 0);
+        sys.perform_erase(FlashErase::Range(0xFFFF_FFFE, 4), r, 1024);
+        sys.perform_erase(FlashErase::Mass, r, 1024);
     }
 }

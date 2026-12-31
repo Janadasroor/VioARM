@@ -239,6 +239,24 @@ impl Machine<BoardMemory> {
         if get_u32(buf, 132) != SNAPSHOT_RAM_BASE || get_u32(buf, 136) != SNAPSHOT_RAM_LEN as u32 {
             return Err(SnapshotError::BadImage("span mismatch".to_owned()));
         }
+        // Validate RAM span and write RAM before mutating CPU state so an
+        // out-of-range memory error never leaves CPU registers torn.
+        for i in 0..SNAPSHOT_RAM_LEN {
+            #[allow(clippy::cast_possible_truncation)]
+            let addr = SNAPSHOT_RAM_BASE.wrapping_add(i as u32);
+            self.core
+                .mem()
+                .read(addr)
+                .map_err(|_| SnapshotError::MemoryOutOfRange { addr })?;
+        }
+        for (i, byte) in buf[SNAPSHOT_HEADER_LEN..SNAPSHOT_LEN].iter().enumerate() {
+            #[allow(clippy::cast_possible_truncation)]
+            let addr = SNAPSHOT_RAM_BASE.wrapping_add(i as u32);
+            self.core
+                .mem()
+                .write(addr, *byte)
+                .map_err(|_| SnapshotError::MemoryOutOfRange { addr })?;
+        }
         for (i, r) in self.core.regs.r.iter_mut().enumerate() {
             *r = get_u32(buf, 8 + 4 * i);
         }
@@ -268,14 +286,6 @@ impl Machine<BoardMemory> {
         self.core.clear_decode_cache();
         self.fast_debt = 0;
         self.fast_countdown = 0;
-        for (i, byte) in buf[SNAPSHOT_HEADER_LEN..SNAPSHOT_LEN].iter().enumerate() {
-            #[allow(clippy::cast_possible_truncation)]
-            let addr = SNAPSHOT_RAM_BASE.wrapping_add(i as u32);
-            self.core
-                .mem()
-                .write(addr, *byte)
-                .map_err(|_| SnapshotError::MemoryOutOfRange { addr })?;
-        }
         Ok(())
     }
 }
@@ -413,5 +423,32 @@ mod tests {
         assert_eq!(m.core.regs.pc, pc_a);
         assert_eq!(m.core.cycles, cyc_a);
         assert_eq!(m.core.mem().read_word(SNAPSHOT_RAM_BASE).unwrap(), ram_a);
+    }
+
+    #[test]
+    fn failed_restore_does_not_mutate_cpu_state() {
+        use crate::machine::Machine;
+        use crate::mem::flat::FlatMemory;
+
+        let mut src_m = boot();
+        let _ = src_m.run(4);
+        let mut snap = vec![0u8; SNAPSHOT_LEN];
+        src_m.snapshot_save(&mut snap).unwrap();
+
+        // Target machine has RAM too small for SNAPSHOT_RAM_LEN -> restore must fail.
+        let small = crate::mem::system::SystemMemory::new(FlatMemory::with_layout(
+            &[0x0, SNAPSHOT_RAM_BASE],
+            &[0x100, 0x100],
+        ));
+        let mut dst_m = Machine::armv7m(small);
+        dst_m.core.regs.r[0] = 0x1234_5678;
+        dst_m.core.regs.pc = 0x0000_0040;
+        dst_m.core.cycles = 777;
+
+        let err = dst_m.snapshot_restore(&snap).unwrap_err();
+        assert!(matches!(err, super::SnapshotError::MemoryOutOfRange { .. }));
+        assert_eq!(dst_m.core.regs.r[0], 0x1234_5678, "r0 untouched");
+        assert_eq!(dst_m.core.regs.pc, 0x0000_0040, "pc untouched");
+        assert_eq!(dst_m.core.cycles, 777, "cycles untouched");
     }
 }

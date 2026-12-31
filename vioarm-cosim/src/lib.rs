@@ -84,11 +84,13 @@
 #![deny(missing_docs)]
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_double, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use vioarm_core::board;
 use vioarm_core::error::HaltCause;
@@ -181,6 +183,31 @@ pub type VioArmEventCallback = Option<extern "C" fn(event: *const VioArmEvent, c
 /// handle, cleared when it is destroyed. Plain atomic operations only —
 /// no `unsafe` needed.
 static ACTIVE_HANDLE: AtomicPtr<VioArmHandle> = AtomicPtr::new(ptr::null_mut());
+
+/// Process-wide set of live handle addresses so concurrent or duplicate
+/// `vioarm_cosim_destroy` calls cannot race on a raw pointer before `try_claim`.
+fn live_handles() -> &'static Mutex<HashSet<usize>> {
+    static SET: OnceLock<Mutex<HashSet<usize>>> = OnceLock::new();
+    SET.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// Convert `seconds` of simulated time at `hz` into a bounded cycle count,
+/// rejecting negative, non-finite, or astronomically large budgets that would
+/// saturate `u64` and spin indefinitely.
+fn seconds_to_cycles(seconds: c_double, hz: u32) -> Result<u64, i32> {
+    if !seconds.is_finite() || seconds < 0.0 {
+        set_error(format!("bad duration {seconds}"));
+        return Err(VIOARM_ERR_BAD_ARG);
+    }
+    let cycles_f = seconds * f64::from(hz);
+    const MAX_CYCLES_F: f64 = 4_503_599_627_370_496.0; // 2^52 exact f64 ceiling
+    if !cycles_f.is_finite() || cycles_f > MAX_CYCLES_F {
+        set_error(format!("duration {seconds}s overflows cycle budget"));
+        return Err(VIOARM_ERR_BAD_ARG);
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    Ok(cycles_f as u64)
+}
 
 thread_local! {
     static LAST_ERROR: RefCell<Option<CString>> = const { RefCell::new(None) };
@@ -324,6 +351,9 @@ fn create_inner(
     let image = unsafe { std::slice::from_raw_parts(fw, fw_len) };
     let machine = load_machine(name, image, fw_format, bin_base)?;
     let raw = Box::into_raw(Box::new(VioArmHandle::new(machine, name.to_owned())));
+    if let Ok(mut set) = live_handles().lock() {
+        set.insert(raw as usize);
+    }
     ACTIVE_HANDLE.store(raw, Ordering::SeqCst);
     Ok(raw)
 }
@@ -387,14 +417,31 @@ pub extern "C" fn vioarm_cosim_destroy(handle: *mut VioArmHandle) {
         return;
     }
     let _ = catch_unwind(AssertUnwindSafe(|| {
+        // Atomically claim ownership from the live-handle registry before
+        // dereferencing `handle`, preventing concurrent double-free / UAF.
+        let addr = handle as usize;
+        let removed = live_handles()
+            .lock()
+            .map(|mut set| set.remove(&addr))
+            .unwrap_or(false);
+        if !removed {
+            set_error("duplicate or invalid handle destroy".to_owned());
+            return;
+        }
         // SAFETY CASE leg 3: sole owner round-trips its own `Box::into_raw`.
         // Guard against reentrant destruction from inside `fire_callback`.
         let harness = unsafe { &*handle };
         if harness.in_callback() {
+            if let Ok(mut set) = live_handles().lock() {
+                set.insert(addr);
+            }
             set_error("reentrant destroy from a host event callback".to_owned());
             return;
         }
         if !harness.try_claim() {
+            if let Ok(mut set) = live_handles().lock() {
+                set.insert(addr);
+            }
             set_error("concurrent destroy while handle is in use".to_owned());
             return;
         }
@@ -447,8 +494,10 @@ pub extern "C" fn vioarm_cosim_step_duration(handle: *mut VioArmHandle, seconds:
             }
             let (code, outcome) = {
                 let hz = harness.machine_mut().cpu_hz();
-                #[allow(clippy::cast_possible_truncation)]
-                let mut remaining = (seconds * f64::from(hz)) as u64;
+                let mut remaining = match seconds_to_cycles(seconds, hz) {
+                    Ok(c) => c,
+                    Err(code) => return code,
+                };
                 let mut res = (VIOARM_STEP_OK, HaltOutcome::Completed);
                 if remaining == 0 {
                     harness.uart_bridge_post_step(0.0);
@@ -486,8 +535,10 @@ pub extern "C" fn vioarm_cosim_step_duration(handle: *mut VioArmHandle, seconds:
 /// device state exactly as the single-call path would.
 fn step_duration_evented(harness: &mut VioArmHandle, seconds: c_double) -> i32 {
     let hz = harness.machine_mut().cpu_hz();
-    #[allow(clippy::cast_possible_truncation)]
-    let cycles = (seconds * f64::from(hz)) as u64;
+    let cycles = match seconds_to_cycles(seconds, hz) {
+        Ok(c) => c,
+        Err(code) => return code,
+    };
     let collect = harness.callback().0.is_some();
     let outcome = step_evented(harness, cycles, collect);
     if fire_callback(harness, &outcome.events).is_err() {
@@ -720,6 +771,10 @@ pub extern "C" fn vioarm_cosim_run_quantum(
             if !harness.breakpoints().is_empty() || harness.callback().0.is_some() {
                 return run_quantum_evented(harness, seconds, out, cap, out_len);
             }
+            let hz = harness.machine_mut().cpu_hz();
+            if let Err(code) = seconds_to_cycles(seconds, hz) {
+                return code;
+            }
             let machine = harness.machine_mut();
             let mut watch = Vec::with_capacity(64);
             for port in 0..4u8 {
@@ -797,8 +852,10 @@ fn run_quantum_evented(
     out_len: *mut usize,
 ) -> i32 {
     let hz = harness.machine_mut().cpu_hz();
-    #[allow(clippy::cast_possible_truncation)]
-    let max_cycles = (seconds * f64::from(hz)) as u64;
+    let max_cycles = match seconds_to_cycles(seconds, hz) {
+        Ok(c) => c,
+        Err(code) => return code,
+    };
     let outcome = step_evented(harness, max_cycles, true);
     let total = outcome.events.len();
     let stored = total.min(cap);
@@ -986,7 +1043,7 @@ pub extern "C" fn vioarm_cosim_set_operating_voltage(
     volts: c_double,
 ) -> i32 {
     guard(|| {
-        if volts.is_infinite() {
+        if !volts.is_finite() {
             set_error(format!("bad voltage {volts}"));
             return VIOARM_ERR_BAD_ARG;
         }
@@ -2200,6 +2257,38 @@ mod header_sync_tests {
             vioarm_cosim_pin_get(h, 1, 11, &mut level, &mut driving, &mut mode),
             VIOARM_STEP_OK
         );
+        vioarm_cosim_destroy(h);
+    }
+
+    #[test]
+    fn rejects_nan_operating_voltage_huge_duration_and_duplicate_destroy() {
+        use crate::{
+            vioarm_cosim_create, vioarm_cosim_destroy, vioarm_cosim_run_quantum,
+            vioarm_cosim_set_operating_voltage, vioarm_cosim_step_duration, VIOARM_ERR_BAD_ARG,
+            VIOARM_FW_BIN,
+        };
+        let mut fw = [0u8; 0x20];
+        fw[0..4].copy_from_slice(&0x2000_2000u32.to_le_bytes());
+        fw[4..8].copy_from_slice(&0x0000_0011u32.to_le_bytes());
+        fw[0x10..0x12].copy_from_slice(&0xE7FEu16.to_le_bytes());
+        let board = std::ffi::CString::new("stm32f103").unwrap();
+        let h = vioarm_cosim_create(board.as_ptr(), fw.as_ptr(), fw.len(), VIOARM_FW_BIN, 0);
+        assert!(!h.is_null());
+
+        // NaN supply voltage must be rejected instead of triggering BOR reset.
+        assert_eq!(
+            vioarm_cosim_set_operating_voltage(h, f64::NAN),
+            VIOARM_ERR_BAD_ARG
+        );
+        // Huge finite duration overflowing cycle budget must be rejected.
+        assert_eq!(vioarm_cosim_step_duration(h, 1e18), VIOARM_ERR_BAD_ARG);
+        let mut out_len = 0usize;
+        assert_eq!(
+            vioarm_cosim_run_quantum(h, 1e18, core::ptr::null_mut(), 0, &mut out_len),
+            VIOARM_ERR_BAD_ARG
+        );
+        // Duplicate destroy must be a safe no-op (no double-free / UAF).
+        vioarm_cosim_destroy(h);
         vioarm_cosim_destroy(h);
     }
 }

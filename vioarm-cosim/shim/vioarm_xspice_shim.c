@@ -25,6 +25,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -445,26 +446,45 @@ static uint8_t *read_file_all(const char *path, size_t *out_len) {
 static void vioarm_in(struct co_info *pinfo, unsigned int bit, Digital_t *val) {
     if (!pinfo || !val) return;
     ShimCtx *ctx = (ShimCtx *)pinfo->handle;
-    if (!ctx || !ctx->vio) return;
+    if (!ctx) return;
+    shim_lock();
+    if (!ctx->vio) {
+        shim_unlock();
+        return;
+    }
     PinSpec p;
     if (bit < ctx->in_count) {
         p = ctx->in_pins[bit];
     } else if (bit - ctx->in_count < ctx->inout_count) {
         p = ctx->inout_pins[bit - ctx->in_count];
     } else {
+        shim_unlock();
         return;
     }
     uint8_t level = (val->state == ONE) ? 1 : 0;
     (void)vioarm_cosim_pin_set(ctx->vio, p.port, p.pin, level);
+    shim_unlock();
 }
 
 static void vioarm_step(struct co_info *pinfo) {
     if (!pinfo) return;
+    double target = pinfo->vtime;
+    if (!isfinite(target)) return;
+
     ShimCtx *ctx = (ShimCtx *)pinfo->handle;
-    if (!ctx || !ctx->vio) return;
+    if (!ctx) return;
+
+    unsigned int pending_idx[MAX_PINS * 2];
+    Digital_t pending_val[MAX_PINS * 2];
+    unsigned int pending_count = 0;
+
+    shim_lock();
+    if (!ctx->vio) {
+        shim_unlock();
+        return;
+    }
     g_active_ctx = ctx;
 
-    double target = pinfo->vtime;
     uint32_t hz_before = vioarm_cosim_cpu_hz(ctx->vio);
     /* Auto-scale peripheral quantum above 16 MHz (<=0.25 us granularity, 0 at <=16 MHz). */
     uint64_t want_q = (hz_before > 16000000u) ? (uint64_t)(hz_before / 8000000u) : 0u;
@@ -477,7 +497,7 @@ static void vioarm_step(struct co_info *pinfo) {
      * computing total_cycles / current_hz, which breaks on dynamic clock
      * switches (e.g. 8 MHz -> 72 MHz PLL lock or 72 MHz -> 8 MHz BOR reset). */
     double dt = target - ctx->last_time;
-    if (dt > 0.0) {
+    if (dt > 0.0 && isfinite(dt)) {
         uint64_t cyc_before = vioarm_cosim_get_cycles(ctx->vio);
         int32_t rc = vioarm_cosim_step_duration(ctx->vio, dt);
         if (rc < 0) {
@@ -497,7 +517,7 @@ static void vioarm_step(struct co_info *pinfo) {
         uint64_t cyc_after = vioarm_cosim_get_cycles(ctx->vio);
         if (rc == 0 && hz_before > 0 && hz_after == hz_before && cyc_after >= cyc_before) {
             ctx->last_time += (double)(cyc_after - cyc_before) / (double)hz_before;
-        } else {
+        } else if (rc >= 0) {
             ctx->last_time = target;
             uint64_t new_q = (hz_after > 16000000u) ? (uint64_t)(hz_after / 8000000u) : 0u;
             if (new_q > 32u) new_q = 32u;
@@ -508,24 +528,33 @@ static void vioarm_step(struct co_info *pinfo) {
         }
     }
 
-    if (!pinfo->out_fn) return;
-    unsigned int total_out = ctx->out_count + ctx->inout_count;
-    for (unsigned int i = 0; i < total_out; i++) {
-        PinSpec p = (i < ctx->out_count) ? ctx->out_pins[i] : ctx->inout_pins[i - ctx->out_count];
-        uint8_t level = 0, driving = 0;
-        uint32_t mode = 0;
-        if (vioarm_cosim_pin_get(ctx->vio, p.port, p.pin, &level, &driving, &mode) != 0) {
-            continue;
+    if (pinfo->out_fn) {
+        unsigned int total_out = ctx->out_count + ctx->inout_count;
+        if (total_out > MAX_PINS * 2) total_out = MAX_PINS * 2;
+        for (unsigned int i = 0; i < total_out; i++) {
+            PinSpec p = (i < ctx->out_count) ? ctx->out_pins[i] : ctx->inout_pins[i - ctx->out_count];
+            uint8_t level = 0, driving = 0;
+            uint32_t mode = 0;
+            if (vioarm_cosim_pin_get(ctx->vio, p.port, p.pin, &level, &driving, &mode) != 0) {
+                continue;
+            }
+            Digital_t d;
+            d.state = level ? ONE : ZERO;
+            d.strength = driving ? STRONG : HI_IMPEDANCE;
+            if (!ctx->out_init[i] || d.state != ctx->last_out[i].state ||
+                d.strength != ctx->last_out[i].strength) {
+                ctx->out_init[i] = 1;
+                ctx->last_out[i] = d;
+                pending_idx[pending_count] = i;
+                pending_val[pending_count] = d;
+                pending_count++;
+            }
         }
-        Digital_t d;
-        d.state = level ? ONE : ZERO;
-        d.strength = driving ? STRONG : HI_IMPEDANCE;
-        if (!ctx->out_init[i] || d.state != ctx->last_out[i].state ||
-            d.strength != ctx->last_out[i].strength) {
-            ctx->out_init[i] = 1;
-            ctx->last_out[i] = d;
-            (*pinfo->out_fn)(pinfo, i, &d);
-        }
+    }
+    shim_unlock();
+
+    for (unsigned int k = 0; k < pending_count; k++) {
+        (*pinfo->out_fn)(pinfo, pending_idx[k], &pending_val[k]);
     }
 }
 

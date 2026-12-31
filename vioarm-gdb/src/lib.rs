@@ -98,10 +98,13 @@ const fn hex_nibble(c: u8) -> Option<u8> {
     }
 }
 
-/// Parse up to eight hex digits as a `u32`.
+/// Parse 1..=8 hex digits as a `u32` (rejects empty strings and >8-digit overflows).
 fn hex_u32(s: &str) -> Option<u32> {
+    if s.is_empty() || s.len() > 8 {
+        return None;
+    }
     let mut value = 0u32;
-    for &c in s.as_bytes().iter().take(8) {
+    for &c in s.as_bytes() {
         value = value.checked_shl(4)?;
         value |= u32::from(hex_nibble(c)?);
     }
@@ -505,12 +508,13 @@ impl<'a, M: PeripheralBus> Session<'a, M> {
     }
 
     fn remove_breakpoint(&mut self, addr: u32) -> Outcome {
-        let Some(original) = self.bps.remove(&addr) else {
+        let Some(&original) = self.bps.get(&addr) else {
             return Outcome::Reply("OK".to_owned());
         };
         if self.machine.core.mem().write_half(addr, original).is_err() {
             return Outcome::Reply("E01".to_owned());
         }
+        self.bps.remove(&addr);
         self.machine
             .remove_instruction(true, addr, addr.wrapping_add(2));
         self.flush_pending();
@@ -674,10 +678,10 @@ impl<'a, M: PeripheralBus> Session<'a, M> {
 
     fn run_until_stop(&mut self, stream: &TcpStream, step: bool) -> io::Result<Stop> {
         loop {
-            let mut peek = [0u8; 1];
+            let mut peek = [0u8; 64];
             match TcpStream::peek(stream, &mut peek) {
                 Ok(0) => return Ok(Stop::Disconnect),
-                Ok(_) if peek[0] == 0x03 => return Ok(Stop::Signal(2)),
+                Ok(n) if peek[..n].contains(&0x03) => return Ok(Stop::Signal(2)),
                 Ok(_) => {}
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {}
                 Err(e) => return Err(e),
@@ -978,7 +982,8 @@ mod tests {
         assert_eq!(hex_u32("3ff"), Some(0x3FF));
         assert_eq!(hex_u32("20000000"), Some(0x2000_0000));
         assert_eq!(hex_u32("zz"), None);
-        assert_eq!(hex_u32(""), Some(0));
+        assert_eq!(hex_u32(""), None);
+        assert_eq!(hex_u32("100000000"), None);
         assert_eq!(mem_range("100,4"), Some((0x100, 4)));
         assert_eq!(mem_range("100"), None);
         // The packet checksum is the byte sum: 'O'(0x4f) + 'K'(0x4b) = 0x9a.
