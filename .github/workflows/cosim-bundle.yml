@@ -91,6 +91,9 @@ jobs:
               cp -a "work_mx/${sub}/." "${PKG}/${sub}/"
             fi
           done
+          if [ -f "${PKG}/lib/libvioarm_cosim.so" ] && [ ! -e "${PKG}/lib/libvioarm_cosim.so.1" ]; then
+            ln -s libvioarm_cosim.so "${PKG}/lib/libvioarm_cosim.so.1"
+          fi
 
           cat > "${PKG}/bin/vioarm-spice" <<'EOF'
           #!/usr/bin/env bash
