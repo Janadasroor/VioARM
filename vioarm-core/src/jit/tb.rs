@@ -68,6 +68,8 @@ pub struct TbKey {
     pub isa: Isa,
     /// MPU generation the block was translated under (stamped by the cache).
     pub mpu_epoch: MpuEpoch,
+    /// ITSTATE at block entry (0 outside IT blocks).
+    pub it_entry: u8,
 }
 
 /// Per-block metadata (T3): guest extent, touched code pages (for
@@ -225,12 +227,13 @@ impl TbCache {
 
     /// Look up the block starting at `pc` for this security state and ISA
     /// under the current epoch. A hit refreshes LRU recency.
-    pub fn lookup(&mut self, pc: u32, secure: bool, isa: Isa) -> Option<&TbMeta> {
+    pub fn lookup(&mut self, pc: u32, secure: bool, isa: Isa, it_entry: u8) -> Option<&TbMeta> {
         let key = TbKey {
             pc,
             secure,
             isa,
             mpu_epoch: self.epoch,
+            it_entry,
         };
         let tick = self.tick.wrapping_add(1);
         self.tick = tick;
@@ -301,12 +304,13 @@ impl TbCache {
 
     /// Look up a block with LRU refresh: one hash probe for the runner's
     /// hot path (P1-6), serving either payload kind.
-    pub fn get(&mut self, pc: u32, secure: bool, isa: Isa) -> Option<Got<'_>> {
+    pub fn get(&mut self, pc: u32, secure: bool, isa: Isa, it_entry: u8) -> Option<Got<'_>> {
         let key = TbKey {
             pc,
             secure,
             isa,
             mpu_epoch: self.epoch,
+            it_entry,
         };
         let tick = self.tick.wrapping_add(1);
         self.tick = tick;
@@ -471,6 +475,7 @@ mod tests {
                 secure: false,
                 isa: Isa::Armv7M,
                 mpu_epoch: MpuEpoch::initial(),
+                it_entry: 0,
             },
             insns: 4,
             len_bytes: 8,
@@ -499,12 +504,12 @@ mod tests {
         v6.key.isa = Isa::Armv6M;
         cache.insert(v6, Vec::new());
         assert_eq!(cache.len(), 3);
-        assert!(cache.lookup(0x1000, false, Isa::Armv7M).is_some());
-        assert!(cache.lookup(0x1000, true, Isa::Armv7M).is_some());
-        assert!(cache.lookup(0x1000, false, Isa::Armv6M).is_some());
+        assert!(cache.lookup(0x1000, false, Isa::Armv7M, 0).is_some());
+        assert!(cache.lookup(0x1000, true, Isa::Armv7M, 0).is_some());
+        assert!(cache.lookup(0x1000, false, Isa::Armv6M, 0).is_some());
         // Untranslated axis combination misses.
-        assert!(cache.lookup(0x1000, true, Isa::Armv6M).is_none());
-        assert!(cache.lookup(0x2000, false, Isa::Armv7M).is_none());
+        assert!(cache.lookup(0x1000, true, Isa::Armv6M, 0).is_none());
+        assert!(cache.lookup(0x2000, false, Isa::Armv7M, 0).is_none());
     }
 
     #[test]
@@ -517,7 +522,7 @@ mod tests {
         assert_eq!(cache.len(), 1);
         assert_eq!(
             cache
-                .lookup(0x1000, false, Isa::Armv7M)
+                .lookup(0x1000, false, Isa::Armv7M, 0)
                 .unwrap()
                 .cycle_estimate,
             9
@@ -530,12 +535,12 @@ mod tests {
         cache.insert(meta(0x1000, 1), Vec::new()); // cold: never re-touched
         cache.insert(meta(0x2000, 1), Vec::new());
         // Refresh 0x2000 so 0x1000 is least-recently used.
-        assert!(cache.lookup(0x2000, false, Isa::Armv7M).is_some());
+        assert!(cache.lookup(0x2000, false, Isa::Armv7M, 0).is_some());
         cache.insert(meta(0x3000, 1), Vec::new());
         assert_eq!(cache.len(), 2);
-        assert!(cache.lookup(0x1000, false, Isa::Armv7M).is_none());
-        assert!(cache.lookup(0x2000, false, Isa::Armv7M).is_some());
-        assert!(cache.lookup(0x3000, false, Isa::Armv7M).is_some());
+        assert!(cache.lookup(0x1000, false, Isa::Armv7M, 0).is_none());
+        assert!(cache.lookup(0x2000, false, Isa::Armv7M, 0).is_some());
+        assert!(cache.lookup(0x3000, false, Isa::Armv7M, 0).is_some());
     }
 
     #[test]
@@ -545,11 +550,11 @@ mod tests {
         let dropped = cache.bump_epoch();
         assert_eq!(dropped, 1);
         assert!(cache.is_empty());
-        assert!(cache.lookup(0x1000, false, Isa::Armv7M).is_none());
+        assert!(cache.lookup(0x1000, false, Isa::Armv7M, 0).is_none());
         assert_eq!(cache.epoch().get(), 1);
         // Re-translation under the new epoch is a fresh block.
         cache.insert(meta(0x1000, 1), Vec::new());
-        assert!(cache.lookup(0x1000, false, Isa::Armv7M).is_some());
+        assert!(cache.lookup(0x1000, false, Isa::Armv7M, 0).is_some());
     }
 
     #[test]
@@ -565,8 +570,8 @@ mod tests {
         assert_eq!(cache.invalidate_page(0x5000 >> PAGE_SHIFT), 0);
         assert_eq!(cache.invalidate_page(0x3800 >> PAGE_SHIFT), 1);
         assert_eq!(cache.len(), 2);
-        assert!(cache.lookup(0x1000, false, Isa::Armv7M).is_some());
-        assert!(cache.lookup(0x2000, false, Isa::Armv7M).is_some());
+        assert!(cache.lookup(0x1000, false, Isa::Armv7M, 0).is_some());
+        assert!(cache.lookup(0x2000, false, Isa::Armv7M, 0).is_some());
     }
 
     #[test]
@@ -579,7 +584,7 @@ mod tests {
                                                    // Range covers pages 1-3: the wide block is counted exactly once.
         assert_eq!(cache.invalidate_range(0x1000, 0x3000), 1);
         assert_eq!(cache.len(), 1);
-        assert!(cache.lookup(0x9000, false, Isa::Armv7M).is_some());
+        assert!(cache.lookup(0x9000, false, Isa::Armv7M, 0).is_some());
         // Empty ranges drop nothing.
         assert_eq!(cache.invalidate_range(0x9000, 0), 0);
         assert_eq!(cache.len(), 1);
@@ -620,6 +625,7 @@ mod tests {
             secure: false,
             isa: Isa::Armv7M,
             mpu_epoch: cache.epoch(),
+            it_entry: 0,
         };
         assert!(matches!(
             cache.payload(&key),
@@ -629,7 +635,7 @@ mod tests {
         // lookup serves the native payload for the P2-2 driver.
         assert!(cache.ops(&key).is_none());
         assert!(matches!(
-            cache.get(0x1000, false, Isa::Armv7M),
+            cache.get(0x1000, false, Isa::Armv7M, 0),
             Some(Got::Native(_, _))
         ));
         // Evict with a second block; the mapping must drop exactly once.

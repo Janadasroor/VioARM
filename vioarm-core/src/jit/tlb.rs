@@ -170,9 +170,8 @@ pub fn fill_tlb<B: PeripheralBus>(
         return false;
     }
     // Whole-page coverage only: entries claim the full page, so a
-    // partially-mapped page must never install (a later same-page access
-    // past `len` would hit a stale tag and escape the mapping).
-    if len < 0x1000 {
+    // partially-mapped page or non-uniform MPU page must never install.
+    if len < 0x1000 || !bus.mpu_page_uniform(vpn << 12) {
         return false;
     }
     // Permissions for both directions under the CURRENT mode (M2: the tag

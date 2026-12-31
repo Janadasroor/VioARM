@@ -1610,17 +1610,24 @@ impl<M: Bus> Bus for SystemMemory<M> {
     /// flash region with its erase-on-read and program semantics) is
     /// `Indirect`, forcing a side exit to the interpreter.
     fn translate(&mut self, addr: u32, _access: MpuAccess) -> DataTranslate {
-        // Bit-band aliases need read-modify-write semantics: never mapped
-        // (unless directly serviced, which wins — see `directly_mapped`).
-        if bitband_target(addr).is_some() && !self.directly_mapped(addr) {
+        // Whole-page check: JIT TLB entries claim `[page_base, page_base + 0x1000)`,
+        // so reject if any indirect/MMIO/bitband/gated range overlaps the page.
+        let page_base = addr & !0xFFF;
+        let page_end = page_base.saturating_add(0xFFF);
+        let overlaps = |r: &Region| {
+            r.len > 0 && r.base <= page_end && r.base.saturating_add(r.len - 1) >= page_base
+        };
+        if (bitband_target(page_base).is_some() || bitband_target(page_end).is_some())
+            && !self.directly_mapped(addr)
+        {
             return DataTranslate::Indirect;
         }
-        if self.route_device(addr).is_some() {
+        if self.devices.iter().any(|d| d.ranges().iter().any(overlaps)) {
             return DataTranslate::Indirect;
         }
-        if self.scb.ranges().iter().any(|r| r.contains(addr))
-            || self.nvic.ranges().iter().any(|r| r.contains(addr))
-            || self.itm.ranges().iter().any(|r| r.contains(addr))
+        if self.scb.ranges().iter().any(overlaps)
+            || self.nvic.ranges().iter().any(overlaps)
+            || self.itm.ranges().iter().any(overlaps)
         {
             return DataTranslate::Indirect;
         }
@@ -1628,7 +1635,7 @@ impl<M: Bus> Bus for SystemMemory<M> {
         // enabled window is plain backing flash (mirrors `read_backing`).
         for gate in [&self.qspi, &self.qspi2].into_iter().flatten() {
             let guard = gate.lock().unwrap_or_else(|e| e.into_inner());
-            if guard.region.contains(addr) {
+            if overlaps(&guard.region) {
                 if !guard.enabled {
                     return DataTranslate::Indirect;
                 }
@@ -1638,11 +1645,7 @@ impl<M: Bus> Bus for SystemMemory<M> {
         // The gated flash region reads through erase handling and writes
         // through program gating: never directly mapped.
         if let Some(g) = &self.flash {
-            if g.lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .region
-                .contains(addr)
-            {
+            if overlaps(&g.lock().unwrap_or_else(|e| e.into_inner()).region) {
                 return DataTranslate::Indirect;
             }
         }
@@ -1743,6 +1746,10 @@ impl<M: Bus> PeripheralBus for SystemMemory<M> {
 
     fn mpu_check(&mut self, addr: u32, access: MpuAccess, privileged: bool, exception: u8) -> bool {
         self.scb.mpu_check(addr, access, privileged, exception)
+    }
+
+    fn mpu_page_uniform(&self, page_base: u32) -> bool {
+        self.scb.mpu_page_uniform(page_base)
     }
 
     fn config_epoch(&self) -> Option<u64> {

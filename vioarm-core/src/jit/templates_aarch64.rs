@@ -2177,7 +2177,9 @@ fn emit_dpreg(
         CarrySrc::Current => CarrySrc::Current,
         CarrySrc::Static(_) => unreachable!("shifts never produce static carry"),
     };
-    load(ops, rn, true);
+    if !matches!(op, O::Mov | O::Mvn) {
+        load(ops, rn, true);
+    }
     exec_dp_op(ops, op, rd, set_flags, carry);
     true
 }

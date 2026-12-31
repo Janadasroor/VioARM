@@ -131,6 +131,7 @@ impl TbBody {
                 pc: self.pc,
                 secure: self.secure,
                 isa: self.isa,
+                it_entry: self.it_entry,
                 mpu_epoch: MpuEpoch::initial(),
             },
             insns: self.ops.len() as u16,
@@ -273,8 +274,10 @@ pub fn build_tb<B: Bus>(
     };
 
     let last_byte = cur.wrapping_sub(1);
-    let page_count = (last_byte >> PAGE_SHIFT)
-        .wrapping_sub(start_page)
+    if last_byte < pc {
+        return None;
+    }
+    let page_count = ((last_byte >> PAGE_SHIFT) - start_page)
         .saturating_add(1)
         .max(1);
     Some(TbBody {
@@ -650,9 +653,29 @@ fn seal32(inst: &Inst32) -> Seal {
         | Inst32::MovWide { rd: 15, .. }
         | Inst32::Div { rd: 15, .. }
         | Inst32::Mul { rd: 15, .. } => Seal::ControlFlow,
-        Inst32::Mem { rt: 15, .. } => Seal::ControlFlow,
-        Inst32::LdrdStrd { rt: 15, .. } | Inst32::LdrdStrd { rt2: 15, .. } => Seal::ControlFlow,
-        Inst32::LdmStm { regs, .. } if regs & (1_u16 << 15) != 0 => Seal::ControlFlow,
+        Inst32::Mul { op, ra: 15, .. }
+            if matches!(
+                op,
+                crate::cpu::decode32::MulOp::Smull
+                    | crate::cpu::decode32::MulOp::Umull
+                    | crate::cpu::decode32::MulOp::Smlal
+                    | crate::cpu::decode32::MulOp::Umlal
+            ) =>
+        {
+            Seal::ControlFlow
+        }
+        Inst32::Mem { rt: 15, .. } | Inst32::Mem { rn: 15, writeback: true, .. } => {
+            Seal::ControlFlow
+        }
+        Inst32::LdrdStrd { rt: 15, .. }
+        | Inst32::LdrdStrd { rt2: 15, .. }
+        | Inst32::LdrdStrd { rn: 15, writeback: true, .. } => Seal::ControlFlow,
+        Inst32::LdmStm { regs, rn, writeback, .. }
+            if (regs & (1_u16 << 15) != 0) || (*rn == 15 && *writeback) =>
+        {
+            Seal::ControlFlow
+        }
+        Inst32::Lda { rt: 15, .. } => Seal::ControlFlow,
         Inst32::DpReg { .. }
         | Inst32::DpImm { .. }
         | Inst32::MovWide { .. }

@@ -742,6 +742,12 @@ impl Scb {
         self.bfar = addr;
     }
 
+    /// True when the MPU is disabled so a full 4 KiB page is safe to cache in the JIT TLB.
+    #[must_use]
+    pub fn mpu_page_uniform(&self, _page_base: u32) -> bool {
+        (self.mpu.ctrl & 0x1) == 0
+    }
+
     /// Whether the MPU permits the core's `access` to `addr` in the given
     /// privilege and exception context. Disabled by reset, so plain execution
     /// is unaffected until firmware enables it.

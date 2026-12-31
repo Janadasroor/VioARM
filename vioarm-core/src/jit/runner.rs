@@ -136,6 +136,7 @@ struct LinkKey {
     pc: u32,
     secure: bool,
     isa: Isa,
+    it_entry: u8,
 }
 
 /// The exit-owning block's linkage data (P2-6, resolved per native exit):
@@ -306,6 +307,7 @@ impl TbRunner {
             secure,
             isa,
             mpu_epoch: self.cache.epoch(),
+            it_entry,
         };
         // One probe returns owned copies (the borrow ends before content
         // probes re-borrow the cache; no second lookup). A hit
@@ -313,7 +315,7 @@ impl TbRunner {
         // generation: a matching generation means no byte could have
         // changed since the last validation). Any mismatch rebuilds.
         let probed: Option<(TbMeta, Option<NativeBlock>, Vec<TbOp>)> =
-            self.cache.get(pc, secure, isa).map(|hit| match hit {
+            self.cache.get(pc, secure, isa, it_entry).map(|hit| match hit {
                 Got::Native(meta, native) => (*meta, Some(native.clone()), Vec::new()),
                 Got::Interp(meta, ops) => (*meta, None, ops.to_vec()),
             });
@@ -487,6 +489,7 @@ impl TbRunner {
             // target): commit the native prefix exactly, then report what
             // the stepper reports — no commit for the trapping op itself.
             self.commit_prefix(core, exit.pc, npc)?;
+            core.regs.pc = npc;
             return Err(HaltCause::NonThumbTarget);
         }
         let end_pc = npc;
@@ -515,7 +518,7 @@ impl TbRunner {
         core.regs.pc = end_pc;
         // Link the traversed edge for next time (tracked buses only: the
         // native gate dereferences the generation counter).
-        if tracked && (reason == EXIT_FALL || reason == EXIT_BRANCH) {
+        if tracked && core.itstate == 0 && (reason == EXIT_FALL || reason == EXIT_BRANCH) {
             self.link_edge(core, exit.key, &exit.native, npc);
         }
         Ok(BlockOutcome {
@@ -540,6 +543,7 @@ impl TbRunner {
                     pc: meta.key.pc,
                     secure: meta.key.secure,
                     isa: meta.key.isa,
+                    it_entry: meta.key.it_entry,
                 },
                 native: native.clone(),
                 last_load: native.last_load(),
@@ -549,7 +553,7 @@ impl TbRunner {
         }
         let found: Option<(TbMeta, NativeBlock)> = self
             .cache
-            .get(cur_pc, meta.key.secure, meta.key.isa)
+            .get(cur_pc, meta.key.secure, meta.key.isa, 0)
             .and_then(|hit| match hit {
                 Got::Native(tmeta, tnative) => Some((*tmeta, tnative.clone())),
                 Got::Interp(..) => None,
@@ -560,6 +564,7 @@ impl TbRunner {
                     pc: tmeta.key.pc,
                     secure: tmeta.key.secure,
                     isa: tmeta.key.isa,
+                    it_entry: tmeta.key.it_entry,
                 },
                 last_load: tnative.last_load(),
                 branch_delta: tmeta.branch_delta,
@@ -573,6 +578,7 @@ impl TbRunner {
                         pc: meta.key.pc,
                         secure: meta.key.secure,
                         isa: meta.key.isa,
+                        it_entry: meta.key.it_entry,
                     },
                     native: native.clone(),
                     last_load: native.last_load(),
@@ -601,6 +607,7 @@ impl TbRunner {
         let mut ops = 0usize;
         while pc != op_pc {
             let Some((_, len)) = fetch_op(core.mem_mut(), pc, isa) else {
+                core.regs.pc = pc;
                 return Err(HaltCause::FetchAbort);
             };
             let next = pc.wrapping_add(len);
@@ -633,6 +640,7 @@ impl TbRunner {
         let mut ops = self.commit_prefix(core, start_pc, op_pc)?;
         let isa = core.isa;
         let Some((op, len)) = fetch_op(core.mem_mut(), op_pc, isa) else {
+            core.regs.pc = op_pc;
             return Err(HaltCause::FetchAbort);
         };
         let npc = match op {
@@ -641,7 +649,10 @@ impl TbRunner {
         };
         let npc = match npc {
             Ok(Next::Advance(addr)) => addr,
-            Ok(Next::Stop(cause)) | Err(cause) => return Err(cause),
+            Ok(Next::Stop(cause)) | Err(cause) => {
+                core.regs.pc = op_pc;
+                return Err(cause);
+            }
         };
         core.commit_step(op_pc, npc);
         ops += 1;
@@ -689,7 +700,10 @@ impl TbRunner {
         let mut ops = self.commit_prefix(core, start_pc, op_pc)?;
         let npc = match core.branch_native(target) {
             Ok(Next::Advance(addr)) => addr,
-            Ok(Next::Stop(cause)) | Err(cause) => return Err(cause),
+            Ok(Next::Stop(cause)) | Err(cause) => {
+                core.regs.pc = op_pc;
+                return Err(cause);
+            }
         };
         core.commit_step(op_pc, npc);
         ops += 1;
@@ -697,7 +711,10 @@ impl TbRunner {
         let isa = core.isa;
         let fall = match fetch_op(core.mem_mut(), op_pc, isa) {
             Some((_, len)) => op_pc.wrapping_add(len),
-            None => return Err(HaltCause::FetchAbort),
+            None => {
+                core.regs.pc = op_pc;
+                return Err(HaltCause::FetchAbort);
+            }
         };
         Ok(BlockOutcome {
             ops: ops + chained_ops as usize,
@@ -733,11 +750,12 @@ impl TbRunner {
             secure: key.secure,
             isa: key.isa,
             mpu_epoch: self.cache.epoch(),
+            it_entry: 0,
         };
         // Probe without holding the borrow across validation/linking.
         let target: Option<(TbMeta, NativeBlock)> = self
             .cache
-            .get(npc, key.secure, key.isa)
+            .get(npc, key.secure, key.isa, 0)
             .and_then(|hit| match hit {
                 Got::Native(tmeta, tnative) => Some((*tmeta, tnative.clone())),
                 Got::Interp(..) => None,
@@ -859,7 +877,7 @@ impl TbRunner {
                 }
                 // Native-cached successors need no emission (edges link to
                 // them directly).
-                if matches!(self.cache.get(t, secure, isa), Some(Got::Native(..))) {
+                if matches!(self.cache.get(t, secure, isa, 0), Some(Got::Native(..))) {
                     continue;
                 }
                 let Some(sbody) = build_tb(core.mem_mut(), t, secure, isa, 0) else {
@@ -961,6 +979,7 @@ impl TbRunner {
                             pc: gmeta.key.pc,
                             secure,
                             isa,
+                            it_entry: gmeta.key.it_entry,
                         },
                         slots,
                     ));
@@ -1018,8 +1037,15 @@ impl TbRunner {
     /// blanket-break every surviving edge (a target may have died while
     /// its source lived on). Ranges never wrap (blocks are `<= 256` B).
     fn drop_links_in(&mut self, start: u32, len: u32) {
-        let end = start.wrapping_add(len);
-        self.links.retain(|k, _| k.pc < start || k.pc >= end);
+        if len == 0 {
+            return;
+        }
+        let start_page = start >> super::tb::PAGE_SHIFT;
+        let end_page = start.saturating_add(len - 1) >> super::tb::PAGE_SHIFT;
+        self.links.retain(|k, _| {
+            let p = k.pc >> super::tb::PAGE_SHIFT;
+            p < start_page || p > end_page
+        });
         self.link_epoch = self.link_epoch.wrapping_add(1);
     }
 
@@ -1491,11 +1517,11 @@ mod tests {
         core.itstate = 1;
         assert!(runner.run_block(&mut core).unwrap().is_none());
         assert_eq!(runner.stats().fallbacks, 1);
-        // Drained again: a fresh plain block builds and runs (the NOPs are
-        // not predicable, so nothing native ever ran predicated).
+        // Drained again: because `TbKey` includes `it_entry`, the plain
+        // block stayed cached without colliding with the predicated probe.
         core.itstate = 0;
         let outcome = runner.run_block(&mut core).unwrap().unwrap();
-        assert!(!outcome.cached);
+        assert!(outcome.cached);
         assert_eq!(core.regs.pc, 0x1004);
     }
 

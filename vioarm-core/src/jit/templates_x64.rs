@@ -1121,6 +1121,7 @@ fn cmp_ri(ops: &mut A, rn: u8, imm: i32, merge: bool) -> bool {
 /// fast path pays one extra `jmp` over the probe; colliding hot pages
 /// settle instead of side-exiting every access.
 fn mem_guard(ops: &mut A, size: u32, is_write: bool, trap: bool, side: dynasmrt::DynamicLabel) {
+    dynasm!(ops ; .arch x64 ; mov r10d, ecx);
     if size > 1 {
         // Page-cross check (host pages need not be adjacent).
         let limit = (0x1000 - size) as i32;
@@ -1150,7 +1151,6 @@ fn mem_guard(ops: &mut A, size: u32, is_write: bool, trap: bool, side: dynasmrt:
     let vptr = vtag + 8;
     dynasm!(ops
         ; .arch x64
-        ; mov r10d, ecx
         ; mov rsi, [rsp]
         ; mov rsi, [rsi + tlb]
         ; mov eax, r10d
@@ -1329,7 +1329,7 @@ fn emit_push(ops: &mut A, regs: u8, include_lr: bool, pc: u32) -> bool {
     // Cursor: `R8D = sp - 4n`.
     load(ops, 13, false);
     dynasm!(ops ; .arch x64 ; mov r8d, ecx ; sub r8d, 4 * n);
-    dynasm!(ops ; .arch x64 ; test r8d, 3 ; jnz =>side);
+    dynasm!(ops ; .arch x64 ; mov r10d, r8d ; test r8d, 3 ; jnz =>side);
     // Phase 1: probe every word effect-free, ascending.
     for (off, _) in &slots {
         let off = *off;
@@ -1364,7 +1364,7 @@ fn emit_pop(ops: &mut A, regs: u8, pc: u32) -> bool {
     let side = ops.new_dynamic_label();
     // Cursor: `R8D = sp`.
     load(ops, 13, false);
-    dynasm!(ops ; .arch x64 ; mov r8d, ecx ; test r8d, 3 ; jnz =>side);
+    dynasm!(ops ; .arch x64 ; mov r8d, ecx ; mov r10d, r8d ; test r8d, 3 ; jnz =>side);
     let mut idx = 0i32;
     for r in 0..8u8 {
         if regs & (1 << r) == 0 {
@@ -1405,7 +1405,7 @@ fn emit_pop_pc(ops: &mut A, regs: u8, pc: u32, tape: &mut super::templates::Slot
     let side = ops.new_dynamic_label();
     let pb = ops.new_dynamic_label();
     load(ops, 13, false);
-    dynasm!(ops ; .arch x64 ; mov r8d, ecx ; test r8d, 3 ; jnz =>side);
+    dynasm!(ops ; .arch x64 ; mov r8d, ecx ; mov r10d, r8d ; test r8d, 3 ; jnz =>side);
     let mut idx = 0i32;
     for r in 0..8u8 {
         if regs & (1 << r) == 0 {
@@ -1478,7 +1478,7 @@ fn emit_ldmstm16(ops: &mut A, is_load: bool, rn: u8, regs: u8, pc: u32) -> bool 
     // Cursor: `R8D = Rn`.
     load(ops, rn, false);
     // Thumb-1 multiples fault on unaligned bases (not trap-gated).
-    dynasm!(ops ; .arch x64 ; mov r8d, ecx ; test r8d, 3 ; jnz =>side);
+    dynasm!(ops ; .arch x64 ; mov r8d, ecx ; mov r10d, r8d ; test r8d, 3 ; jnz =>side);
     let mut idx = 0i32;
     for r in 0..8u8 {
         if regs & (1 << r) == 0 {
@@ -1793,7 +1793,7 @@ fn emit_ldmstm32(
     }
     // Word-aligned transfer base (least-significant bits ignored nowhere
     // — a nonzero value faults, trap-independent).
-    dynasm!(ops ; .arch x64 ; test r8d, 3 ; jnz =>side);
+    dynasm!(ops ; .arch x64 ; mov r10d, r8d ; test r8d, 3 ; jnz =>side);
     let mut idx = 0i32;
     for r in 0..16u8 {
         if regs & (1u16 << r) == 0 {
@@ -2290,7 +2290,9 @@ fn emit_dpreg(
         CarrySrc::Current => CarrySrc::Current,
         CarrySrc::Static(_) => unreachable!("shifts never produce static carry"),
     };
-    load(ops, rn, true);
+    if !matches!(op, O::Mov | O::Mvn) {
+        load(ops, rn, true);
+    }
     exec_dp_op(ops, op, rd, set_flags, carry);
     true
 }

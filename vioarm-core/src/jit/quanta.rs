@@ -147,19 +147,25 @@ impl<M: PeripheralBus> Machine<M> {
         let mut ops = 0u64;
         let end = self.burst_tb(runner, max_ops, &mut ops);
         let errored = end.is_err();
+        let burst_cycles = self.core.cyccnt.wrapping_sub(start);
+        self.core.mem().tick_by(burst_cycles);
         // Boundary (E1/E5): one delivery max, skipped when halted and when
-        // an exception return still owes its restored instruction.
+        // an exception return still owes its restored instruction. Peripherals
+        // already ticked above so expiring timers fire on this boundary.
         if !errored {
             if std::mem::take(&mut self.core.just_returned) {
                 // The restored instruction runs first next quantum.
             } else if !self.core.sleeping {
                 if let Some(n) = self.scan_pending() {
                     self.deliver(n)?;
+                    let extra = self.core.cyccnt.wrapping_sub(start).wrapping_sub(burst_cycles);
+                    if extra > 0 {
+                        self.core.mem().tick_by(extra);
+                    }
                 }
             }
         }
         let cycles = self.core.cyccnt.wrapping_sub(start);
-        self.core.mem().tick_by(cycles);
         end.map(|end| QuantumOutcome { ops, cycles, end })
     }
 

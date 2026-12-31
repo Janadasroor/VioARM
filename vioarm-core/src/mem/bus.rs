@@ -348,6 +348,12 @@ pub trait PeripheralBus: Bus {
         true
     }
 
+    /// Whether the full 4 KiB page `[page_base, page_base + 0x1000)` has uniform
+    /// MPU permissions and is safe to cache as a single JIT TLB entry.
+    fn mpu_page_uniform(&self, _page_base: u32) -> bool {
+        true
+    }
+
     /// Generation of fetch-affecting configuration (MPU regions/enablement,
     /// SAU/IDAU attribution, and whatever else can change what an already-
     /// decoded block means). The JIT runner purges its cache when this
