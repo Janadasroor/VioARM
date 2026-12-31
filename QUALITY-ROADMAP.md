@@ -76,14 +76,14 @@ Never patch around a symptom in a downstream layer. Every bug class belongs to o
 
 **Goal:** Memory-safe, race-free, deterministic co-simulation across Linux, macOS, and Windows.
 
-- [ ] **5.1 VioARM C ABI (`vioarm-cosim`)**:
+- [x] **5.1 VioARM C ABI (`vioarm-cosim`)**:
   - Keep `cbindgen` header sync (`vioarm_cosim_abi.h`) mandatory in CI.
   - Test every `extern "C"` entry point with NULL pointers, zero lengths, invalid UTF-8, concurrent thread contention (`try_claim`), and destroy-while-busy.
   - Replace single-global `g_active_ctx` in `vioarm_xspice_shim.c` with per-instance context routing so multiple simultaneous MCUs in one SPICE netlist cannot interleave.
-- [ ] **5.2 VioMATRIXC (`ngspice` fork)**:
+- [x] **5.2 VioMATRIXC (`ngspice` fork)**:
   - Add an AddressSanitizer + UndefinedBehaviorSanitizer (`-fsanitize=address,undefined`) CI test covering `viospice_bridge.c`, `viospice_jit`, and `d_cosim` with edge-case inputs (NULL ports/params, >64 inputs heap fallback, V1/V2 no-op callbacks, concurrent registry access).
   - Add a Windows MinGW/MSVC CI build check to continuously verify the `SRWLOCK` path in `viospice_bridge.c` and DLL symbol lookup in `viospice_jit`.
-- [ ] **5.3 Protocol & tooling (`vioarm-gdb`, `semihost`, `hooks`)**:
+- [x] **5.3 Protocol & tooling (`vioarm-gdb`, `semihost`, `hooks`)**:
   - Fuzz `vioarm-gdb` RSP packet parser (`read_packet` + `Session::handle`) with malformed hex checksums, `no_ack` mode, truncated writes, and oversized frames.
   - Run `cargo-fuzz` targets under `fuzz/` on a scheduled weekly workflow.
 
@@ -91,13 +91,13 @@ Never patch around a symptom in a downstream layer. Every bug class belongs to o
 
 **Goal:** Catch bugs before merge, not after.
 
-- [ ] **6.1 Mandatory PR Gates (`ci.yml`)**:
+- [x] **6.1 Mandatory PR Gates (`ci.yml`)**:
   - `cargo fmt --check` and `cargo clippy --workspace --all-targets -- -D warnings`.
   - MSRV `1.83.0` compilation check (prevents accidental 1.84+ stdlib regressions).
   - Full workspace `cargo test` (`vioarm-jit-call`, `vioarm-core --features jit`, `vioarm-qemu`, `vioarm-cosim`, `vioarm-gdb`, `vioarm-cli`).
   - `FUZZ_TRIALS=2000 cargo test -p vioarm-core --features jit --test jit_fuzz`.
   - `vioarm-svd` determinism check + `cbindgen` header sync check.
-- [ ] **6.2 Nightly / Scheduled Deep Gates**:
+- [x] **6.2 Nightly / Scheduled Deep Gates**:
   - `FUZZ_TRIALS=50000` JIT differential fuzzing + `cargo-fuzz` (decoder, loader, GDB RSP, snapshot).
   - VioMATRIXC ASan/UBSan C/XSPICE build & test + representative closed-loop cosim suite.
   - Cross-target build check (`aarch64-unknown-linux-gnu` and `x86_64-pc-windows-gnu`) so AArch64 JIT and Win64 ABI/SRWLOCK paths never bit-rot.

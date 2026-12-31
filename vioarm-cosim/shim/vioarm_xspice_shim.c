@@ -69,23 +69,34 @@ typedef struct {
     uint8_t out_init[MAX_PINS * 2];
 } ShimCtx;
 
-/* Multi-chip handle registry mirroring VioAVR's avr_cosim_shim.cpp. */
+/* Multi-chip handle & context registry mirroring VioAVR's avr_cosim_shim.cpp. */
 static struct VioArmHandle *g_chip_handles[MAX_REGISTERED_CHIPS] = { NULL };
+static ShimCtx *g_chip_ctxs[MAX_REGISTERED_CHIPS] = { NULL };
 
-static int register_chip_handle(struct VioArmHandle *handle) {
+static int register_chip_ctx(ShimCtx *ctx) {
+    if (!ctx || !ctx->vio) return -1;
     for (int i = 0; i < MAX_REGISTERED_CHIPS; i++) {
         if (!g_chip_handles[i]) {
-            g_chip_handles[i] = handle;
+            g_chip_handles[i] = ctx->vio;
+            g_chip_ctxs[i] = ctx;
             return i;
         }
     }
     return -1;
 }
 
-static void unregister_chip_handle(int slot, struct VioArmHandle *handle) {
-    if (slot >= 0 && slot < MAX_REGISTERED_CHIPS && g_chip_handles[slot] == handle) {
+static void unregister_chip_ctx(int slot, ShimCtx *ctx) {
+    if (slot >= 0 && slot < MAX_REGISTERED_CHIPS && g_chip_ctxs[slot] == ctx) {
         g_chip_handles[slot] = NULL;
+        g_chip_ctxs[slot] = NULL;
     }
+}
+
+static ShimCtx *find_fallback_live_ctx(void) {
+    for (int i = MAX_REGISTERED_CHIPS - 1; i >= 0; i--) {
+        if (g_chip_ctxs[i] && g_chip_ctxs[i]->vio) return g_chip_ctxs[i];
+    }
+    return NULL;
 }
 
 VIOARM_COSIM_EXPORT const char *vioarm_cosim_abi_tag(void) {
@@ -123,12 +134,33 @@ typedef void (*viospice_jit_v2_func_t)(
     double *output,
     double *jacobian);
 
+/* Route a `viospice_jit` callback to a specific MCU instance when `block_id`
+ * carries an explicit `chip<N>_` or `mcu<N>_` prefix; otherwise fall back to
+ * the active context (or any remaining live registered context). */
+static ShimCtx *resolve_jit_ctx(const char *block_id) {
+    if (block_id) {
+        const char *p = block_id;
+        if (*p == '"') p++;
+        if ((strncmp(p, "chip", 4) == 0 && p[4] >= '0' && p[4] <= '9') ||
+            (strncmp(p, "mcu", 3) == 0 && p[3] >= '0' && p[3] <= '9')) {
+            const char *digits = (p[0] == 'c') ? (p + 4) : (p + 3);
+            int idx = atoi(digits);
+            if (idx >= 0 && idx < MAX_REGISTERED_CHIPS && g_chip_ctxs[idx] && g_chip_ctxs[idx]->vio) {
+                return g_chip_ctxs[idx];
+            }
+        }
+    }
+    if (g_active_ctx && g_active_ctx->vio) return g_active_ctx;
+    return find_fallback_live_ctx();
+}
+
 static inline void vioarm_jit_dac_ch(
+    const char *block_id,
     uint32_t ch,
     double *output,
     double *jacobian) {
     if (!output) return;
-    ShimCtx *ctx = g_active_ctx;
+    ShimCtx *ctx = resolve_jit_ctx(block_id);
     double v = (ctx && ch < NUM_DAC_CH) ? ctx->cached_dac[ch] : 0.0;
     struct VioArmHandle *h = (ctx && ctx->vio) ? ctx->vio : vioarm_cosim_get_active_handle();
     if (h) {
@@ -141,12 +173,13 @@ static inline void vioarm_jit_dac_ch(
 }
 
 static inline void vioarm_jit_adc_ch(
+    const char *block_id,
     uint32_t ch,
     const double *inputs,
     double *output,
     double *jacobian) {
     if (!output) return;
-    ShimCtx *ctx = g_active_ctx;
+    ShimCtx *ctx = resolve_jit_ctx(block_id);
     double vin = inputs ? inputs[0] : 0.0;
     struct VioArmHandle *h = (ctx && ctx->vio) ? ctx->vio : vioarm_cosim_get_active_handle();
     if (h) {
@@ -160,16 +193,16 @@ static inline void vioarm_jit_adc_ch(
     static void vioarm_jit_dac##N(                                         \
         const char *block_id, double t, const double *inputs,              \
         double *output, double *jacobian) {                                \
-        (void)block_id; (void)t; (void)inputs;                             \
-        vioarm_jit_dac_ch((N), output, jacobian);                          \
+        (void)t; (void)inputs;                                             \
+        vioarm_jit_dac_ch(block_id, (N), output, jacobian);                \
     }
 
 #define DEFINE_ADC_CB(N)                                                   \
     static void vioarm_jit_adc##N(                                         \
         const char *block_id, double t, const double *inputs,              \
         double *output, double *jacobian) {                                \
-        (void)block_id; (void)t;                                           \
-        vioarm_jit_adc_ch((N), inputs, output, jacobian);                  \
+        (void)t;                                                           \
+        vioarm_jit_adc_ch(block_id, (N), inputs, output, jacobian);                  \
     }
 
 DEFINE_DAC_CB(0)
@@ -471,13 +504,13 @@ static void vioarm_cleanup(struct co_info *pinfo) {
     if (!pinfo) return;
     ShimCtx *ctx = (ShimCtx *)pinfo->handle;
     if (!ctx) return;
-    if (g_active_ctx == ctx) {
-        g_active_ctx = NULL;
-    }
     if (ctx->vio) {
-        unregister_chip_handle(ctx->chip_slot, ctx->vio);
+        unregister_chip_ctx(ctx->chip_slot, ctx);
         vioarm_cosim_destroy(ctx->vio);
         ctx->vio = NULL;
+    }
+    if (g_active_ctx == ctx) {
+        g_active_ctx = find_fallback_live_ctx();
     }
     free(ctx);
     pinfo->handle = NULL;
@@ -541,7 +574,7 @@ void Cosim_setup(struct co_info *pinfo) {
         free(ctx);
         return;
     }
-    ctx->chip_slot = register_chip_handle(ctx->vio);
+    ctx->chip_slot = register_chip_ctx(ctx);
 
     g_active_ctx = ctx;
 
