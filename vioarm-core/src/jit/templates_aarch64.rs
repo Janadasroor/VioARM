@@ -121,6 +121,15 @@ fn writeback(ops: &mut A) {
     );
 }
 
+/// Write back N/Z/C sitting in `w9` (bits 31:29) to `w23`, preserving V (bit 28).
+fn writeback_nzc(ops: &mut A) {
+    dynasm!(ops
+        ; .arch aarch64
+        ; lsr w9, w9, #29
+        ; bfi w23, w9, #29, #3
+    );
+}
+
 /// Merge full NZCV from the live condition flags (read immediately after
 /// the flag-setting op + stores only — `cset` reads flags without
 /// touching them, so no `mrs` sysreg access is needed anywhere).
@@ -155,7 +164,6 @@ fn merge_nz(ops: &mut A) {
         ; orr w9, w9, w10
         ; lsr w9, w9, #30
         ; bfi w23, w9, #30, #2
-        ; bfc w23, #28, #1
     );
 }
 
@@ -867,11 +875,11 @@ fn shift_reg_seq(ops: &mut A, rd: u8, kind: crate::cpu::decode16::Shift, pred: b
                 ; mov w9, w10
             );
             if !pred {
-                writeback(ops);
+                writeback_nzc(ops);
             }
         }
         S::Lsr => {
-            // Result 0; C = (count == 32) & bit31(v); N = 0, Z = 1, V = 0.
+            // Result 0; C = (count == 32) & bit31(v); N = 0, Z = 1, V preserved.
             dynasm!(ops ; .arch aarch64 ; movz w0, #0);
             store(ops, rd);
             dynasm!(ops
@@ -885,11 +893,11 @@ fn shift_reg_seq(ops: &mut A, rd: u8, kind: crate::cpu::decode16::Shift, pred: b
                 ; mov w9, w10
             );
             if !pred {
-                writeback(ops);
+                writeback_nzc(ops);
             }
         }
         S::Asr => {
-            // Result signfill; C = N = sign(v); Z = !sign; V = 0.
+            // Result signfill; C = N = sign(v); Z = !sign; V preserved.
             dynasm!(ops ; .arch aarch64 ; asr w0, w10, #31);
             store(ops, rd);
             dynasm!(ops
@@ -904,7 +912,7 @@ fn shift_reg_seq(ops: &mut A, rd: u8, kind: crate::cpu::decode16::Shift, pred: b
                 ; mov w9, w11
             );
             if !pred {
-                writeback(ops);
+                writeback_nzc(ops);
             }
         }
         S::Ror => unreachable!("dispatched above"),
@@ -2330,8 +2338,7 @@ fn emit_mrs(ops: &mut A, rd: u8, sys: crate::cpu::decode32::SysReg, pc: u32) -> 
             true
         }
         S::Epsr => {
-            let t = XPSR_T;
-            dynasm!(ops ; .arch aarch64 ; mov w0, t);
+            dynasm!(ops ; .arch aarch64 ; movz w0, #0);
             store(ops, rd);
             true
         }
@@ -2531,13 +2538,28 @@ fn emit_msr(ops: &mut A, rn: u8, sys: crate::cpu::decode32::SysReg, pc: u32) -> 
             true
         }
         S::Primask => {
+            let allow = ops.new_dynamic_label();
+            let done = ops.new_dynamic_label();
+            let ipsr = ipsr_off();
+            let control = control_off();
             let primask = primask_off();
             dynasm!(ops
                 ; .arch aarch64
+                ; ldr x9, [sp, #48]
+                ; ldr x9, [x9, ipsr]
+                ; ldrb w10, [x9]
+                ; cbnz w10, =>allow
+                ; ldr x9, [sp, #48]
+                ; ldr x9, [x9, control]
+                ; ldr w10, [x9]
+                ; tst w10, #1
+                ; b.ne =>done
+                ; =>allow
                 ; and w0, w0, #1
                 ; ldr x9, [sp, #48]
                 ; ldr x9, [x9, primask]
                 ; strb w0, [x9]
+                ; =>done
             );
             true
         }
@@ -2871,5 +2893,5 @@ fn carry_in_w1(ops: &mut A) {
         ; orr w9, w9, w10
         ; orr w9, w9, w11
     );
-    writeback(ops);
+    writeback_nzc(ops);
 }

@@ -869,11 +869,7 @@ impl TbRunner {
                 if sbody.store_mask != 0 && !tracked {
                     continue;
                 }
-                if v8m
-                    && sbody.ops.iter().any(|op| {
-                        matches!(op, TbOp::V16(crate::cpu::decode16::Inst16::Push { .. }))
-                    })
-                {
+                if v8m && sbody.ops.iter().any(Self::is_stack_limit_op) {
                     continue;
                 }
                 let mut smeta = sbody.to_meta();
@@ -934,11 +930,7 @@ impl TbRunner {
         // v8-M cores keep PUSH blocks interpreted, where the check runs.
         // (16-bit STM cannot address `sp` — 3-bit `rn` — and no 32-bit
         // store checks limits, so PUSH is the only gated form.)
-        let limit_risk = core.is_v8m()
-            && body
-                .ops
-                .iter()
-                .any(|op| matches!(op, TbOp::V16(crate::cpu::decode16::Inst16::Push { .. })));
+        let limit_risk = core.is_v8m() && body.ops.iter().any(Self::is_stack_limit_op);
         if self.use_native && (body.store_mask == 0 || tracked) && !limit_risk {
             // The conditional-taken delta derives from the exit shape
             // (exactly the two-static `taken + fall` seals estimate
@@ -1087,9 +1079,25 @@ impl TbRunner {
     /// bypass newly armed hooks mid-chain). Cached blocks stay (hook
     /// ranges don't alter code bytes — the entry overlap gate refuses
     /// them while armed and reuses them after withdrawal).
+    fn is_stack_limit_op(op: &TbOp) -> bool {
+        matches!(
+            op,
+            TbOp::V16(crate::cpu::decode16::Inst16::Push { .. })
+                | TbOp::V32(crate::cpu::decode32::Inst32::LdmStm {
+                    is_load: false,
+                    rn: 13,
+                    writeback: true,
+                    dec_before: true,
+                    ..
+                })
+        )
+    }
+
     fn poll_hooks<B: PeripheralBus>(&mut self, core: &mut Core<B>) {
         let gen = core.mem_mut().hooks().map(|h| h.gen());
         if self.last_hooks_gen != gen {
+            self.cache.bump_epoch();
+            self.tlb.clear();
             self.links.clear();
             self.link_epoch = self.link_epoch.wrapping_add(1);
             self.last_hooks_gen = gen;

@@ -176,20 +176,22 @@ impl<M: PeripheralBus> Machine<M> {
                 return Ok(QuantumEnd::Budget);
             }
             if self.core.sleeping {
-                match self.scan_pending() {
-                    // Woke: deliver and continue the burst (the entry is not
-                    // a retired op, so the budget does not advance — forward
-                    // progress is guaranteed by acknowledge consuming it).
-                    Some(n) => self.deliver(n)?,
-                    None => {
-                        // Naps one accurate sleeping cycle, mirroring
-                        // `run_instruction`'s asleep accounting (E3).
-                        self.core.cycles += 1;
-                        self.core.cyccnt += 1;
-                        return Ok(QuantumEnd::Sleep);
+                // ARMv7-M B1.5.18: any enabled pending exception wakes WFI/WFE
+                // even when masked by PRIMASK/FAULTMASK/BASEPRI; deliver only
+                // if unmasked.
+                let ipsr = self.core.ipsr;
+                if self.core.mem().next_exception(false, false, 0, ipsr).is_some() {
+                    self.core.sleeping = false;
+                    if let Some(n) = self.scan_pending() {
+                        self.deliver(n)?;
                     }
+                    continue;
                 }
-                continue;
+                // Naps one accurate sleeping cycle, mirroring
+                // `run_instruction`'s asleep accounting (E3).
+                self.core.cycles += 1;
+                self.core.cyccnt += 1;
+                return Ok(QuantumEnd::Sleep);
             }
             // Native chaining (P2-4) stops exactly at the remainder: the
             // quantum overshoot stays one entered block (same atomicity as

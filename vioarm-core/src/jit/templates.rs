@@ -520,7 +520,7 @@ fn flag_producer(op: &TbOp) -> bool {
             | Inst16::SubImm8 { .. }
             | Inst16::CmpImm { .. }
             | Inst16::SpecialCmp { .. } => true,
-            Inst16::ShiftImm { amount, .. } => amount != 0,
+            // Shifts preserve APSR.V, so they do not cover a prior full NZCV producer.
             Inst16::Alu { op, .. } => {
                 matches!(
                     op,
@@ -570,10 +570,38 @@ fn flag_observe(op: &TbOp) -> bool {
 /// Skipped ops are always full-mergers with a later full-merger standing
 /// between them and every observation — C/V preservation in between
 /// (merge_nz, shifts) then flows from fresh state by induction.
-fn flag_merge_bits(ops: &[TbOp]) -> Vec<bool> {
+fn flag_merge_bits(ops: &[TbOp], it_entry: u8) -> Vec<bool> {
+    use crate::cpu::decode16::Inst16;
+    let mut it_at = vec![0u8; ops.len()];
+    let mut it = it_entry;
+    for (i, op) in ops.iter().enumerate() {
+        if let TbOp::V16(Inst16::It { cond, mask }) = *op {
+            it = (cond << 4) | mask;
+        } else if it != 0 {
+            it_at[i] = it;
+            it = it_advance(it);
+        }
+    }
     let mut needs = vec![false; ops.len()];
     let mut pending = true;
     for (i, op) in ops.iter().enumerate().rev() {
+        if it_at[i] != 0 {
+            // Predicated ops read APSR for cond_bit and either suppress flags
+            // (16-bit S-forms) or execute conditionally (CMP/CMN), so they
+            // never kill liveness of earlier flag producers.
+            pending = true;
+            if flag_producer(op) {
+                needs[i] = true;
+            }
+            continue;
+        }
+        if matches!(op, TbOp::V16(Inst16::ShiftImm { amount, .. }) if *amount != 0) {
+            // Shifts update N/Z/C while preserving V: merge whenever flags are
+            // live, and keep `pending = true` so a prior V-setter still merges.
+            needs[i] = pending;
+            pending = true;
+            continue;
+        }
         if flag_observe(op) {
             pending = true;
         }
@@ -756,7 +784,7 @@ fn emit_one(
     let mut it = body.it_entry;
     let mut edged = false;
     let n = body.ops.len();
-    let merges = flag_merge_bits(&body.ops);
+    let merges = flag_merge_bits(&body.ops, body.it_entry);
     for (i, op) in body.ops.iter().enumerate() {
         if let TbOp::V16(Inst16::It { cond, mask }) = *op {
             // No-op template (the exit store materializes the set).
@@ -1204,16 +1232,16 @@ mod tests {
         });
         // Run covered by the last: only it merges.
         assert_eq!(
-            flag_merge_bits(&[adds(0), adds(1), bne]),
+            flag_merge_bits(&[adds(0), adds(1), bne], 0),
             vec![false, true, false]
         );
         // A memory observation forces the merge before it.
         assert_eq!(
-            flag_merge_bits(&[adds(0), ldr, bne]),
+            flag_merge_bits(&[adds(0), ldr, bne], 0),
             vec![true, false, false]
         );
         // Lone producer before an exit merges.
-        assert_eq!(flag_merge_bits(&[adds(0)]), vec![true]);
+        assert_eq!(flag_merge_bits(&[adds(0)], 0), vec![true]);
     }
 
     #[test]
@@ -3255,7 +3283,7 @@ mod tests {
             0x1000,
             false,
         );
-        assert_eq!(nr.r[0], crate::cpu::registers::XPSR_T);
+        assert_eq!(nr.r[0], 0);
     }
 
     #[test]

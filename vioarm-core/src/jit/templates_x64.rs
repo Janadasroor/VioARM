@@ -147,7 +147,30 @@ fn merge_nzcv(ops: &mut A) {
     );
 }
 
-/// Merge N/Z from `ah`, preserve C, clear V (matches `set_nz(res, false)`).
+/// Merge N/Z/C from `ah` (LAHF image), preserve V (matches `write_shift_flags`).
+/// Clobbers `ecx`, `esi`; preserves `eax`.
+fn merge_nzc(ops: &mut A) {
+    dynasm!(ops
+        ; .arch x64
+        ; movzx ecx, ah
+        ; mov esi, ecx
+        ; and esi, 0x80
+        ; shl esi, 24
+        ; and ecx, 0x40
+        ; shl ecx, 24
+        ; or esi, ecx
+        ; movzx ecx, ah
+        ; and ecx, 1
+        ; shl ecx, 29
+        ; or esi, ecx
+        ; mov ecx, r15d
+        ; and ecx, 0x1FFFFFFF
+        ; or ecx, esi
+        ; mov r15d, ecx
+    );
+}
+
+/// Merge N/Z from `ah`, preserve C and V (matches `set_nz(res, xpsr.v())`).
 /// Clobbers `ecx`, `esi`.
 fn merge_nz(ops: &mut A) {
     dynasm!(ops
@@ -160,7 +183,7 @@ fn merge_nz(ops: &mut A) {
         ; shl ecx, 24
         ; or esi, ecx
         ; mov ecx, r15d
-        ; and ecx, 0x2FFFFFFF
+        ; and ecx, 0x3FFFFFFF
         ; or ecx, esi
         ; mov r15d, ecx
     );
@@ -692,8 +715,7 @@ fn emit_mrs(ops: &mut A, rd: u8, sys: crate::cpu::decode32::SysReg, pc: u32) -> 
             true
         }
         S::Epsr => {
-            let t = XPSR_T as i32;
-            dynasm!(ops ; .arch x64 ; mov eax, t);
+            dynasm!(ops ; .arch x64 ; xor eax, eax);
             store(ops, rd);
             true
         }
@@ -892,12 +914,26 @@ fn emit_msr(ops: &mut A, rn: u8, sys: crate::cpu::decode32::SysReg, pc: u32) -> 
             true
         }
         S::Primask => {
+            let allow = ops.new_dynamic_label();
+            let done = ops.new_dynamic_label();
             dynasm!(ops
                 ; .arch x64
+                ; mov rsi, [rsp]
+                ; mov rsi, [rsi + ipsr_off()]
+                ; movzx ecx, BYTE [rsi]
+                ; test ecx, ecx
+                ; jnz =>allow
+                ; mov rsi, [rsp]
+                ; mov rsi, [rsi + control_off()]
+                ; mov ecx, [rsi]
+                ; test ecx, 1
+                ; jnz =>done
+                ; =>allow
                 ; and eax, 1
                 ; mov rsi, [rsp]
                 ; mov rsi, [rsi + primask_off()]
                 ; mov [rsi], al
+                ; =>done
             );
             true
         }
@@ -2489,7 +2525,7 @@ fn merge_reg(ops: &mut A) {
     dynasm!(ops
         ; .arch x64
         ; mov ecx, r15d
-        ; and ecx, 0x0FFFFFFF
+        ; and ecx, 0x1FFFFFFF
         ; or ecx, esi
         ; mov r15d, ecx
     );
@@ -2524,11 +2560,11 @@ fn shift_reg_seq(ops: &mut A, rd: u8, kind: crate::cpu::decode16::Shift, pred: b
         S::Ror => unreachable!("dispatched above"),
     }
     store(ops, rd);
-    dynasm!(ops ; .arch x64 ; lahf ; xor edx, edx);
+    dynasm!(ops ; .arch x64 ; lahf);
     // S4: predicated S-forms skip the merge (extracts touch dead scratch
     // only — the merge is the sole architectural flag write).
     if !pred {
-        merge_nzcv(ops);
+        merge_nzc(ops);
     }
     dynasm!(ops ; .arch x64 ; jmp =>end);
     // Zero count: copy through with N/Z set, C preserved, V cleared
@@ -2650,10 +2686,9 @@ fn ror_reg_seq(ops: &mut A, rd: u8, pred: bool) -> bool {
         ; test eax, eax
         ; lahf
         ; or ah, cl
-        ; xor edx, edx
     );
     if !pred {
-        merge_nzcv(ops);
+        merge_nzc(ops);
     }
     dynasm!(ops ; .arch x64 ; jmp =>end);
     // Zero count: copy through with N/Z set, C preserved, V cleared.
@@ -2876,10 +2911,10 @@ fn emit_shift_imm(
     }
     store(ops, rd);
     // CF holds the last bit out (x86 shift semantics match ARM here for
-    // 1..=31); V is always false for shifts.
-    dynasm!(ops ; .arch x64 ; lahf ; xor edx, edx);
+    // 1..=31); V is preserved for shifts.
+    dynasm!(ops ; .arch x64 ; lahf);
     if !pred && merge {
-        merge_nzcv(ops);
+        merge_nzc(ops);
     }
     true
 }
