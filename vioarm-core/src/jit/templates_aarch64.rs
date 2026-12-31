@@ -220,6 +220,17 @@ pub fn emit_fall_edge(ops: &mut A, end_pc: u32, slot: u64) {
     super::native::emit_static_edge(ops, super::native::EXIT_FALL, end_pc, slot, 0);
 }
 
+/// Per-block shared MMIO side-exit scope (no-op placeholder on AArch64).
+pub(crate) struct SharedMmioGuard;
+
+impl SharedMmioGuard {
+    pub(crate) fn begin(_ops: &mut A) -> Self {
+        Self
+    }
+
+    pub(crate) fn finish(self, _ops: &mut A) {}
+}
+
 /// Emit a block terminator (P2-2 static branches with P2-4 chained edges,
 /// P2-4 register-indirect and 32-bit branches). Consumes its edge slots
 /// from `tape` in [`exit_shape`](super::templates::exit_shape) order.

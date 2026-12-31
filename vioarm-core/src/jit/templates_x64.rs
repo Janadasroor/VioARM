@@ -48,8 +48,71 @@ pub fn emit_fall_edge(ops: &mut A, end_pc: u32, slot: u64) {
     super::native::emit_static_edge(ops, super::native::EXIT_FALL, end_pc, slot, 0);
 }
 
-fn regs_off() -> i32 {
-    core::mem::offset_of!(crate::jit::NativeCtx, regs) as i32
+/// Static branch edge with direct self-loop fast path (#4): when the
+/// target equals the current store-free block's PC, jump straight to
+/// `chain_lbl` instead of checking `LinkSlot`/`link_epoch`/`write_gen`.
+fn emit_edge(
+    ops: &mut A,
+    reason: u32,
+    target: u32,
+    tape: &mut super::templates::SlotTape<'_>,
+    taken_extra: u32,
+) {
+    let slot = tape.take();
+    if let Some((loop_pc, chain_lbl)) = tape.self_loop() {
+        if target == loop_pc {
+            if taken_extra != 0 {
+                let acc_cc = core::mem::offset_of!(crate::jit::NativeCtx, acc_cyccnt) as i32;
+                let extra = taken_extra as i32;
+                dynasm!(ops
+                    ; .arch x64
+                    ; mov rdi, [rsp]
+                    ; add QWORD [rdi + acc_cc], extra
+                );
+            }
+            dynasm!(ops ; .arch x64 ; jmp =>chain_lbl);
+            return;
+        }
+    }
+    super::native::emit_static_edge(ops, reason, target, slot, taken_extra);
+}
+
+std::thread_local! {
+    /// Active per-block shared MMIO side-exit label (`(label, used)`).
+    static SHARED_MMIO: std::cell::Cell<Option<(dynasmrt::DynamicLabel, bool)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// RAII scope for a per-block shared `mem_side_exit` tail (#5).
+pub(crate) struct SharedMmioGuard;
+
+impl SharedMmioGuard {
+    pub(crate) fn begin(ops: &mut A) -> Self {
+        let lbl = ops.new_dynamic_label();
+        SHARED_MMIO.with(|c| c.set(Some((lbl, false))));
+        Self
+    }
+
+    pub(crate) fn finish(self, ops: &mut A) {
+        let entry = SHARED_MMIO.with(|c| c.take());
+        if let Some((lbl, true)) = entry {
+            use super::native::{emit_epilogue_dynamic, EXIT_MMIO};
+            let fault = fault_off();
+            dynasm!(ops
+                ; .arch x64
+                ; =>lbl
+                ; mov rdi, [rsp]
+                ; mov [rdi + fault], r10d
+            );
+            emit_epilogue_dynamic(ops, EXIT_MMIO);
+        }
+    }
+}
+
+impl Drop for SharedMmioGuard {
+    fn drop(&mut self) {
+        SHARED_MMIO.with(|c| c.set(None));
+    }
 }
 
 fn reg_off(i: usize) -> i32 {
@@ -81,21 +144,10 @@ fn load(ops: &mut A, guest: u8, into_eax: bool) {
         (2, false) => dynasm!(ops ; .arch x64 ; mov ecx, r13d),
         (3, false) => dynasm!(ops ; .arch x64 ; mov ecx, r14d),
         _ => {
-            let ctx = regs_off();
             if into_eax {
-                dynasm!(ops
-                    ; .arch x64
-                    ; mov rsi, [rsp]
-                    ; mov rsi, [rsi + ctx]
-                    ; mov eax, [rsi + off]
-                );
+                dynasm!(ops ; .arch x64 ; mov eax, [rbp + off]);
             } else {
-                dynasm!(ops
-                    ; .arch x64
-                    ; mov rsi, [rsp]
-                    ; mov rsi, [rsi + ctx]
-                    ; mov ecx, [rsi + off]
-                );
+                dynasm!(ops ; .arch x64 ; mov ecx, [rbp + off]);
             }
         }
     }
@@ -109,41 +161,27 @@ fn store(ops: &mut A, guest: u8) {
         1 => dynasm!(ops ; .arch x64 ; mov r12d, eax),
         2 => dynasm!(ops ; .arch x64 ; mov r13d, eax),
         3 => dynasm!(ops ; .arch x64 ; mov r14d, eax),
-        _ => {
-            let ctx = regs_off();
-            dynasm!(ops
-                ; .arch x64
-                ; mov rsi, [rsp]
-                ; mov rsi, [rsi + ctx]
-                ; mov [rsi + off], eax
-            );
-        }
+        _ => dynasm!(ops ; .arch x64 ; mov [rbp + off], eax),
     }
 }
 
-/// Merge full NZCV from `ah` ( LAHF image) + `dl` (V) into `r15d`.
+/// Merge full NZCV from `ah` (LAHF image) + `dl` (V) into `r15d`.
 /// Clobbers `ecx`, `esi`; preserves `eax`.
 fn merge_nzcv(ops: &mut A) {
     dynasm!(ops
         ; .arch x64
         ; movzx ecx, ah
         ; mov esi, ecx
-        ; and esi, 0x80
+        ; and esi, 0xC0
         ; shl esi, 24
-        ; and ecx, 0x40
-        ; shl ecx, 24
-        ; or esi, ecx
-        ; movzx ecx, ah
         ; and ecx, 1
         ; shl ecx, 29
         ; or esi, ecx
         ; movzx ecx, dl
         ; shl ecx, 28
         ; or esi, ecx
-        ; mov ecx, r15d
-        ; and ecx, 0x0FFFFFFF
-        ; or ecx, esi
-        ; mov r15d, ecx
+        ; and r15d, 0x0FFFFFFF
+        ; or r15d, esi
     );
 }
 
@@ -154,38 +192,26 @@ fn merge_nzc(ops: &mut A) {
         ; .arch x64
         ; movzx ecx, ah
         ; mov esi, ecx
-        ; and esi, 0x80
+        ; and esi, 0xC0
         ; shl esi, 24
-        ; and ecx, 0x40
-        ; shl ecx, 24
-        ; or esi, ecx
-        ; movzx ecx, ah
         ; and ecx, 1
         ; shl ecx, 29
         ; or esi, ecx
-        ; mov ecx, r15d
-        ; and ecx, 0x1FFFFFFF
-        ; or ecx, esi
-        ; mov r15d, ecx
+        ; and r15d, 0x1FFFFFFF
+        ; or r15d, esi
     );
 }
 
 /// Merge N/Z from `ah`, preserve C and V (matches `set_nz(res, xpsr.v())`).
-/// Clobbers `ecx`, `esi`.
+/// Clobbers `ecx`.
 fn merge_nz(ops: &mut A) {
     dynasm!(ops
         ; .arch x64
         ; movzx ecx, ah
-        ; mov esi, ecx
-        ; and esi, 0x80
-        ; shl esi, 24
-        ; and ecx, 0x40
+        ; and ecx, 0xC0
         ; shl ecx, 24
-        ; or esi, ecx
-        ; mov ecx, r15d
-        ; and ecx, 0x3FFFFFFF
-        ; or ecx, esi
-        ; mov r15d, ecx
+        ; and r15d, 0x3FFFFFFF
+        ; or r15d, ecx
     );
 }
 
@@ -441,11 +467,11 @@ fn emit16_term(
     pc: u32,
     tape: &mut super::templates::SlotTape<'_>,
 ) -> bool {
-    use super::native::{emit_static_edge, EXIT_BRANCH};
+    use super::native::EXIT_BRANCH;
     use crate::cpu::decode16::Inst16 as I;
     match *inst {
         I::Branch { off } => {
-            emit_static_edge(ops, EXIT_BRANCH, b_target(pc, off), tape.take(), 0);
+            emit_edge(ops, EXIT_BRANCH, b_target(pc, off), tape, 0);
             true
         }
         I::BranchCond { cond, off } => {
@@ -468,15 +494,15 @@ fn emit16_term(
             } else {
                 dynasm!(ops ; .arch x64 ; test eax, eax ; jnz =>fall);
             }
-            emit_static_edge(
+            emit_edge(
                 ops,
                 EXIT_BRANCH,
                 b_target(pc, off),
-                tape.take(),
+                tape,
                 super::native::BRANCH_TAKEN_EXTRA,
             );
             dynasm!(ops ; .arch x64 ; =>fall);
-            emit_static_edge(ops, EXIT_BRANCH, pc.wrapping_add(2), tape.take(), 0);
+            emit_edge(ops, EXIT_BRANCH, pc.wrapping_add(2), tape, 0);
             true
         }
         I::Bx { rm } => emit_bx(ops, rm, pc, false, tape),
@@ -498,18 +524,18 @@ fn emit32_term(
     trap: bool,
     tape: &mut super::templates::SlotTape<'_>,
 ) -> bool {
-    use super::native::{emit_static_edge, EXIT_BRANCH};
+    use super::native::EXIT_BRANCH;
     use crate::cpu::decode32::Inst32 as I;
     match *inst {
         I::Bl { off } => {
             let lr = pc.wrapping_add(4) | 1;
             dynasm!(ops ; .arch x64 ; mov eax, lr as i32);
             store_lr(ops);
-            emit_static_edge(ops, EXIT_BRANCH, b_target(pc, off), tape.take(), 0);
+            emit_edge(ops, EXIT_BRANCH, b_target(pc, off), tape, 0);
             true
         }
         I::BranchWide { off } => {
-            emit_static_edge(ops, EXIT_BRANCH, b_target(pc, off), tape.take(), 0);
+            emit_edge(ops, EXIT_BRANCH, b_target(pc, off), tape, 0);
             true
         }
         I::BranchCondWide { cond, off } => {
@@ -543,14 +569,8 @@ fn emit32_term(
 /// Store `eax` to the guest `LR` (memory path — `lr` is never pinned).
 /// Clobbers `rsi`; preserves `edx` (the dynamic-edge target register).
 fn store_lr(ops: &mut A) {
-    let ctx = regs_off();
     let off = lr_off();
-    dynasm!(ops
-        ; .arch x64
-        ; mov rsi, [rsp]
-        ; mov rsi, [rsi + ctx]
-        ; mov [rsi + off], eax
-    );
+    dynasm!(ops ; .arch x64 ; mov [rbp + off], eax);
 }
 
 /// Register-indirect branch (P2-4): fast path for plain Thumb targets
@@ -813,7 +833,6 @@ fn mrs_unpriv(ops: &mut A, present: impl FnOnce(&mut A)) {
 fn mrs_sp_bank(ops: &mut A, main: bool) {
     let use_sp = ops.new_dynamic_label();
     let done = ops.new_dynamic_label();
-    let ctx = regs_off();
     let sp_off = core::mem::offset_of!(Registers, sp) as i32;
     let msp = core::mem::offset_of!(Registers, msp) as i32;
     let psp = core::mem::offset_of!(Registers, psp) as i32;
@@ -832,38 +851,16 @@ fn mrs_sp_bank(ops: &mut A, main: bool) {
     );
     // Process mode.
     if main {
-        dynasm!(ops
-            ; .arch x64
-            ; mov rsi, [rsp]
-            ; mov rsi, [rsi + ctx]
-            ; mov eax, [rsi + msp]
-            ; jmp =>done
-        );
+        dynasm!(ops ; .arch x64 ; mov eax, [rbp + msp] ; jmp =>done);
     } else {
-        dynasm!(ops
-            ; .arch x64
-            ; mov rsi, [rsp]
-            ; mov rsi, [rsi + ctx]
-            ; mov eax, [rsi + sp_off]
-            ; jmp =>done
-        );
+        dynasm!(ops ; .arch x64 ; mov eax, [rbp + sp_off] ; jmp =>done);
     }
     // Handler mode and unprivileged-thread SPSEL: the active `sp` side.
     dynasm!(ops ; .arch x64 ; =>use_sp);
     if main {
-        dynasm!(ops
-            ; .arch x64
-            ; mov rsi, [rsp]
-            ; mov rsi, [rsi + ctx]
-            ; mov eax, [rsi + sp_off]
-        );
+        dynasm!(ops ; .arch x64 ; mov eax, [rbp + sp_off]);
     } else {
-        dynasm!(ops
-            ; .arch x64
-            ; mov rsi, [rsp]
-            ; mov rsi, [rsi + ctx]
-            ; mov eax, [rsi + psp]
-        );
+        dynasm!(ops ; .arch x64 ; mov eax, [rbp + psp]);
     }
     dynasm!(ops ; .arch x64 ; =>done);
 }
@@ -958,19 +955,19 @@ fn emit_cond_pair(
     fall: u32,
     tape: &mut super::templates::SlotTape<'_>,
 ) {
-    use super::native::{emit_static_edge, EXIT_BRANCH};
+    use super::native::EXIT_BRANCH;
     cond_bit(ops, cond);
     let fall_lbl = ops.new_dynamic_label();
     dynasm!(ops ; .arch x64 ; jz =>fall_lbl);
-    emit_static_edge(
+    emit_edge(
         ops,
         EXIT_BRANCH,
         taken,
-        tape.take(),
+        tape,
         super::native::BRANCH_TAKEN_EXTRA,
     );
     dynasm!(ops ; .arch x64 ; =>fall_lbl);
-    emit_static_edge(ops, EXIT_BRANCH, fall, tape.take(), 0);
+    emit_edge(ops, EXIT_BRANCH, fall, tape, 0);
 }
 
 /// Condition select: evaluate `cond` (0-13) against the pinned NZCV
@@ -1193,9 +1190,23 @@ fn mem_guard(ops: &mut A, size: u32, is_write: bool, trap: bool, side: dynasmrt:
 /// (saved in `R10D` by the guard contract) and exit with `(MMIO, op_pc)`
 /// for driver handling (interp re-execution + TLB fill attempt).
 fn mem_side_exit(ops: &mut A, op_pc: u32) {
-    use super::native::{emit_epilogue, emit_pin_flush, EXIT_MMIO};
+    let shared = SHARED_MMIO.with(|c| {
+        c.get().map(|(lbl, _)| {
+            c.set(Some((lbl, true)));
+            lbl
+        })
+    });
+    if let Some(lbl) = shared {
+        let pc = op_pc as i32;
+        dynasm!(ops
+            ; .arch x64
+            ; mov edx, pc
+            ; jmp =>lbl
+        );
+        return;
+    }
+    use super::native::{emit_epilogue, EXIT_MMIO};
     let fault = fault_off();
-    emit_pin_flush(ops);
     dynasm!(ops
         ; .arch x64
         ; mov rdi, [rsp]
@@ -1234,14 +1245,8 @@ fn mem_site(
 /// Store `r8d` to the guest `sp` field (memory path — `sp` is never
 /// pinned). Clobbers `rsi`.
 fn store_sp_r8(ops: &mut A) {
-    let ctx = regs_off();
     let off = core::mem::offset_of!(Registers, sp) as i32;
-    dynasm!(ops
-        ; .arch x64
-        ; mov rsi, [rsp]
-        ; mov rsi, [rsi + ctx]
-        ; mov [rsi + off], r8d
-    );
+    dynasm!(ops ; .arch x64 ; mov [rbp + off], r8d);
 }
 
 /// One multi-word transfer slot (P2-5, S3): word index from the cursor

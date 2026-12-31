@@ -188,16 +188,10 @@ pub struct NativeCtx {
     /// FALL/BRANCH path likewise reads the *last* block's accounting and
     /// links its edge from here.
     pub cur_pc: u32,
-    /// Chained accounting accumulators (P2-4): each chained entry adds its
-    /// block's exact driver-equivalent contribution; the driver flushes
-    /// them into `Core` after the call returns (all exit reasons).
-    pub acc_ops: u64,
-    /// Retired-op cycles from chained blocks (`cycles += insns` each).
-    pub acc_cycles: u64,
     /// `cyccnt` estimates from chained blocks (per-block D7 each).
+    /// Chained ops/cycles/blocks are derived on exit from the `budget_ops`
+    /// and `budget_blocks` deltas rather than maintaining separate counters.
     pub acc_cyccnt: u64,
-    /// Chained blocks executed (beyond the entered block).
-    pub acc_blocks: u64,
     /// Flash-gated op count from chained blocks (P2-7): flash-region
     /// chained entries add their `insns` here; the driver scales it by the
     /// live-sampled flash wait states (`cyccnt += ws * acc_flash_ops`).
@@ -234,10 +228,7 @@ impl Default for NativeCtx {
             budget_ops: 0,
             budget_blocks: 0,
             link_epoch: 0,
-            acc_ops: 0,
-            acc_cycles: 0,
             acc_cyccnt: 0,
-            acc_blocks: 0,
             acc_flash_ops: 0,
         }
     }
@@ -413,22 +404,23 @@ pub(crate) fn emit_prologue(ops: &mut dynasmrt::x64::Assembler) {
     let (o0, o1, o2, o3) = (reg_offset(0), reg_offset(1), reg_offset(2), reg_offset(3));
     dynasm!(ops
         ; .arch x64
-        // Save pinned set (5 pushes: entry rsp%16==8 -> aligned).
+        // Save pinned set (6 pushes = 48 bytes; sub rsp, 8 -> 56 total,
+        // keeping rsp 16-byte aligned from entry rsp%16==8).
+        ; push rbp
         ; push rbx
         ; push r12
         ; push r13
         ; push r14
         ; push r15
-        // Context spill slot: 16 bytes (8 used + 8 pad) so the frame is
-        // 56 total and rsp stays 16-aligned for calls (5 pushes = 40).
-        ; sub rsp, 16
+        ; sub rsp, 8
         ; mov [rsp], rdi
+        // Pin ctx.regs in RBP so unpinned r4-r14 accesses are single-insn.
+        ; mov rbp, [rdi + ctx_regs]
         // Pin r0-r3 (32-bit loads zero-extend for free).
-        ; mov rax, [rdi + ctx_regs]
-        ; mov ebx, [rax + o0]
-        ; mov r12d, [rax + o1]
-        ; mov r13d, [rax + o2]
-        ; mov r14d, [rax + o3]
+        ; mov ebx, [rbp + o0]
+        ; mov r12d, [rbp + o1]
+        ; mov r13d, [rbp + o2]
+        ; mov r14d, [rbp + o3]
         // Pin flags word.
         ; mov rcx, [rdi + ctx_xpsr]
         ; mov r15d, [rcx]
@@ -453,10 +445,7 @@ pub(crate) fn emit_chain_entry(
 ) -> dynasmrt::DynamicLabel {
     let budg_ops = core::mem::offset_of!(NativeCtx, budget_ops) as i32;
     let budg_blk = core::mem::offset_of!(NativeCtx, budget_blocks) as i32;
-    let acc_ops = core::mem::offset_of!(NativeCtx, acc_ops) as i32;
-    let acc_cyc = core::mem::offset_of!(NativeCtx, acc_cycles) as i32;
     let acc_cc = core::mem::offset_of!(NativeCtx, acc_cyccnt) as i32;
-    let acc_blk = core::mem::offset_of!(NativeCtx, acc_blocks) as i32;
     let acc_flash = core::mem::offset_of!(NativeCtx, acc_flash_ops) as i32;
     // Estimates are small (`<= ~40 * MAX_TB_INSNS`): imm32 always
     // suffices (loud in debug if that ever changes).
@@ -473,14 +462,15 @@ pub(crate) fn emit_chain_entry(
         ; .arch x64
         ; mov rax, [rsp]
         ; mov DWORD [rax + c_cur], pc
-        ; sub QWORD [rax + budg_ops], insns
+        ; mov rcx, [rax + budg_ops]
+        ; sub rcx, insns
         ; js =>brk
-        ; sub QWORD [rax + budg_blk], 1
+        ; mov rdx, [rax + budg_blk]
+        ; sub rdx, 1
         ; js =>brk
-        ; add QWORD [rax + acc_ops], insns
-        ; add QWORD [rax + acc_cyc], insns
+        ; mov [rax + budg_ops], rcx
+        ; mov [rax + budg_blk], rdx
         ; add QWORD [rax + acc_cc], est
-        ; add QWORD [rax + acc_blk], 1
     );
     if in_flash {
         dynasm!(ops
@@ -615,12 +605,13 @@ pub(crate) fn emit_epilogue_dynamic(ops: &mut dynasmrt::x64::Assembler, reason: 
         ; mov ecx, reason
         ; shl rcx, 32
         ; or rax, rcx
-        ; add rsp, 16
+        ; add rsp, 8
         ; pop r15
         ; pop r14
         ; pop r13
         ; pop r12
         ; pop rbx
+        ; pop rbp
         ; ret
     );
 }
@@ -634,17 +625,15 @@ pub(crate) fn emit_epilogue_dynamic(ops: &mut dynasmrt::x64::Assembler, reason: 
 /// side exits never fire hot.
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn emit_pin_flush(ops: &mut dynasmrt::x64::Assembler) {
-    let ctx_regs = core::mem::offset_of!(NativeCtx, regs) as i32;
     let ctx_xpsr = core::mem::offset_of!(NativeCtx, xpsr) as i32;
     let (o0, o1, o2, o3) = (reg_offset(0), reg_offset(1), reg_offset(2), reg_offset(3));
     dynasm!(ops
         ; .arch x64
+        ; mov [rbp + o0], ebx
+        ; mov [rbp + o1], r12d
+        ; mov [rbp + o2], r13d
+        ; mov [rbp + o3], r14d
         ; mov rax, [rsp]
-        ; mov rcx, [rax + ctx_regs]
-        ; mov [rcx + o0], ebx
-        ; mov [rcx + o1], r12d
-        ; mov [rcx + o2], r13d
-        ; mov [rcx + o3], r14d
         ; mov rcx, [rax + ctx_xpsr]
         ; mov [rcx], r15d
     );
@@ -658,12 +647,13 @@ pub(crate) fn emit_epilogue(ops: &mut dynasmrt::x64::Assembler, reason: u32, nex
         ; .arch x64
         // Exit code + teardown.
         ; mov rax, QWORD code
-        ; add rsp, 16
+        ; add rsp, 8
         ; pop r15
         ; pop r14
         ; pop r13
         ; pop r12
         ; pop rbx
+        ; pop rbp
         ; ret
     );
 }
@@ -819,10 +809,7 @@ pub(crate) fn emit_chain_entry(
 ) -> dynasmrt::DynamicLabel {
     let budg_ops = core::mem::offset_of!(NativeCtx, budget_ops) as u32;
     let budg_blk = core::mem::offset_of!(NativeCtx, budget_blocks) as u32;
-    let acc_ops = core::mem::offset_of!(NativeCtx, acc_ops) as u32;
-    let acc_cyc = core::mem::offset_of!(NativeCtx, acc_cycles) as u32;
     let acc_cc = core::mem::offset_of!(NativeCtx, acc_cyccnt) as u32;
-    let acc_blk = core::mem::offset_of!(NativeCtx, acc_blocks) as u32;
     let acc_flash = core::mem::offset_of!(NativeCtx, acc_flash_ops) as u32;
     let c_cur = core::mem::offset_of!(NativeCtx, cur_pc) as u32;
     assert!(insns <= 4095, "chain entry insns {insns} exceeds AArch64 imm12");
@@ -841,27 +828,16 @@ pub(crate) fn emit_chain_entry(
         ; movk w10, p_hi, lsl #16
         ; str w10, [x9, c_cur]
         ; ldr x10, [x9, budg_ops]
-        ; subs xzr, x10, #insns
+        ; subs x10, x10, #insns
         ; b.mi =>brk
-        ; sub x10, x10, #insns
+        ; ldr x11, [x9, budg_blk]
+        ; subs x11, x11, #1
+        ; b.mi =>brk
         ; str x10, [x9, budg_ops]
-        ; ldr x10, [x9, budg_blk]
-        ; subs xzr, x10, #1
-        ; b.mi =>brk
-        ; sub x10, x10, #1
-        ; str x10, [x9, budg_blk]
-        ; ldr x10, [x9, acc_ops]
-        ; add x10, x10, #insns
-        ; str x10, [x9, acc_ops]
-        ; ldr x10, [x9, acc_cyc]
-        ; add x10, x10, #insns
-        ; str x10, [x9, acc_cyc]
+        ; str x11, [x9, budg_blk]
         ; ldr x10, [x9, acc_cc]
         ; add x10, x10, est
         ; str x10, [x9, acc_cc]
-        ; ldr x10, [x9, acc_blk]
-        ; add x10, x10, #1
-        ; str x10, [x9, acc_blk]
     );
     if in_flash {
         dynasm!(ops

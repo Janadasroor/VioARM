@@ -427,6 +427,15 @@ impl TbRunner {
             .unwrap_or(core::ptr::null_mut());
         // The entered block pre-consumes its own size: chains then stop
         // exactly at the remaining budget (quanta overshoot stays atomic).
+        let init_budget_ops = self.chain_ops.saturating_sub(u64::from(meta.insns)) as i64;
+        // Hooked execution never chains (X1): chained targets bypass
+        // the entry gates, so with hooks armed each block re-enters
+        // through the driver (and its overlap check) instead.
+        let init_budget_blocks = if hooked {
+            0
+        } else {
+            self.chain_blocks.saturating_sub(1) as i64
+        };
         let mut ctx = Box::new(NativeCtx {
             regs: &mut core.regs,
             xpsr: &mut core.xpsr,
@@ -439,15 +448,8 @@ impl TbRunner {
             event: &mut core.event,
             sleeping: &mut core.sleeping,
             write_gen,
-            budget_ops: self.chain_ops.saturating_sub(u64::from(meta.insns)) as i64,
-            // Hooked execution never chains (X1): chained targets bypass
-            // the entry gates, so with hooks armed each block re-enters
-            // through the driver (and its overlap check) instead.
-            budget_blocks: if hooked {
-                0
-            } else {
-                self.chain_blocks.saturating_sub(1) as i64
-            },
+            budget_ops: init_budget_ops,
+            budget_blocks: init_budget_blocks,
             link_epoch: self.link_epoch,
             cur_pc: meta.key.pc,
             ..Default::default()
@@ -457,10 +459,10 @@ impl TbRunner {
         let npc = exit_pc(code);
         // Chained accounting first (every reason: the entered block ran,
         // plus whatever the chain reached before this exit). Block/op
-        // totals flow through the outcome (counted once at the tail);
-        // only the driver-bypassed executions count here.
-        let (ch_ops, ch_blocks) = (ctx.acc_ops, ctx.acc_blocks);
-        core.cycles += ctx.acc_cycles;
+        // totals derive from the budget deltas (no separate accumulators).
+        let ch_ops = (init_budget_ops - ctx.budget_ops) as u64;
+        let ch_blocks = (init_budget_blocks - ctx.budget_blocks) as u64;
+        core.cycles += ch_ops;
         core.cyccnt += ctx.acc_cyccnt;
         // Flash wait states over chained flash-gated ops (P2-7): sampled
         // live so ACR changes apply without purging blocks. Skipped (no

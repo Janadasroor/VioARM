@@ -415,11 +415,31 @@ pub(crate) fn exit_shape_for(
 pub(crate) struct SlotTape<'a> {
     slots: &'a [LinkSlot],
     next: usize,
+    self_loop: Option<(u32, dynasmrt::DynamicLabel)>,
 }
 
 impl<'a> SlotTape<'a> {
     pub(crate) fn new(slots: &'a [LinkSlot]) -> Self {
-        Self { slots, next: 0 }
+        Self {
+            slots,
+            next: 0,
+            self_loop: None,
+        }
+    }
+
+    pub(crate) fn with_self_loop(
+        slots: &'a [LinkSlot],
+        self_loop: Option<(u32, dynasmrt::DynamicLabel)>,
+    ) -> Self {
+        Self {
+            slots,
+            next: 0,
+            self_loop,
+        }
+    }
+
+    pub(crate) fn self_loop(&self) -> Option<(u32, dynasmrt::DynamicLabel)> {
+        self.self_loop
     }
 
     pub(crate) fn take(&mut self) -> u64 {
@@ -660,7 +680,7 @@ pub(crate) fn assemble_single(
         load_mask: u64::from(super::builder::op_reads_memory(op)),
         it_entry: 0,
     };
-    emit_block(&body, unalign_trap, slots)
+    emit_block_inner(&body, unalign_trap, slots, false)
 }
 
 /// Emit a whole block natively: prologue, the chained-entry stub (P2-4),
@@ -676,10 +696,19 @@ pub fn emit_block(
     unalign_trap: bool,
     slots: &[LinkSlot],
 ) -> Result<super::native::NativeBlock, super::EmitError> {
+    emit_block_inner(body, unalign_trap, slots, true)
+}
+
+fn emit_block_inner(
+    body: &super::TbBody,
+    unalign_trap: bool,
+    slots: &[LinkSlot],
+    allow_self_loop: bool,
+) -> Result<super::native::NativeBlock, super::EmitError> {
     use super::native::NativeBlock;
 
     let mut ops = arch::Assembler::new()?;
-    let (entry, chain_entry) = emit_one(&mut ops, body, unalign_trap, slots)?;
+    let (entry, chain_entry) = emit_one(&mut ops, body, unalign_trap, slots, allow_self_loop)?;
     let (statics, has_dynamic) = exit_shape(body);
     ops.finalize()
         .map(|buf| {
@@ -711,7 +740,7 @@ pub fn emit_group(
     let mut ops = arch::Assembler::new()?;
     let mut offs = Vec::with_capacity(bodies.len());
     for (body, slots) in bodies {
-        offs.push(emit_one(&mut ops, body, unalign_trap, slots)?);
+        offs.push(emit_one(&mut ops, body, unalign_trap, slots, true)?);
     }
     let buf = ops.finalize().map_err(|_| super::EmitError::Finalize)?;
     let shared = Arc::new(buf);
@@ -743,6 +772,7 @@ fn emit_one(
     body: &super::TbBody,
     unalign_trap: bool,
     slots: &[LinkSlot],
+    allow_self_loop: bool,
 ) -> Result<(dynasmrt::AssemblyOffset, dynasmrt::AssemblyOffset), super::EmitError> {
     use super::native::{emit_chain_entry, emit_epilogue, emit_prologue, EXIT_FALL};
 
@@ -783,7 +813,13 @@ fn emit_one(
     if exit_it != body.it_entry {
         super::native::emit_itstate_store(&mut *ops, exit_it);
     }
-    let mut tape = SlotTape::new(slots);
+    // Store-free, non-IT blocks can branch directly to `chain_lbl` on
+    // self-loops (no indirect slot lookup; `chain_entry` still enforces
+    // op/block budgets and hook-armed budget_blocks == 0).
+    let self_loop = (allow_self_loop && body.store_mask == 0 && body.it_entry == 0)
+        .then_some((body.pc, chain_lbl));
+    let mut tape = SlotTape::with_self_loop(slots, self_loop);
+    let _mmio_guard = arch::SharedMmioGuard::begin(&mut *ops);
     let mut pc = body.pc;
     let mut it = body.it_entry;
     let mut edged = false;
@@ -825,6 +861,7 @@ fn emit_one(
     // (the driver re-runs it with fresh budgets).
     arch::mark_label(&mut *ops, brk);
     emit_epilogue(&mut *ops, EXIT_FALL, body.pc);
+    _mmio_guard.finish(&mut *ops);
     Ok((entry, chain_entry))
 }
 
