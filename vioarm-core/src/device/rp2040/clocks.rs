@@ -109,12 +109,15 @@ impl Rp2040ClockTree {
                 _ => RP2040_BOOT_HZ,
             }
         };
-        let div_int = if self.is_rp2350 {
-            (self.clk_sys_div >> 16).max(1)
+        let hz = if self.is_rp2350 {
+            // RP2350 CLK_SYS_DIV: 16.16 fixed-point (INT[31:16] + FRAC[15:0]/65536).
+            let div_q16 = u64::from(self.clk_sys_div).max(1 << 16);
+            ((u64::from(base_hz) << 16) / div_q16).clamp(1, u64::from(u32::MAX)) as u32
         } else {
-            (self.clk_sys_div >> 8).max(1)
+            // RP2040 CLK_SYS_DIV: 24.8 fixed-point (INT[31:8] + FRAC[7:0]/256).
+            let div_q8 = u64::from(self.clk_sys_div).max(1 << 8);
+            ((u64::from(base_hz) << 8) / div_q8).clamp(1, u64::from(u32::MAX)) as u32
         };
-        let hz = (base_hz / div_int).max(1);
         self.clock.lock().unwrap().sysclk_hz = hz;
     }
 

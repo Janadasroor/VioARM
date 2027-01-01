@@ -306,6 +306,23 @@ impl Peripheral for Rp2040Adc {
         self.inner.read(addr)
     }
     fn write(&mut self, addr: u32, val: u8) -> Result<(), BusError> {
+        // ADC_FCS byte 1 holds only RO (EMPTY/FULL) and W1C (UNDER/OVER) bits.
+        // Forward CLR (+0x3000) writes directly so `hw_clear_bits` clears
+        // UNDER/OVER without affecting RW bits in bytes 0 or 3.
+        let rel = addr.wrapping_sub(self.inner.ranges()[0].base);
+        let alias = rel >> 12;
+        let off = rel & 0x0FFF;
+        if alias == 3 && off == ADC_FCS + 1 {
+            self.inner.inner_mut().with_view(|_, beh| {
+                if (val & (1 << 2)) != 0 {
+                    beh.underflow = false;
+                }
+                if (val & (1 << 3)) != 0 {
+                    beh.overflow = false;
+                }
+            });
+            return Ok(());
+        }
         self.inner.write(addr, val)
     }
     fn reset(&mut self) {

@@ -343,7 +343,12 @@ impl Ra4m1Gpt {
             let pfs = st.pfs[port][pin as usize];
             let pmr = ((pfs >> 16) & 1) != 0;
             if oae && running && pmr {
-                let high = self.gtcnt < self.gtccr[0];
+                let gtioa = self.gtior & 0x1F;
+                let high = if (gtioa & 0x3) == 2 {
+                    self.gtcnt >= self.gtccr[0]
+                } else {
+                    self.gtcnt < self.gtccr[0]
+                };
                 st.set_periph_pin(port, pin, true, high);
             } else {
                 st.set_periph_pin(port, pin, false, false);
@@ -353,7 +358,12 @@ impl Ra4m1Gpt {
             let pfs = st.pfs[port][pin as usize];
             let pmr = ((pfs >> 16) & 1) != 0;
             if obe && running && pmr {
-                let high = self.gtcnt < self.gtccr[1];
+                let gtiob = (self.gtior >> 16) & 0x1F;
+                let high = if (gtiob & 0x3) == 2 {
+                    self.gtcnt >= self.gtccr[1]
+                } else {
+                    self.gtcnt < self.gtccr[1]
+                };
                 st.set_periph_pin(port, pin, true, high);
             } else {
                 st.set_periph_pin(port, pin, false, false);
@@ -513,6 +523,11 @@ impl Peripheral for Ra4m1Gpt {
         }
         if (prev < ccrb_cmp && u64::from(next) >= ccrb_cmp) || (sum >= period && ccrb_cmp <= top) {
             self.gtst |= 1 << 1; // TCFB
+            if let Some(ref icu) = self.icu {
+                icu.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .raise_event(elc::GPT0_CCMPB + 8 * self.channel);
+            }
         }
         if sum >= period {
             self.gtst |= 1 << 6; // TCFPO (overflow)

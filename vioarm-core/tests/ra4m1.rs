@@ -484,3 +484,37 @@ fn ra4m1_patch83_p0_p1_regressions() {
     assert_eq!(read32(m.core.mem(), 0x2000_4104), 0x2222_2222);
     assert_ne!(m.core.mem().read(DMAC0 + 0x1D).unwrap() & 1, 0); // SWREQ preserved because CLRS=1!
 }
+
+#[test]
+fn ra4m1_wave3_gpt_gtior_polarity_and_ccmpb_icu() {
+    let mut m = Machine::for_mem("uno_r4_minima", board::uno_r4_minima());
+
+    // GPT0 base 0x4007_8000, GTIOC0A is P107 (port 1, pin 7).
+    const GPT0: u32 = 0x4007_8000;
+    const PFS_P107: u32 = 0x4004_0800 + 1 * 0x40 + 7 * 4;
+    const ICU_IELSR0: u32 = 0x4000_6300;
+
+    // Unlock PWPR (clear B0WI, set PFSWE) and route P107 to peripheral (PMR=1, PSEL=GPT).
+    m.core.mem().write(0x4004_0D03, 0x00).unwrap();
+    m.core.mem().write(0x4004_0D03, 0x40).unwrap();
+    write32(m.core.mem(), PFS_P107, (0x03 << 24) | (1 << 16));
+    // Route GPT0_CCMPB (ELC 0x58) to IELSR0.
+    write32(m.core.mem(), ICU_IELSR0, 0x58);
+
+    // Inverted PWM on GTIOC0A: OAE (bit 8) | GTIOA = 0x06 (Low until GTCCRA, High at/after).
+    write32(m.core.mem(), GPT0 + 0x34, (1 << 8) | 0x06); // GTIOR
+    write32(m.core.mem(), GPT0 + 0x64, 9); // GTPR = 9 (period = 10)
+    write32(m.core.mem(), GPT0 + 0x4C, 5); // GTCCRA = 5
+    write32(m.core.mem(), GPT0 + 0x50, 3); // GTCCRB = 3
+    write32(m.core.mem(), GPT0 + 0x2C, 1); // GTCR.CST = 1
+
+    m.core.mem().tick_by(2); // gtcnt = 2 (< 5) -> inverted output Low
+    assert_eq!(m.gpio_pin(1, 7), Some((GpioPinMode::OutputPushPull, false)));
+    m.core.mem().tick_by(4); // gtcnt = 6 (>= 5, passed GTCCRB=3) -> High + IELSR0 IR set
+    assert_eq!(m.gpio_pin(1, 7), Some((GpioPinMode::OutputPushPull, true)));
+    assert_ne!(
+        read32(m.core.mem(), ICU_IELSR0) & (1 << 16),
+        0,
+        "GPT0_CCMPB must latch ICU IELSR0.IR"
+    );
+}

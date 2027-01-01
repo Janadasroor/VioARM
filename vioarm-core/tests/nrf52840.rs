@@ -142,7 +142,8 @@ fn nrf52840_timer0_shorts_and_rtc0() {
     write32(&mut mem, TIMER0_BASE + 0x044, 1); // TASKS_CAPTURE[1]
     assert_eq!(read32(&mut mem, TIMER0_BASE + 0x544), 0); // cleared by SHORT
 
-    // RTC0: PRESCALER=0 (32.768 kHz), CC[0]=2, start & tick 4000 cycles (~2 ticks)
+    // RTC0: PRESCALER=0 (32.768 kHz), CC[0]=2, EVTENSET COMPARE0, start & tick 4000 cycles (~2 ticks)
+    write32(&mut mem, RTC0_BASE + 0x344, 1 << 16); // EVTENSET COMPARE0
     write32(&mut mem, RTC0_BASE + 0x540, 2);
     write32(&mut mem, RTC0_BASE + 0x000, 1);
     mem.tick_by(4_000);
@@ -636,4 +637,41 @@ fn nrf52840_patch83_p0_p1_regressions() {
     // 4. P0: Intel HEX loader rejects truncated type 04/05 records cleanly without panic
     assert!(vioarm_core::loader::load_hex(b":00000004FC\n:00000001FF\n").is_err());
     assert!(vioarm_core::loader::load_hex(b":020000051234B3\n:00000001FF\n").is_err());
+}
+
+#[test]
+fn nrf52840_wave3_rtc_evten_and_pwm_deferred_seqend() {
+    let mut mem = board::nrf52840();
+
+    // 1. RTC0 with EVTEN=0 & INTEN=0 must NOT raise EVENTS_COMPARE[0].
+    write32(&mut mem, RTC0_BASE + 0x540, 2);
+    write32(&mut mem, RTC0_BASE + 0x000, 1); // TASKS_START
+    mem.tick_by(4_000);
+    assert_eq!(read32(&mut mem, RTC0_BASE + 0x504), 2);
+    assert_eq!(
+        read32(&mut mem, RTC0_BASE + 0x140),
+        0,
+        "gated by EVTEN/INTEN"
+    );
+
+    // 2. PWM0 TASKS_SEQSTART[0] must NOT raise EVENTS_SEQEND[0] until period ends.
+    let pwm_buf = 0x2000_0700u32;
+    write32(&mut mem, pwm_buf, 5);
+    write32(&mut mem, PWM0_BASE + 0x508, 10); // COUNTERTOP = 10
+    write32(&mut mem, PWM0_BASE + 0x50C, 0); // PRESCALER = 16 MHz (4 cycles/tick)
+    write32(&mut mem, PWM0_BASE + 0x520, pwm_buf);
+    write32(&mut mem, PWM0_BASE + 0x524, 1);
+    write32(&mut mem, PWM0_BASE + 0x500, 1); // ENABLE
+    write32(&mut mem, PWM0_BASE + 0x008, 1); // TASKS_SEQSTART[0]
+    assert_eq!(
+        read32(&mut mem, PWM0_BASE + 0x110),
+        0,
+        "SEQEND0 not premature"
+    );
+    mem.tick_by(40); // 10 ticks -> full Up period
+    assert_eq!(
+        read32(&mut mem, PWM0_BASE + 0x110),
+        1,
+        "SEQEND0 at period end"
+    );
 }

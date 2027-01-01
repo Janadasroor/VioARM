@@ -686,3 +686,34 @@ fn rp2040_deep_audit_p0_p1_regressions() {
     ); // ADD_RAW=1, SHIFT=4, MASK_MSB=3
     assert_eq!(read32(m.core.mem(), SIO_BASE + 0xA0), 266); // 256 + 10 (not shifted!)
 }
+
+#[test]
+fn rp2040_wave3_interp_clocks_adc_fcs_clr() {
+    let mut mem = board::rp2040();
+
+    // 1. INTERP0 shift_mask: mask_msb < mask_lsb produces 0 (not 1-bit mask).
+    let interp0 = SIO_BASE + 0x080;
+    write32(&mut mem, interp0 + 0x00, 0xFFFF_FFFF); // ACCUM0
+    write32(&mut mem, interp0 + 0x08, 0); // BASE0
+                                          // MASK_LSB = 10, MASK_MSB = 5 (msb < lsb -> mask = 0)
+    write32(&mut mem, interp0 + 0x2C, (10 << 5) | (5 << 10));
+    assert_eq!(read32(&mut mem, interp0 + 0x20), 0, "PEEK_LANE0 must be 0");
+
+    // 2. INTERP0 ACCUM0_ADD sign-extends 24-bit negative value (-1 = 0x00FF_FFFF).
+    write32(&mut mem, interp0 + 0x00, 10);
+    write32(&mut mem, interp0 + 0x34, 0x00FF_FFFF); // -1 in 24-bit two's complement
+    assert_eq!(read32(&mut mem, interp0 + 0x00), 9);
+
+    // 3. CLK_SYS_DIV fractional 1.5x (INT=1, FRAC=128) on 12 MHz boot clock -> 8 MHz.
+    write32(&mut mem, CLOCKS_BASE + 0x40, (1 << 8) | 128);
+    assert_eq!(mem.cpu_hz(), 8_000_000);
+
+    // 4. ADC.FCS UNDER cleared via atomic CLR (+0x3000) without disturbing FCS.EN.
+    write32(&mut mem, ADC_BASE + 0x08, 1); // FCS.EN = 1
+    let _ = read32(&mut mem, ADC_BASE + 0x0C); // read empty FIFO -> sets UNDER (bit 10)
+    assert_ne!(read32(&mut mem, ADC_BASE + 0x08) & (1 << 10), 0);
+    write32(&mut mem, ADC_BASE + ATOMIC_CLR + 0x08, 1 << 10); // hw_clear_bits(FCS, UNDER)
+    let fcs = read32(&mut mem, ADC_BASE + 0x08);
+    assert_eq!(fcs & (1 << 10), 0, "UNDER cleared via atomic CLR");
+    assert_ne!(fcs & 1, 0, "FCS.EN preserved");
+}

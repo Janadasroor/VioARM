@@ -207,8 +207,8 @@ impl Behavior for WwdgBehavior {
     ) -> u32 {
         match offset {
             WSR => {
-                // EWIF is rc_w0: only writing 0 clears it (RM0090 §22.6.3).
-                view.merged(WSR, val, shift) & EWIF
+                // EWIF is rc_w0: software can only clear it by writing 0, never set it (RM0090 §22.6.3).
+                view.get(WSR) & view.merged(WSR, val, shift) & EWIF
             }
             WCR if shift == 0 => {
                 let was_running = view.get(WCR) & WDGA != 0;
@@ -692,5 +692,20 @@ mod tests {
         write_word(&mut w2, WWDG_BASE + 0x04, 0x7F);
         write_word(&mut w2, WWDG_BASE, 0x80 | 0x30);
         assert!(*reset2.lock().unwrap_or_else(|e| e.into_inner()));
+    }
+
+    /// RM0090 §22.6.3: `WWDG_SR.EWIF` is `rc_w0` — writing 1 when clear must
+    /// not set `EWIF`.
+    #[test]
+    fn wwdg_sr_ewif_is_rc_w0_and_never_set_by_software() {
+        let reset = Arc::new(Mutex::new(false));
+        let mut w = Wwdg::new(reset);
+        const BASE: u32 = 0x4000_2C00;
+        w.write(BASE + super::WSR, 1).unwrap();
+        assert_eq!(
+            w.read(BASE + super::WSR).unwrap() & 1,
+            0,
+            "writing 1 cannot set EWIF"
+        );
     }
 }

@@ -67,6 +67,7 @@ pub struct Nrf52Pwm {
     /// Staging buffer for incoming EasyDMA halfwords so Grouped mode does not clobber `compare[1]`.
     dma_raw: [u16; 4],
     running: bool,
+    active_seq: Option<usize>,
     counter: u32,
     counting_down: bool,
     frac_cycles: u64,
@@ -108,6 +109,7 @@ impl Nrf52Pwm {
             compare: [0; 4],
             dma_raw: [0; 4],
             running: false,
+            active_seq: None,
             counter: 0,
             counting_down: false,
             frac_cycles: 0,
@@ -169,8 +171,16 @@ impl Nrf52Pwm {
         drop(mb);
 
         self.running = true;
+        self.active_seq = Some(seq);
         self.counter = 0;
         self.ev_seqstarted[seq] = 1;
+        self.update_pins();
+    }
+
+    fn complete_active_seq(&mut self) {
+        let Some(seq) = self.active_seq.take() else {
+            return;
+        };
         self.ev_seqend[seq] = 1;
         // Apply SHORTS: bit 0 = SEQEND0_STOP, bit 1 = SEQEND1_STOP
         if (seq == 0 && (self.shorts & (1 << 0)) != 0)
@@ -183,12 +193,10 @@ impl Nrf52Pwm {
         if self.loop_reg > 0 && seq == 1 {
             self.ev_loopsdone = 1;
             if (self.shorts & (1 << 4)) != 0 {
-                // LOOPSDONE_STOP
                 self.running = false;
                 self.ev_stopped = 1;
             }
         }
-        self.update_pins();
     }
 }
 
@@ -338,6 +346,7 @@ impl Peripheral for Nrf52Pwm {
             let next_phase = phase.saturating_add(steps);
             if next_phase >= full_period {
                 self.ev_periodend = 1;
+                self.complete_active_seq();
             }
             let rem = next_phase % full_period;
             if rem <= top {
@@ -352,6 +361,7 @@ impl Peripheral for Nrf52Pwm {
             let sum = u64::from(self.counter).saturating_add(steps);
             if sum >= top {
                 self.ev_periodend = 1;
+                self.complete_active_seq();
             }
             self.counter = (sum % top) as u32;
         }
@@ -383,6 +393,7 @@ impl Peripheral for Nrf52Pwm {
         self.compare = [0; 4];
         self.dma_raw = [0; 4];
         self.running = false;
+        self.active_seq = None;
         self.counter = 0;
         self.counting_down = false;
         self.frac_cycles = 0;

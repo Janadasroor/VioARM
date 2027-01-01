@@ -417,3 +417,21 @@ fn rp2350_patch85_audit_regressions() {
         "SIO_NS should be mapped"
     );
 }
+
+#[test]
+fn rp2350_wave3_watchdog_1x_and_pio_16bit_irq() {
+    let mut mem = board::rp2350();
+
+    // 1. RP2350 WATCHDOG (0x400D_8000): decrements 1x per us (RP2040-E1 fixed).
+    const WDT_BASE: u32 = 0x400D_8000;
+    w32(&mut mem, WDT_BASE + 0x04, 100); // LOAD = 100 us
+    w32(&mut mem, WDT_BASE + 0x00, 1 << 30); // CTRL.ENABLE
+                                             // Boot clock is 12 MHz -> 120 cycles = 10 us -> 100 - 10 = 90 (not 80).
+    mem.tick_by(120);
+    assert_eq!(r32(&mut mem, WDT_BASE + 0x00) & 0x00FF_FFFF, 90);
+
+    // 2. RP2350 PIO0 (0x5020_0000, INTR=0x16C): IRQ0_INTE retains bits [15:0].
+    const PIO0_BASE: u32 = 0x5020_0000;
+    w32(&mut mem, PIO0_BASE + 0x170, 0xFFFF);
+    assert_eq!(r32(&mut mem, PIO0_BASE + 0x170), 0xFFFF);
+}

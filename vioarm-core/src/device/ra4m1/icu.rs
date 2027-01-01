@@ -50,6 +50,8 @@ pub mod elc {
     pub const IIC1_ERI: u8 = 0x3D;
     /// `GPT0` capture/compare A (`GPTn` = `0x57 + 8*n`).
     pub const GPT0_CCMPA: u8 = 0x57;
+    /// `GPT0` capture/compare B (`GPTn` = `0x58 + 8*n`).
+    pub const GPT0_CCMPB: u8 = 0x58;
     /// `GPT0` counter overflow (`GPTn` = `0x5D + 8*n`).
     pub const GPT0_OVF: u8 = 0x5D;
     /// `SCI0` RXI / TXI / TEI.

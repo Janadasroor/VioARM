@@ -49,6 +49,9 @@ struct GpioBehavior {
     lckr_staged: u16,
     /// Committed locked pin mask (`bits 0..15`) once `lckr_step == 4`.
     locked_mask: u16,
+    /// Pins set by the low halfword of an in-flight 32-bit `BSRR` write
+    /// so `BSx` takes priority over `BRx` in the high halfword (RM0008 §9.2.5).
+    bsrr_set: u16,
 }
 
 impl GpioBehavior {
@@ -141,6 +144,9 @@ impl Behavior for GpioBehavior {
         val: u8,
         shift: u32,
     ) -> u32 {
+        if offset != BSRR {
+            self.bsrr_set = 0;
+        }
         match offset {
             CRL | CRH => {
                 let merged = view.merged(offset, val, shift);
@@ -159,13 +165,21 @@ impl Behavior for GpioBehavior {
                 return merged;
             }
             BSRR => {
-                // A byte in the low half sets pins `shift..shift+7`; in the
-                // high half it resets pins `shift-16..shift-9`.
+                // RM0008 §9.2.5: if both BSx and BRx are set, BSx has priority.
                 let odr = view.get(ODR);
-                if shift < 16 {
-                    view.set(ODR, odr | (u32::from(val) << shift));
-                } else {
-                    view.set(ODR, odr & !(u32::from(val) << (shift - 16)));
+                if shift == 0 {
+                    self.bsrr_set = (self.bsrr_set & 0xFF00) | u16::from(val);
+                    view.set(ODR, odr | u32::from(val));
+                } else if shift == 8 {
+                    self.bsrr_set = (self.bsrr_set & 0x00FF) | (u16::from(val) << 8);
+                    view.set(ODR, odr | (u32::from(val) << 8));
+                } else if shift == 16 {
+                    let clear = u32::from(val) & !u32::from(self.bsrr_set & 0xFF);
+                    view.set(ODR, odr & !clear);
+                } else if shift == 24 {
+                    let clear = (u32::from(val) & !u32::from(self.bsrr_set >> 8)) << 8;
+                    view.set(ODR, odr & !clear);
+                    self.bsrr_set = 0;
                 }
             }
             BRR => view.set(ODR, view.get(ODR) & !(u32::from(val) << shift)),
@@ -233,6 +247,7 @@ impl Behavior for GpioBehavior {
         self.lckr_step = 0;
         self.lckr_staged = 0;
         self.locked_mask = 0;
+        self.bsrr_set = 0;
         // The shared bus survives: it is host-owned.
     }
 
@@ -481,5 +496,22 @@ mod tests {
         write_word(&mut g, BASE, 0x4444_4440); // CRL: PA0 analog (nibble 0)
         AnalogBusState::set_millivolts(&bus, 2500);
         assert_eq!(read_word(&mut g, BASE + IDR) & 0xFFFF, 0xFFFE);
+    }
+
+    /// RM0008 §9.2.5: when both BSx and BRx are set in the same 32-bit BSRR
+    /// write, BSx takes priority over BRx.
+    #[test]
+    fn bsrr_set_has_priority_over_reset_on_same_pin() {
+        let mut g = Gpio::at(0x4001_0800, "gpioa");
+        let word: u32 = (1 << 3) | (1 << 10) | (1 << (16 + 3)) | (1 << (16 + 10));
+        for (i, b) in word.to_le_bytes().iter().enumerate() {
+            g.write(0x4001_0800 + BSRR + i as u32, *b).unwrap();
+        }
+        let mut odr_bytes = [0u8; 4];
+        for (i, b) in odr_bytes.iter_mut().enumerate() {
+            *b = g.read(0x4001_0800 + ODR + i as u32).unwrap();
+        }
+        let odr = u32::from_le_bytes(odr_bytes);
+        assert_eq!(odr & ((1 << 3) | (1 << 10)), (1 << 3) | (1 << 10));
     }
 }

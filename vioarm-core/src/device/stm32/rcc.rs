@@ -671,12 +671,13 @@ impl RccBehavior {
                     } else {
                         let (pllsrc, divm, divn, divp) = self.pll_h7;
                         let src = match pllsrc {
+                            0 => HSI_H7_HZ,
                             1 => CSI_HZ,
                             2 => hse,
-                            _ => HSI_H7_HZ,
+                            _ => 0,
                         };
-                        let ref_ck = src / divm.max(1);
-                        ref_ck.saturating_mul(divn.max(1)) / divp.max(1)
+                        src.checked_div(divm)
+                            .map_or(0, |ref_ck| ref_ck.saturating_mul(divn.max(1)) / divp.max(1))
                     }
                 }
                 _ => HSI_H7_HZ,
@@ -809,13 +810,14 @@ impl RccBehavior {
         }
         let (pllsrc, _, _, _) = self.pll_h7;
         let src = match pllsrc {
+            0 => HSI_H7_HZ,
             1 => CSI_HZ,
             2 => self.hse_hz,
-            _ => HSI_H7_HZ,
+            _ => 0,
         };
         let out = |divm: u32, divn: u32, divx: u32| {
-            let ref_ck = src / divm.max(1);
-            ref_ck.saturating_mul(divn.max(1)) / divx.max(1)
+            src.checked_div(divm)
+                .map_or(0, |ref_ck| ref_ck.saturating_mul(divn.max(1)) / divx.max(1))
         };
         let (divm2, divn2, divp2, divq2, divr2) = self.pll2_h7;
         let (divm3, divn3, divp3, divq3, divr3) = self.pll3_h7;
@@ -2331,5 +2333,31 @@ mod tests {
         let mut c = ClockState::new();
         push(&mut c);
         assert_eq!(c.sysclk_hz, NOMINAL as u32);
+    }
+
+    /// RM0433 §8.7.11: on STM32H7, `PLLSRC=3` sends no clock to PLLs and
+    /// `DIVM=0` disables the prescaler (0 Hz rather than /1).
+    #[test]
+    fn h7_pllsrc_none_and_divm_zero_produce_zero_hz() {
+        use super::ClockState;
+        use crate::device::svd::stm32h743::Stm32h743;
+        const H7: u32 = 0x5802_4400;
+        let clock = ClockState::shared();
+        let mut r = Rcc::for_device::<Stm32h743>().with_clock(clock.clone());
+        // PLLSRC = 3 (no clock), DIVM1 = 4, switch SYSCLK to PLL1 (SW=3).
+        write_word(&mut r, H7 + super::PLLCKSELR_OFFSET, 3 | (4 << 4));
+        write_word(&mut r, H7 + super::CFGR_H7_OFFSET, 3);
+        assert_eq!(
+            clock.lock().unwrap().sysclk_hz,
+            0,
+            "PLLSRC=3 must yield 0 Hz"
+        );
+        // PLLSRC = 0 (HSI), DIVM1 = 0 (prescaler disabled).
+        write_word(&mut r, H7 + super::PLLCKSELR_OFFSET, 0);
+        assert_eq!(
+            clock.lock().unwrap().sysclk_hz,
+            0,
+            "DIVM1=0 must yield 0 Hz"
+        );
     }
 }

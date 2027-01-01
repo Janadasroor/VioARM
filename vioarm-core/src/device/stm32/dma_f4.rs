@@ -549,8 +549,9 @@ impl Behavior for DmaF4Behavior {
             if remain == 0 {
                 let isr = stream_isr(s);
                 // `CIRC` starts the next period instead of stopping; `DBM`
-                // toggles `CT` so periods alternate `M0AR`/`M1AR`.
-                if cr_word & CIRC != 0 {
+                // automatically enables circular mode even when `CIRC` is clear
+                // (RM0090 §10.3.9) and toggles `CT` between `M0AR`/`M1AR`.
+                if cr_word & (CIRC | DBM) != 0 {
                     let p = self
                         .period
                         .get(stream as usize)
@@ -1311,5 +1312,24 @@ mod tests {
             .request(0, 6, false);
         d.tick(1);
         assert_eq!(read_word(&mut d, D1 + s_ndtr(6)), 0, "legacy routing");
+    }
+
+    /// RM0090 §10.3.9: `DBM=1` automatically enables circular mode even when
+    /// `CIRC=0`, keeping `EN=1` and toggling `CT` between `M0AR` and `M1AR`.
+    #[test]
+    fn dbm_implies_circular_even_without_circ_bit() {
+        let m = mailbox();
+        let mut d = DmaF4::dma1_for::<Stm32f407>(m);
+        write_word(&mut d, D1 + s_par(1), 0x1000);
+        write_word(&mut d, D1 + s_m0ar(1), 0x2000);
+        write_word(&mut d, D1 + s_m1ar(1), 0x3000);
+        write_word(&mut d, D1 + s_ndtr(1), 1);
+        // M2M (2<<6) | DBM (1<<18), CIRC (1<<8) intentionally 0.
+        write_word(&mut d, D1 + s_cr(1), EN | (2 << 6) | (1 << 18));
+        d.tick(1);
+        let cr = read_word(&mut d, D1 + s_cr(1));
+        assert_ne!(cr & EN, 0, "DBM keeps stream enabled without CIRC");
+        assert_ne!(cr & (1 << 19), 0, "DBM toggles CT to M1AR");
+        assert_eq!(read_word(&mut d, D1 + s_ndtr(1)), 1, "NDTR reloaded");
     }
 }

@@ -282,6 +282,7 @@ const EN: u32 = 1 << 0;
 const TCIE: u32 = 1 << 1;
 const HTIE: u32 = 1 << 2;
 const TEIE: u32 = 1 << 3;
+const DIR: u32 = 1 << 4;
 const CIRC: u32 = 1 << 5;
 const PINC: u32 = 1 << 6;
 const MINC: u32 = 1 << 7;
@@ -507,16 +508,21 @@ impl Behavior for DmaBehavior {
             if ccr & MEM2MEM != 0 {
                 // Memory-to-memory: the whole transfer lands this cycle.
                 // RM0008 §13.3.7: circular mode is not allowed with MEM2MEM.
-                let mut src = cpar;
-                let mut dst = cmar;
+                // RM0008 §13.4.3: DIR=0 reads CPAR->CMAR; DIR=1 reads CMAR->CPAR.
+                let from_mem = ccr & DIR != 0;
+                let (mut src, mut dst, src_inc, dst_inc, src_step, dst_step) = if from_mem {
+                    (cmar, cpar, minc, pinc, step, unit)
+                } else {
+                    (cpar, cmar, pinc, minc, unit, step)
+                };
                 let mut units = Vec::with_capacity(ndt as usize);
                 for _ in 0..ndt {
                     units.push((src, dst, xfer_len));
-                    if pinc {
-                        src = src.wrapping_add(u32::from(unit));
+                    if src_inc {
+                        src = src.wrapping_add(u32::from(src_step));
                     }
-                    if minc {
-                        dst = dst.wrapping_add(u32::from(step));
+                    if dst_inc {
+                        dst = dst.wrapping_add(u32::from(dst_step));
                     }
                 }
                 self.mailbox
@@ -1363,5 +1369,25 @@ mod tests {
             "ADC DR → RAM base, halfword"
         );
         assert_eq!(units[4].1, 0x2000, "period 2 restarts at the buffer base");
+    }
+
+    /// RM0008 §13.4.3: `MEM2MEM` honors `DIR=1` (read from `CMAR`, write to `CPAR`).
+    #[test]
+    fn memory_to_memory_honors_dir_bit() {
+        let mailbox = Arc::new(Mutex::new(Vec::new()));
+        let requests = Arc::new(Mutex::new(DmaRequests::new()));
+        let mut d = DmaF1::dma1(mailbox.clone(), requests);
+        const BASE: u32 = 0x4002_0000;
+        const CCR1: u32 = CCR_CH;
+        write_word(&mut d, BASE + CPAR_CH, 0x2000_1000);
+        write_word(&mut d, BASE + CMAR_CH, 0x2000_2000);
+        write_word(&mut d, BASE + CNDTR_CH, 2);
+        write_word(&mut d, BASE + CCR1, EN | super::DIR | MEM2MEM | MINC | PINC);
+        d.tick(1);
+        let units: Vec<DmaUnit> = mailbox.lock().unwrap().drain(..).collect();
+        assert_eq!(
+            units,
+            vec![(0x2000_2000, 0x2000_1000, 1), (0x2000_2001, 0x2000_1001, 1)]
+        );
     }
 }

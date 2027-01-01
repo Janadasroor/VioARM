@@ -274,7 +274,8 @@ impl Rp2040Pio {
                 v |= 1 << (4 + i); // SMn_TXNFULL
             }
         }
-        v |= u32::from(self.irq_flags & 0x0F) << 8;
+        let irq_mask = if self.is_rp2350 { 0xFF } else { 0x0F };
+        v |= u32::from(self.irq_flags & irq_mask) << 8;
         v
     }
 
@@ -758,10 +759,22 @@ impl Rp2040Pio {
                     _ => {}
                 }
             }
-            r if r == self.intr_base + 0x04 => self.irq0_inte = apply(self.irq0_inte) & 0xFFF,
-            r if r == self.intr_base + 0x08 => self.irq0_intf = apply(self.irq0_intf) & 0xFFF,
-            r if r == self.intr_base + 0x10 => self.irq1_inte = apply(self.irq1_inte) & 0xFFF,
-            r if r == self.intr_base + 0x14 => self.irq1_intf = apply(self.irq1_intf) & 0xFFF,
+            r if r == self.intr_base + 0x04 => {
+                let m = if self.is_rp2350 { 0xFFFF } else { 0x0FFF };
+                self.irq0_inte = apply(self.irq0_inte) & m;
+            }
+            r if r == self.intr_base + 0x08 => {
+                let m = if self.is_rp2350 { 0xFFFF } else { 0x0FFF };
+                self.irq0_intf = apply(self.irq0_intf) & m;
+            }
+            r if r == self.intr_base + 0x10 => {
+                let m = if self.is_rp2350 { 0xFFFF } else { 0x0FFF };
+                self.irq1_inte = apply(self.irq1_inte) & m;
+            }
+            r if r == self.intr_base + 0x14 => {
+                let m = if self.is_rp2350 { 0xFFFF } else { 0x0FFF };
+                self.irq1_intf = apply(self.irq1_intf) & m;
+            }
             _ => {}
         }
     }
@@ -822,9 +835,11 @@ impl Peripheral for Rp2040Pio {
             let div_int = ((self.sm[sm_idx].clkdiv >> 16) & 0xFFFF) as u64;
             let div_frac = ((self.sm[sm_idx].clkdiv >> 8) & 0xFF) as u64;
             let div_q8 = (if div_int == 0 { 65536 } else { div_int }) * 256 + div_frac;
-            self.sm[sm_idx].clk_acc += cycles * 256;
+            self.sm[sm_idx].clk_acc = self.sm[sm_idx]
+                .clk_acc
+                .saturating_add(cycles.saturating_mul(256));
             let steps = (self.sm[sm_idx].clk_acc / div_q8).min(64);
-            self.sm[sm_idx].clk_acc %= div_q8;
+            self.sm[sm_idx].clk_acc -= steps * div_q8;
             for _ in 0..steps {
                 if self.sm[sm_idx].delay > 0 {
                     self.sm[sm_idx].delay -= 1;

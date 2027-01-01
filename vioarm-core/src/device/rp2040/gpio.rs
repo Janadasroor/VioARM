@@ -356,11 +356,15 @@ impl Interp {
         let mask_msb = (ctrl >> 10) & 0x1F;
         let signed = (ctrl & (1 << 15)) != 0;
         let shifted = val >> shift;
-        let width = mask_msb.saturating_sub(mask_lsb) + 1;
-        let mask = if width >= 32 {
-            u32::MAX
+        let mask = if mask_msb < mask_lsb {
+            0
         } else {
-            ((1u32 << width) - 1) << mask_lsb
+            let width = mask_msb - mask_lsb + 1;
+            if width >= 32 {
+                u32::MAX
+            } else {
+                ((1u32 << width) - 1) << mask_lsb
+            }
         };
         let mut masked = shifted & mask;
         let overf = (shifted & !mask) != 0;
@@ -651,12 +655,15 @@ impl Behavior for SioBehavior {
                     0x2C => self.interp[idx].ctrl[0] = next & !(0x7 << 23),
                     0x30 => self.interp[idx].ctrl[1] = next,
                     0x34 if shift == 24 => {
-                        self.interp[idx].accum[0] =
-                            self.interp[idx].accum[0].wrapping_add(next & 0x00FF_FFFF);
+                        // RP2040 §2.3.1.6.1: 24-bit value is sign-extended to 32 bits before adding.
+                        #[allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)]
+                        let delta = (((next & 0x00FF_FFFF) as i32) << 8 >> 8) as u32;
+                        self.interp[idx].accum[0] = self.interp[idx].accum[0].wrapping_add(delta);
                     }
                     0x38 if shift == 24 => {
-                        self.interp[idx].accum[1] =
-                            self.interp[idx].accum[1].wrapping_add(next & 0x00FF_FFFF);
+                        #[allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)]
+                        let delta = (((next & 0x00FF_FFFF) as i32) << 8 >> 8) as u32;
+                        self.interp[idx].accum[1] = self.interp[idx].accum[1].wrapping_add(delta);
                     }
                     0x3C if shift == 24 => {
                         let lo = next & 0xFFFF;

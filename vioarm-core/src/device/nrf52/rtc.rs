@@ -141,17 +141,23 @@ impl Peripheral for Nrf52Rtc {
         if steps == 0 {
             return;
         }
-        self.ev_tick = 1;
+        // nRF52840 PS §6.20.4: RTC events are only generated when enabled via EVTEN or INTEN.
+        let mask = self.evten | self.inten;
+        if (mask & (1 << 0)) != 0 {
+            self.ev_tick = 1;
+        }
         let prev = self.counter;
         let sum = u64::from(prev).saturating_add(steps);
-        if sum > u64::from(COUNTER_MASK) {
+        if sum > u64::from(COUNTER_MASK) && (mask & (1 << 1)) != 0 {
             self.ev_ovrflw = 1;
         }
         self.counter = (sum as u32) & COUNTER_MASK;
         for i in 0..4 {
             let target = self.cc[i] & COUNTER_MASK;
             let dist = target.wrapping_sub(prev) & COUNTER_MASK;
-            if (dist > 0 && u64::from(dist) <= steps) || steps > u64::from(COUNTER_MASK) {
+            if ((dist > 0 && u64::from(dist) <= steps) || steps > u64::from(COUNTER_MASK))
+                && (mask & (1 << (16 + i))) != 0
+            {
                 self.ev_compare[i] = 1;
             }
         }

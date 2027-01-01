@@ -40,10 +40,11 @@ struct WatchdogBehavior {
     reason: u32,
     scratch: [u32; 8],
     frac_cycles: u64,
+    is_rp2350: bool,
 }
 
 impl WatchdogBehavior {
-    fn new(clock: Arc<Mutex<ClockState>>, reset_flag: Arc<Mutex<bool>>) -> Self {
+    fn new(clock: Arc<Mutex<ClockState>>, reset_flag: Arc<Mutex<bool>>, is_rp2350: bool) -> Self {
         Self {
             clock,
             reset_flag,
@@ -51,6 +52,7 @@ impl WatchdogBehavior {
             reason: 0,
             scratch: [0; 8],
             frac_cycles: 0,
+            is_rp2350,
         }
     }
 }
@@ -120,8 +122,13 @@ impl Behavior for WatchdogBehavior {
         if us == 0 {
             return;
         }
-        // RP2040-E1: watchdog counter decrements by 2 per 1 us tick.
-        let dec = us.saturating_mul(2);
+        // RP2040-E1: RP2040 decrements by 2 per 1 us tick; RP2350 fixed this
+        // erratum and decrements by 1 per 1 us tick.
+        let dec = if self.is_rp2350 {
+            us
+        } else {
+            us.saturating_mul(2)
+        };
         if dec >= u64::from(self.time) {
             self.time = 0;
             self.reason = 1 << 0; // TIMER
@@ -146,8 +153,12 @@ impl Rp2040Watchdog {
         reset_flag: Arc<Mutex<bool>>,
     ) -> Self {
         let def = D::peripheral("WATCHDOG").expect("RP2040 WATCHDOG missing in SVD");
+        let is_rp2350 = D::peripheral("PIO2").is_some();
         Self {
-            inner: AtomicRegisterFile::new(def, WatchdogBehavior::new(clock, reset_flag)),
+            inner: AtomicRegisterFile::new(
+                def,
+                WatchdogBehavior::new(clock, reset_flag, is_rp2350),
+            ),
         }
     }
 }
