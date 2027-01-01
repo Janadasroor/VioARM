@@ -37,15 +37,18 @@ pub(crate) const PRIO_MASK: u8 = 0xF0;
 pub(crate) const WORDS: usize = 7;
 /// Maximum number of external interrupt lines supported by `Nvic`.
 pub(crate) const MAX_LINES: u32 = (WORDS as u32) * 32;
-const BANK_LEN: u32 = (WORDS as u32) * 4;
+/// ARMv7-M §B3.4.3 / ARMv8-M define 16 words (`0..=15`) for each bitmask bank
+/// (`ISER`/`ICER`/`ISPR`/`ICPR`/`IABR`/`ITNS`); unimplemented words (`WORDS..16`)
+/// are RAZ/WI so standard CMSIS `for (i = 0; i < 8; i++)` loops never fault.
+const ARCH_BANK_LEN: u32 = 16 * 4;
 const IPR_LEN: u32 = MAX_LINES;
 
-const ISER_END: u32 = ISER + BANK_LEN;
-const ICER_END: u32 = ICER + BANK_LEN;
-const ISPR_END: u32 = ISPR + BANK_LEN;
-const ICPR_END: u32 = ICPR + BANK_LEN;
-const IABR_END: u32 = IABR + BANK_LEN;
-const ITNS_END: u32 = ITNS + BANK_LEN;
+const ISER_END: u32 = ISER + ARCH_BANK_LEN;
+const ICER_END: u32 = ICER + ARCH_BANK_LEN;
+const ISPR_END: u32 = ISPR + ARCH_BANK_LEN;
+const ICPR_END: u32 = ICPR + ARCH_BANK_LEN;
+const IABR_END: u32 = IABR + ARCH_BANK_LEN;
+const ITNS_END: u32 = ITNS + ARCH_BANK_LEN;
 const IPR_END: u32 = IPR + IPR_LEN;
 
 /// The NVIC register file: enabled and latched-pending masks for lines 0..95,
@@ -73,12 +76,12 @@ impl Nvic {
         Self {
             ranges: [
                 Region::new(ICTR, 4),
-                Region::new(ISER, BANK_LEN),
-                Region::new(ICER, BANK_LEN),
-                Region::new(ISPR, BANK_LEN),
-                Region::new(ICPR, BANK_LEN),
-                Region::new(IABR, BANK_LEN),
-                Region::new(ITNS, BANK_LEN),
+                Region::new(ISER, ARCH_BANK_LEN),
+                Region::new(ICER, ARCH_BANK_LEN),
+                Region::new(ISPR, ARCH_BANK_LEN),
+                Region::new(ICPR, ARCH_BANK_LEN),
+                Region::new(IABR, ARCH_BANK_LEN),
+                Region::new(ITNS, ARCH_BANK_LEN),
                 Region::new(IPR, IPR_LEN),
                 Region::new(STIR, 4),
             ],
@@ -208,10 +211,11 @@ impl Peripheral for Nvic {
     }
 
     fn read(&mut self, addr: u32) -> Result<u8, BusError> {
-        // Word index (0..WORDS) and byte lane within the word.
+        // Word index (0..16) and byte lane within the word; words >= WORDS are RAZ.
         #[allow(clippy::cast_possible_truncation)]
         let pick = |bank: &[u32; WORDS], base: u32| -> u8 {
-            let word = bank[((addr - base) / 4) as usize];
+            let idx = ((addr - base) / 4) as usize;
+            let word = if idx < WORDS { bank[idx] } else { 0 };
             (word >> (8 * ((addr - base) % 4))) as u8
         };
         if (ICTR..ICTR + 4).contains(&addr) {
@@ -249,15 +253,35 @@ impl Peripheral for Nvic {
         let shift = |base: u32| 8 * ((addr - base) % 4);
         match addr {
             ICTR..=0xE000_E007 => {} // ICTR is read-only.
-            ISER..ISER_END => self.enabled[word_idx(ISER)] |= u32::from(val) << shift(ISER),
-            ICER..ICER_END => self.enabled[word_idx(ICER)] &= !(u32::from(val) << shift(ICER)),
-            ISPR..ISPR_END => self.pending[word_idx(ISPR)] |= u32::from(val) << shift(ISPR),
-            ICPR..ICPR_END => self.pending[word_idx(ICPR)] &= !(u32::from(val) << shift(ICPR)),
+            ISER..ISER_END => {
+                let idx = word_idx(ISER);
+                if idx < WORDS {
+                    self.enabled[idx] |= u32::from(val) << shift(ISER);
+                }
+            }
+            ICER..ICER_END => {
+                let idx = word_idx(ICER);
+                if idx < WORDS {
+                    self.enabled[idx] &= !(u32::from(val) << shift(ICER));
+                }
+            }
+            ISPR..ISPR_END => {
+                let idx = word_idx(ISPR);
+                if idx < WORDS {
+                    self.pending[idx] |= u32::from(val) << shift(ISPR);
+                }
+            }
+            ICPR..ICPR_END => {
+                let idx = word_idx(ICPR);
+                if idx < WORDS {
+                    self.pending[idx] &= !(u32::from(val) << shift(ICPR));
+                }
+            }
             IABR..IABR_END => {} // IABR is read-only.
             // `ITNS`: direct per-bit assignment, Secure-only (WI from Non-secure).
             ITNS..ITNS_END => {
-                if self.secure {
-                    let idx = word_idx(ITNS);
+                let idx = word_idx(ITNS);
+                if self.secure && idx < WORDS {
                     let s = shift(ITNS);
                     self.itns[idx] = (self.itns[idx] & !(0xFFu32 << s)) | (u32::from(val) << s);
                 }
@@ -410,5 +434,32 @@ mod tests {
         write_word(&mut n, 0xE000_E380, 0xFFFF_FFFF);
         n.set_secure(true);
         assert!(n.targets_secure(0), "Non-secure ITNS write must be ignored");
+    }
+
+    #[test]
+    fn unimplemented_bank_words_are_raz_wi() {
+        let mut n = Nvic::new();
+        for base in [
+            0xE000_E100u32, // ISER
+            0xE000_E180,    // ICER
+            0xE000_E200,    // ISPR
+            0xE000_E280,    // ICPR
+            0xE000_E300,    // IABR
+            0xE000_E380,    // ITNS
+        ] {
+            for word in [7u32, 15] {
+                let addr = base + word * 4;
+                write_word(&mut n, addr, 0xFFFF_FFFF);
+                assert_eq!(
+                    read_word(&mut n, addr),
+                    0,
+                    "word {word} at {addr:#x} is RAZ/WI"
+                );
+            }
+            assert!(
+                matches!(n.read(base + 16 * 4), Err(BusError::Reserved)),
+                "word 16 past architectural 16-word bank is reserved"
+            );
+        }
     }
 }

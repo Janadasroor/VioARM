@@ -559,3 +559,229 @@ void Reset_Handler(void) {
     );
     assert!(out.contains("[RA4M1] fails=0x0000 PASS"), "got: {out}");
 }
+
+#[test]
+fn real_c_firmware_stm32f407_multiboot_vtor_e2e() {
+    if !has_arm_gcc() {
+        return;
+    }
+    let dir: PathBuf = std::env::temp_dir().join(format!(
+        "vioarm_e2e_stm32f407_multiboot_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create temp dir");
+
+    let common_h = r#"
+#pragma once
+#include <stdint.h>
+
+#define RCC_APB2ENR   (*(volatile uint32_t *)0x40023844U)
+#define USART1_SR     (*(volatile uint32_t *)0x40011000U)
+#define USART1_DR     (*(volatile uint32_t *)0x40011004U)
+#define USART1_BRR    (*(volatile uint32_t *)0x40011008U)
+#define USART1_CR1    (*(volatile uint32_t *)0x4001100CU)
+
+#define SYST_CSR      (*(volatile uint32_t *)0xE000E010U)
+#define SYST_RVR      (*(volatile uint32_t *)0xE000E014U)
+#define SYST_CVR      (*(volatile uint32_t *)0xE000E018U)
+#define NVIC_ICER     ((volatile uint32_t *)0xE000E180U)
+#define NVIC_ICPR     ((volatile uint32_t *)0xE000E280U)
+#define SCB_VTOR      (*(volatile uint32_t *)0xE000ED08U)
+
+static inline void usart1_init(void) {
+    RCC_APB2ENR |= (1U << 4);
+    USART1_BRR   = 0x008BU;
+    USART1_CR1   = (1U << 13) | (1U << 3);
+}
+
+static inline void usart1_puts(const char *s) {
+    while (*s) {
+        while ((USART1_SR & (1U << 7)) == 0U) { }
+        USART1_DR = (uint32_t)(uint8_t)(*s++);
+    }
+}
+
+static inline void jump_to_app(uint32_t app_addr) {
+    uint32_t app_sp    = *(volatile uint32_t *)(app_addr + 0U);
+    uint32_t app_reset = *(volatile uint32_t *)(app_addr + 4U);
+    if (app_sp < 0x20000000U || app_sp > 0x20020000U) return;
+    if ((app_reset & 1U) == 0U || app_reset == 0xFFFFFFFFU) return;
+
+    __asm__ volatile ("cpsid i" ::: "memory");
+    SYST_CSR = 0U;
+    SYST_RVR = 0U;
+    SYST_CVR = 0U;
+    // Standard CMSIS 8-word NVIC clear loop (word 7 exercises NVIC RAZ/WI).
+    for (uint32_t i = 0U; i < 8U; i++) {
+        NVIC_ICER[i] = 0xFFFFFFFFU;
+        NVIC_ICPR[i] = 0xFFFFFFFFU;
+    }
+
+    SCB_VTOR = app_addr;
+    __asm__ volatile (
+        "mov r0, #0\n"
+        "msr control, r0\n"
+        "dsb\n"
+        "isb\n"
+        "msr msp, %0\n"
+        "bx  %1\n"
+        :
+        : "r"(app_sp), "r"(app_reset)
+        : "r0", "memory"
+    );
+    __builtin_unreachable();
+}
+"#;
+    fs::write(dir.join("common.h"), common_h).expect("write common.h");
+
+    let make_ld = |origin: &str, sp_top: &str| {
+        format!(
+            "MEMORY {{\n  FLASH (rx) : ORIGIN = {origin}, LENGTH = 64K\n  RAM (rwx) : ORIGIN = 0x20000000, LENGTH = 128K\n}}\n_estack = {sp_top};\nSECTIONS {{\n  .isr_vector : {{ KEEP(*(.isr_vector)) }} > FLASH\n  .text : {{ *(.text*) *(.rodata*) }} > FLASH\n  .bss (NOLOAD) : {{ *(.bss*) *(COMMON) }} > RAM\n}}\n"
+        )
+    };
+
+    let boot_c = r#"
+#include "common.h"
+extern uint32_t _estack;
+void reset_handler(void);
+void default_handler(void) { __asm__ volatile ("bkpt #99"); while (1) {} }
+__attribute__((section(".isr_vector"), used))
+const uint32_t vectors[16] = {
+    (uint32_t)&_estack, (uint32_t)reset_handler,
+    (uint32_t)default_handler, (uint32_t)default_handler,
+    (uint32_t)default_handler, (uint32_t)default_handler,
+    (uint32_t)default_handler, 0, 0, 0, 0,
+    (uint32_t)default_handler, (uint32_t)default_handler, 0,
+    (uint32_t)default_handler, (uint32_t)default_handler,
+};
+void reset_handler(void) {
+    usart1_init();
+    usart1_puts("[BOOT] 0x08000000\n");
+    jump_to_app(0x08010000U);
+    __asm__ volatile ("bkpt #1");
+    while (1) {}
+}
+"#;
+
+    let app_a_c = r#"
+#include "common.h"
+extern uint32_t _estack;
+static volatile uint32_t svc_hit, tick_hit;
+void reset_handler(void);
+void default_handler(void) { __asm__ volatile ("bkpt #91"); while (1) {} }
+void svc_handler(void) { svc_hit = 0xA1U; }
+void systick_handler(void) { tick_hit = 0xA2U; SYST_CSR = 0U; }
+__attribute__((section(".isr_vector"), used))
+const uint32_t vectors[16] = {
+    (uint32_t)&_estack, (uint32_t)reset_handler,
+    (uint32_t)default_handler, (uint32_t)default_handler,
+    (uint32_t)default_handler, (uint32_t)default_handler,
+    (uint32_t)default_handler, 0, 0, 0, 0,
+    (uint32_t)svc_handler, (uint32_t)default_handler, 0,
+    (uint32_t)default_handler, (uint32_t)systick_handler,
+};
+void reset_handler(void) {
+    svc_hit = 0U; tick_hit = 0U;
+    __asm__ volatile ("cpsie i" ::: "memory");
+    __asm__ volatile ("svc #1" ::: "memory");
+    SYST_RVR = 100U; SYST_CVR = 0U; SYST_CSR = 7U;
+    while (tick_hit == 0U) { }
+    if (svc_hit == 0xA1U && tick_hit == 0xA2U) {
+        usart1_puts("[APP A] VTOR+SVC+SYSTICK OK\n");
+    }
+    jump_to_app(0x08020000U);
+    __asm__ volatile ("bkpt #2");
+    while (1) {}
+}
+"#;
+
+    let app_b_c = r#"
+#include "common.h"
+extern uint32_t _estack;
+static volatile uint32_t svc_hit, tick_hit;
+void reset_handler(void);
+void default_handler(void) { __asm__ volatile ("bkpt #92"); while (1) {} }
+void svc_handler(void) { svc_hit = 0xB1U; }
+void systick_handler(void) { tick_hit = 0xB2U; SYST_CSR = 0U; }
+__attribute__((section(".isr_vector"), used))
+const uint32_t vectors[16] = {
+    (uint32_t)&_estack, (uint32_t)reset_handler,
+    (uint32_t)default_handler, (uint32_t)default_handler,
+    (uint32_t)default_handler, (uint32_t)default_handler,
+    (uint32_t)default_handler, 0, 0, 0, 0,
+    (uint32_t)svc_handler, (uint32_t)default_handler, 0,
+    (uint32_t)default_handler, (uint32_t)systick_handler,
+};
+void reset_handler(void) {
+    svc_hit = 0U; tick_hit = 0U;
+    __asm__ volatile ("cpsie i" ::: "memory");
+    __asm__ volatile ("svc #2" ::: "memory");
+    SYST_RVR = 100U; SYST_CVR = 0U; SYST_CSR = 7U;
+    while (tick_hit == 0U) { }
+    if (svc_hit == 0xB1U && tick_hit == 0xB2U) {
+        usart1_puts("[APP B] VTOR+SVC+SYSTICK OK\n");
+    }
+    while (1) { __asm__ volatile ("wfi"); }
+}
+"#;
+
+    let mut m = Machine::for_mem("stm32f407", board::stm32f407());
+    for (name, origin, sp, src) in [
+        ("boot", "0x08000000", "0x20008000", boot_c),
+        ("app_a", "0x08010000", "0x20010000", app_a_c),
+        ("app_b", "0x08020000", "0x20018000", app_b_c),
+    ] {
+        let ld_path = dir.join(format!("{name}.ld"));
+        let c_path = dir.join(format!("{name}.c"));
+        let elf_path = dir.join(format!("{name}.elf"));
+        fs::write(&ld_path, make_ld(origin, sp)).expect("write ld");
+        fs::write(&c_path, src).expect("write c");
+        let out = Command::new("arm-none-eabi-gcc")
+            .args([
+                "-mcpu=cortex-m4",
+                "-mthumb",
+                "-O2",
+                "-Wall",
+                "-Wextra",
+                "-ffreestanding",
+                "-nostdlib",
+                "-I",
+            ])
+            .arg(&dir)
+            .arg("-T")
+            .arg(&ld_path)
+            .arg(&c_path)
+            .arg("-o")
+            .arg(&elf_path)
+            .output()
+            .expect("invoke arm-none-eabi-gcc");
+        assert!(
+            out.status.success(),
+            "gcc failed for {name}:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let elf = fs::read(&elf_path).expect("read elf");
+        m.load_image(&load_elf(&elf).expect("load_elf"));
+    }
+    let _ = fs::remove_dir_all(&dir);
+
+    m.reset().expect("machine.reset");
+    assert!(
+        matches!(
+            m.run(100_000),
+            Err(vioarm_core::error::HaltCause::CycleBudgetExhausted)
+        ),
+        "multiboot chain should reach App B WFI idle loop without faulting"
+    );
+    let tx = m.drain_device("usart1");
+    let out = String::from_utf8_lossy(&tx);
+    assert!(out.contains("[BOOT] 0x08000000"), "got: {out}");
+    assert!(out.contains("[APP A] VTOR+SVC+SYSTICK OK"), "got: {out}");
+    assert!(out.contains("[APP B] VTOR+SVC+SYSTICK OK"), "got: {out}");
+    let sp = m.core.regs.sp;
+    assert!(
+        (0x2001_0000..=0x2001_8000).contains(&sp),
+        "expected App B stack pointer, got {sp:#x}"
+    );
+}
