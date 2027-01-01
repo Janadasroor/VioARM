@@ -177,6 +177,12 @@ pub fn fill_tlb<B: PeripheralBus>(
     // Permissions for both directions under the CURRENT mode (M2: the tag
     // records the effective privilege, so later mode switches hit their
     // own entries instead of stale ones).
+    // NMI (2) and HardFault (3) bypass the MPU when MPU_CTRL.HFNMIENA == 0.
+    // Never cache those transient bypass permissions under a privileged tag
+    // that could later be hit by Thread mode or another handler.
+    if ipsr == 2 || ipsr == 3 {
+        return false;
+    }
     let mut perms = 0;
     if bus.mpu_check(addr, MpuAccess::Read, privileged, ipsr) {
         perms |= TLB_READ;
@@ -411,5 +417,41 @@ mod tests {
         let mut tlb3 = Tlb::new();
         tlb3.mark_code_page(vpn);
         assert_eq!(tlb3.entries[(vpn & TLB_MASK) as usize].perms, 0);
+    }
+
+    #[test]
+    fn wave4_fill_tlb_refuses_nmi_and_hardfault_transient_bypass() {
+        let mut b = bus();
+        let mut tlb = Tlb::new();
+        assert!(!fill_tlb(
+            &mut tlb,
+            &mut b,
+            0x2000_0000,
+            4,
+            false,
+            true,
+            2,
+            false
+        ));
+        assert!(!fill_tlb(
+            &mut tlb,
+            &mut b,
+            0x2000_0000,
+            4,
+            false,
+            true,
+            3,
+            false
+        ));
+        assert!(fill_tlb(
+            &mut tlb,
+            &mut b,
+            0x2000_0000,
+            4,
+            false,
+            true,
+            0,
+            false
+        ));
     }
 }

@@ -209,7 +209,8 @@ impl AdcBehavior {
         } else if self.config.is_v3 {
             (view.get(self.config.sqr1_off) & 0x0F) + 1
         } else if self.config.is_l1 {
-            ((view.get(self.config.sqr1_off) >> 20) & 0x1F) + 1
+            // RM0038 §11.12.10: L[4:0] max is 27 (28 conversions, SQ1..SQ28).
+            ((view.get(self.config.sqr1_off) >> 20) & 0x1F).min(27) + 1
         } else {
             ((view.get(self.config.sqr1_off) >> 20) & 0x0F) + 1
         }
@@ -260,7 +261,8 @@ impl AdcBehavior {
                 6..=11 => (sqr1 + 0x0C, (index - 6) * 5),
                 12..=17 => (sqr1 + 0x08, (index - 12) * 5),
                 18..=23 => (sqr1 + 0x04, (index - 18) * 5),
-                _ => (sqr1, (index - 24) * 5),
+                24..=27 => (sqr1, (index - 24) * 5),
+                _ => return 0,
             };
             return ((view.get(reg) >> shift) & 0x1F) as u8;
         }

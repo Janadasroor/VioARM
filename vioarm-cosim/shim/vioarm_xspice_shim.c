@@ -309,13 +309,30 @@ static int parse_indexed_id(const char *raw, const char *prefix, int max_exclusi
     return val;
 }
 
+static const char *strip_chip_prefix(const char *raw) {
+    if (!raw) return NULL;
+    while (*raw == '"' || *raw == '\'') raw++;
+    const char *p = NULL;
+    if (strncasecmp(raw, "chip", 4) == 0) {
+        p = raw + 4;
+    } else if (strncasecmp(raw, "mcu", 3) == 0) {
+        p = raw + 3;
+    }
+    if (p && isdigit((unsigned char)*p)) {
+        while (isdigit((unsigned char)*p)) p++;
+        if (*p == '_') return p + 1;
+    }
+    return raw;
+}
+
 VIOARM_COSIM_EXPORT
 void *viospice_jit_lookup_v2(const char *block_id) {
-    int idx = parse_indexed_id(block_id, "vioarm_dac", NUM_DAC_CH);
+    const char *base_id = strip_chip_prefix(block_id);
+    int idx = parse_indexed_id(base_id, "vioarm_dac", NUM_DAC_CH);
     if (idx >= 0) return (void *)g_dac_cbs[idx];
-    idx = parse_indexed_id(block_id, "vioarm_adc", NUM_ADC_CH);
+    idx = parse_indexed_id(base_id, "vioarm_adc", NUM_ADC_CH);
     if (idx >= 0) return (void *)g_adc_cbs[idx];
-    if (id_eq(block_id, "vioarm_vdd")) return (void *)vioarm_jit_vdd;
+    if (id_eq(base_id, "vioarm_vdd")) return (void *)vioarm_jit_vdd;
     return NULL;
 }
 

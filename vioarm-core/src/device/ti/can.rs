@@ -323,7 +323,11 @@ impl CanBehavior {
             } else if obj.msk2 & MSK2_MXTD as u16 != 0 && oxtd != extended {
                 false
             } else {
-                let mask = u32::from(obj.msk2 & 0x1FFF) << 16 | u32::from(obj.msk1);
+                let mask = if oxtd || extended {
+                    u32::from(obj.msk2 & 0x1FFF) << 16 | u32::from(obj.msk1)
+                } else {
+                    u32::from(obj.msk2 >> 2) & 0x07FF
+                };
                 (oid ^ id) & mask == 0
             };
             if id_ok {

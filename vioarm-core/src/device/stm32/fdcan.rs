@@ -1450,8 +1450,13 @@ impl FdcanCutBehavior {
         let idx = *put % CUT_FIFO_N as u32;
         *put = put.wrapping_add(1);
         let mut bytes = vec![0u8; CUT_ELEN];
+        let id_bits = if frame.extended {
+            frame.id & 0x1FFF_FFFF
+        } else {
+            (frame.id & 0x7FF) << 18
+        };
         bytes[0..4].copy_from_slice(
-            &(frame.id | (u32::from(frame.remote) << 30) | (u32::from(frame.extended) << 31))
+            &(id_bits | (u32::from(frame.remote) << 30) | (u32::from(frame.extended) << 31))
                 .to_le_bytes(),
         );
         bytes[4..8].copy_from_slice(
@@ -2326,5 +2331,32 @@ mod tests {
         // Valid acknowledge of index 0 pops 1 frame.
         write_word(&mut f, RXF0A, 0);
         assert_eq!(word(&mut f, RXF0S) & 0x7F, 1, "valid F0AI pops 1 frame");
+    }
+
+    #[test]
+    fn wave4_fdcan_cut_rx_standard_id_lands_in_r0_bits_28_18() {
+        let (mut f, mb) = cut(0x2000_0000);
+        let mut ram = vec![0u8; 0x400];
+        // Accept non-matching standard frames into FIFO0 (ANFS = 0).
+        cut_write(&mut f, CCCR, CCCR_INIT | CCCR_CCE);
+        cut_write(&mut f, CUT_RXGFC, 0);
+        cut_write(&mut f, CCCR, 0);
+        f.inject_frame(CanFrame {
+            id: 0x123,
+            extended: false,
+            remote: false,
+            fd: false,
+            brs: false,
+            data: vec![0xAA, 0xBB],
+        });
+        f.tick(1);
+        cut_drain(&mb, &mut ram, 0x2000_0000);
+        let r0 = u32::from_le_bytes(ram[176..180].try_into().unwrap());
+        assert_eq!(
+            (r0 >> 18) & 0x7FF,
+            0x123,
+            "standard ID must be in R0[28:18]"
+        );
+        assert_eq!(r0 & (1 << 31), 0, "XTD must be 0");
     }
 }

@@ -1858,6 +1858,7 @@ impl<M: Bus> PeripheralBus for SystemMemory<M> {
     fn set_secure(&mut self, secure: bool) {
         self.scb.set_secure(secure);
         self.nvic.set_secure(secure);
+        self.config_epoch = self.config_epoch.wrapping_add(1);
     }
 
     fn nvic_irq_targets_secure(&mut self, line: u32) -> bool {

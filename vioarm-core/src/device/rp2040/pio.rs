@@ -406,25 +406,26 @@ impl Rp2040Pio {
                 } else {
                     (1u32 << bits) - 1
                 };
-                let shift_right = ((sm.shiftctrl >> 18) & 1) != 0;
-                if shift_right {
-                    sm.isr = (sm.isr.checked_shr(bits).unwrap_or(0))
-                        | ((val & mask).checked_shl(32 - bits).unwrap_or(0));
-                } else {
-                    sm.isr = (sm.isr.checked_shl(bits).unwrap_or(0)) | (val & mask);
-                }
-                sm.isr_count = sm.isr_count.saturating_add(bits as u8).min(32);
                 let autopush = ((sm.shiftctrl >> 16) & 1) != 0;
                 let push_th = ((sm.shiftctrl >> 20) & 0x1F) as u8;
                 let thresh = if push_th == 0 { 32 } else { push_th };
-                if autopush && sm.isr_count >= thresh {
-                    if sm.rx_fifo.len() < sm.rx_depth() {
+                let next_count = sm.isr_count.saturating_add(bits as u8).min(32);
+                if autopush && next_count >= thresh && sm.rx_fifo.len() >= sm.rx_depth() {
+                    stalled = true;
+                    self.fdebug |= 1 << sm_idx; // RXSTALL
+                } else {
+                    let shift_right = ((sm.shiftctrl >> 18) & 1) != 0;
+                    if shift_right {
+                        sm.isr = (sm.isr.checked_shr(bits).unwrap_or(0))
+                            | ((val & mask).checked_shl(32 - bits).unwrap_or(0));
+                    } else {
+                        sm.isr = (sm.isr.checked_shl(bits).unwrap_or(0)) | (val & mask);
+                    }
+                    sm.isr_count = next_count;
+                    if autopush && sm.isr_count >= thresh {
                         sm.rx_fifo.push_back(sm.isr);
                         sm.isr = 0;
                         sm.isr_count = 0;
-                    } else {
-                        stalled = true;
-                        self.fdebug |= 1 << sm_idx; // RXSTALL
                     }
                 }
             }

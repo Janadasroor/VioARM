@@ -389,14 +389,12 @@ fn tx_insert_checksum(frame: &mut [u8], cic: u32) -> u32 {
         };
         // IPv4 header checksum inserts even with the error flagged.
         let mut ip_sum = None;
-        if is_v4 {
+        if is_v4 && ip.len() >= 12 {
             let hdr_len =
                 (usize::from(ip.first().copied().unwrap_or(0) & 0x0F) * 4).clamp(12, ip.len());
             let mut hdr = ip[..hdr_len].to_vec();
-            if hdr_len >= 12 {
-                hdr[10] = 0;
-                hdr[11] = 0;
-            }
+            hdr[10] = 0;
+            hdr[11] = 0;
             ip_sum = Some((ip_off + 10, csum_fold(csum_add(0, &hdr))));
         }
         if cic < 2 || seg_off == usize::MAX {
@@ -676,7 +674,7 @@ fn vlan_edit(frame: Vec<u8>, action: u32, tpid: u16, vlt: u16) -> Vec<u8> {
     }
     match action {
         1 => {
-            if frame_tagged(&frame) {
+            if frame.len() >= 16 && frame_tagged(&frame) {
                 let mut f = frame[..12].to_vec();
                 f.extend_from_slice(&frame[16..]);
                 f
@@ -692,7 +690,7 @@ fn vlan_edit(frame: Vec<u8>, action: u32, tpid: u16, vlt: u16) -> Vec<u8> {
             f
         }
         3 => {
-            if frame_tagged(&frame) {
+            if frame.len() >= 16 && frame_tagged(&frame) {
                 let mut f = frame;
                 f[12..14].copy_from_slice(&tpid.to_be_bytes());
                 f[14..16].copy_from_slice(&vlt.to_be_bytes());
@@ -1128,6 +1126,10 @@ impl EmacBehavior {
 
     /// Consume a fetched TX descriptor: read its buffer next.
     fn consume_tx_desc(&mut self, view: &mut Registers<&mut [u32]>, bytes: &[u8]) {
+        if bytes.len() < 16 {
+            self.phase = Phase::Idle;
+            return;
+        }
         let w = |i: usize| {
             u32::from_le_bytes([
                 bytes[4 * i],
@@ -1155,10 +1157,15 @@ impl EmacBehavior {
             self.tx_vlic = (t0 >> TDES0_VLIC_SHIFT) & 3;
             self.tx_saic = (t1 >> TDES1_SAIC_SHIFT) & 7;
         }
+        let stride = if view.get(BUSMOD_OFF) & BUSMOD_ATDS != 0 {
+            32
+        } else {
+            16
+        };
         let mut next = if t0 & TDES0_TCH != 0 {
             t3
         } else {
-            desc.wrapping_add(16)
+            desc.wrapping_add(stride)
         };
         if t0 & TDES0_TER != 0 {
             next = view.get(TXDLADDR_OFF);
@@ -1262,6 +1269,11 @@ impl EmacBehavior {
 
     /// Advance the RX ring: store the pending frame, write status back.
     fn rx_advance(&mut self, view: &mut Registers<&mut [u32]>, bytes: &[u8]) {
+        if bytes.len() < 16 {
+            self.rx_pending = None;
+            self.phase = Phase::Idle;
+            return;
+        }
         let w = |i: usize| {
             u32::from_le_bytes([
                 bytes[4 * i],
@@ -1370,10 +1382,15 @@ impl EmacBehavior {
             if frame.len() >= 6 && frame[0] & 1 == 0 {
                 self.mmc_bump(ctrl, 7, 1); // Unicast DA.
             }
+            let stride = if view.get(BUSMOD_OFF) & BUSMOD_ATDS != 0 {
+                32
+            } else {
+                16
+            };
             let mut next = if r1 & RDES1_RCH != 0 {
                 r3
             } else {
-                self.rx_desc.wrapping_add(16)
+                self.rx_desc.wrapping_add(stride)
             };
             if r1 & RDES1_RER != 0 {
                 next = view.get(RXDLADDR_OFF);
@@ -3051,5 +3068,19 @@ mod tests {
         assert_eq!(read_word(&mut emac, RWUFF_OFF), 0x1111_1111);
         assert_eq!(read_word(&mut emac, RWUFF_OFF), 0x2222_2222);
         assert_eq!(read_word(&mut emac, RWUFF_OFF), 0x3333_3333);
+    }
+
+    #[test]
+    fn wave4_short_ipv4_vlan_and_short_descriptor_do_not_panic() {
+        // Short 18-byte IPv4 frame (ip.len() == 4 < 12) with CIC=1 must not panic.
+        let mut short_ip = vec![0u8; 18];
+        short_ip[12..14].copy_from_slice(&0x0800u16.to_be_bytes());
+        let _ = tx_insert_checksum(&mut short_ip, 1);
+
+        // Short 14-byte VLAN-tagged frame must not panic on strip (1) or replace (3).
+        let mut short_vlan = vec![0u8; 14];
+        short_vlan[12..14].copy_from_slice(&0x8100u16.to_be_bytes());
+        assert_eq!(vlan_edit(short_vlan.clone(), 1, 0x8100, 0x0001).len(), 14);
+        assert_eq!(vlan_edit(short_vlan, 3, 0x8100, 0x0001).len(), 14);
     }
 }

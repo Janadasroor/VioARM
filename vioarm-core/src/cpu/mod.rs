@@ -2375,7 +2375,9 @@ impl<B: PeripheralBus> Core<B> {
                 // ARMv8-M: a PUSH that would move the current SP below its
                 // stack limit raises a StackFault (HardFault on the baseline)
                 // and the SP is not updated.
-                if self.stack_limit_violation(new_sp) {
+                if (self.is_v8m() && self.regs.sp.checked_sub(4 * count).is_none())
+                    || self.stack_limit_violation(new_sp)
+                {
                     return self.stack_fault(pc);
                 }
                 for i in 0..count {
@@ -2989,7 +2991,8 @@ impl<B: PeripheralBus> Core<B> {
                     && rn == 13
                     && writeback
                     && dec_before
-                    && self.stack_limit_violation(wb_addr)
+                    && ((self.is_v8m() && base.checked_sub(4 * words).is_none())
+                        || self.stack_limit_violation(wb_addr))
                 {
                     return self.stack_fault(pc);
                 }
@@ -3914,12 +3917,18 @@ impl<B: PeripheralBus> Core<B> {
                     Vfp3Op::Vsub => fpu::sub(a, b, &mut st),
                     Vfp3Op::Vdiv => fpu::div(a, b, &mut st),
                     Vfp3Op::Vfma => fpu::muladd(a, b, c, &mut st),
-                    Vfp3Op::Vfms => fpu::muladd(a ^ 0x8000_0000, b, c, &mut st),
+                    Vfp3Op::Vfms => fpu::muladd_neg(a, b, c, fpu::MULADD_NEGATE_PRODUCT, &mut st),
                     // VFNMA negates the final result of a fused multiply-add,
                     // VFNMS the result of a fused multiply-subtract:
                     //   VFNMA = -(fd + fn*fm)   VFNMS = fn*fm - fd.
-                    Vfp3Op::Vfnma => fpu::muladd(a ^ 0x8000_0000, b, c ^ 0x8000_0000, &mut st),
-                    Vfp3Op::Vfnms => fpu::muladd(a, b, c ^ 0x8000_0000, &mut st),
+                    Vfp3Op::Vfnma => fpu::muladd_neg(
+                        a,
+                        b,
+                        c,
+                        fpu::MULADD_NEGATE_PRODUCT | fpu::MULADD_NEGATE_C,
+                        &mut st,
+                    ),
+                    Vfp3Op::Vfnms => fpu::muladd_neg(a, b, c, fpu::MULADD_NEGATE_C, &mut st),
                 };
                 self.vfp.write_s(vd, result);
                 self.vfp.fold_flags(st.flags);
@@ -4902,6 +4911,14 @@ impl<B: PeripheralBus> Core<B> {
     /// continue at `newpc`. Mirrors QEMU's `do_v7m_function_return`; the
     /// SFPA bits are FPU-only and skipped.
     fn function_return(&mut self, _target: u32) -> Result<Next, HaltCause> {
+        // ARMv8-M Security Extension: FNC_RETURN is only valid from Non-secure
+        // state; executing it from Secure state must fault rather than pop the
+        // Non-secure stack bank into Secure PC.
+        if self.secure {
+            self.mem.record_secure_fault(SFSR_INVER);
+            self.take_exception_target(Exception::HardFault, self.regs.pc, true)?;
+            return Ok(Next::Advance(self.regs.pc));
+        }
         let threadmode = self.ipsr == 0;
         let spsel = self.other_ss_control & 0x2 != 0;
         let frameptr = if threadmode && spsel {
@@ -5451,7 +5468,7 @@ impl<B: PeripheralBus> Core<B> {
             // SP is pushed unadjusted (ARMv7-M; matches QEMU). Without an SCB
             // on the bus the architectural reset value (STKALIGN set) applies.
             let stkalign = self.mem.read_word(CCR_ADDR).unwrap_or(CCR_RESET) & CCR_STKALIGN != 0;
-            if stkalign {
+            if stkalign || fpu_active {
                 sp = sp.wrapping_sub(4);
                 sxpsr |= XPSR_ALIGN;
             }
