@@ -316,7 +316,7 @@ impl I2cBehavior {
                 view.set(NG_RXDR, u32::from(self.slave_byte));
                 self.nbytes_left = self.nbytes_left.saturating_sub(1);
                 let mut isr = view.get(NG_ISR) | NG_RXNE;
-                if self.nbytes_left == 0 {
+                if self.nbytes_left == 0 && !self.ng_autoend {
                     isr |= NG_TC;
                 }
                 view.set(NG_ISR, isr);
@@ -328,8 +328,11 @@ impl I2cBehavior {
             Phase::Data => {
                 // A transmitted byte completed.
                 if self.nbytes_left == 0 {
-                    view.set(NG_ISR, view.get(NG_ISR) & !NG_TXIS);
-                    view.set(NG_ISR, view.get(NG_ISR) | NG_TC);
+                    let mut isr = view.get(NG_ISR) & !NG_TXIS;
+                    if !self.ng_autoend {
+                        isr |= NG_TC;
+                    }
+                    view.set(NG_ISR, isr);
                     if self.ng_autoend {
                         self.phase = Phase::Stop;
                         self.remaining = START_CYCLES;
@@ -1304,9 +1307,9 @@ mod tests {
             0x5A,
             "second byte"
         );
-        // The count completed with the byte: TC set, AUTOEND stop sent.
+        // With AUTOEND=1, TC is not set; hardware sends STOP and latches STOPF.
         let isr = read_word(&mut i, NG_BASE + NG_ISR);
-        assert_ne!(isr & NG_TC, 0, "TC with the last byte");
+        assert_eq!(isr & NG_TC, 0, "AUTOEND suppresses TC");
         i.tick(8);
         let isr = read_word(&mut i, NG_BASE + NG_ISR);
         assert_ne!(isr & NG_STOPF, 0, "AUTOEND stop lands");

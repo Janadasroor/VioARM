@@ -639,14 +639,10 @@ impl Behavior for AdcBehavior {
             };
             view.set(self.config.sr_off, view.get(self.config.sr_off) & !clear);
         }
-        if self.config.is_v3 {
-            if (0x80..0x90).contains(&offset) {
-                view.set(
-                    self.config.sr_off,
-                    view.get(self.config.sr_off) & !((1 << 5) | (1 << 6)),
-                );
-            }
-        } else if (self.config.jdr1_off..self.config.jdr1_off + 16).contains(&offset) {
+        // RM0351 §18.6.1 / RM0433 §26.6.1: on ADC v3, JEOC/JEOS are rc_w1
+        // and must NOT be cleared by reading JDR1..4.
+        if !self.config.is_v3 && (self.config.jdr1_off..self.config.jdr1_off + 16).contains(&offset)
+        {
             // Reading an injected data register clears JEOC/JSTRT
             // (RM0008 §11.7.5).
             view.set(

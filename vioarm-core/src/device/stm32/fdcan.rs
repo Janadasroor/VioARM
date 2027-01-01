@@ -720,7 +720,7 @@ impl Behavior for FdcanBehavior {
                     let txefc = view.get(TXEFC);
                     let size = ((txefc >> TXEFC_EFS_SHIFT) & TXEFC_EFS_MASK).max(1);
                     let txefs = view.get(TXEFS);
-                    let get = (word & 0x7) % size;
+                    let get = (word & 0x1F) % size;
                     let put = (txefs >> TXEFS_EFPI_SHIFT) & 0x3F;
                     let fill = (put + size - get) % size;
                     let status = (txefs
@@ -732,11 +732,15 @@ impl Behavior for FdcanBehavior {
                 0
             }
             RXF0A => {
-                self.acknowledge_fifo(view, 0, (word & 0x3F) as usize);
+                if shift == 0 {
+                    self.acknowledge_fifo(view, 0, (word & 0x3F) as usize);
+                }
                 word & 0x3F
             }
             RXF1A => {
-                self.acknowledge_fifo(view, 1, (word & 0x3F) as usize);
+                if shift == 0 {
+                    self.acknowledge_fifo(view, 1, (word & 0x3F) as usize);
+                }
                 word & 0x3F
             }
             SIDFC | TXBC | RXF0C | RXF1C | TXESC | RXESC | GFC | TXEFC => {
@@ -1337,7 +1341,12 @@ impl FdcanCutBehavior {
                 .reads
                 .push(FdcanRead {
                     addr: self.msg_ram_base.wrapping_add(CUT_FLSSA),
-                    len: (lss * 4 + lse * 8).min(255) as u8,
+                    len: (if lse > 0 {
+                        CUT_FLESA as usize + lse * 8
+                    } else {
+                        lss * 4
+                    })
+                    .min(255) as u8,
                     kind: 2,
                     index: ((lss as u32) << 16) | lse as u32,
                     owner: self.msg_ram_base,
@@ -1361,10 +1370,12 @@ impl FdcanCutBehavior {
                 .chunks_exact(4)
                 .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
                 .collect();
+            let lse = (r.index & 0xFFFF) as usize;
             self.std_filters = words.iter().take(lss).copied().collect();
             self.ext_filters = words
                 .iter()
-                .skip(lss)
+                .skip((CUT_FLESA / 4) as usize)
+                .take(lse * 2)
                 .copied()
                 .collect::<Vec<u32>>()
                 .chunks_exact(2)
@@ -1492,7 +1503,7 @@ impl FdcanCutBehavior {
         view.set(s_off, s);
     }
 
-    fn acknowledge_fifo(&mut self, view: &mut Registers<&mut [u32]>, fifo_no: u32, n: usize) {
+    fn acknowledge_fifo(&mut self, view: &mut Registers<&mut [u32]>, fifo_no: u32, ai: usize) {
         let s_off = if fifo_no == 0 { CUT_RXF0S } else { CUT_RXF1S };
         let put = if fifo_no == 0 { self.put0 } else { self.put1 };
         let fifo = if fifo_no == 0 {
@@ -1500,9 +1511,13 @@ impl FdcanCutBehavior {
         } else {
             &mut self.fifo1
         };
-        for _ in 0..n.min(3) {
-            if fifo.pop_front().is_none() {
-                break;
+        if !fifo.is_empty() && ai < CUT_FIFO_N {
+            let get = (put.wrapping_sub(fifo.len() as u32) as usize) % CUT_FIFO_N;
+            let dist = (ai + CUT_FIFO_N - get) % CUT_FIFO_N;
+            if dist < fifo.len() {
+                for _ in 0..=dist {
+                    fifo.pop_front();
+                }
             }
         }
         view.set(s_off, view.get(s_off) & !F0LOST);
@@ -1543,11 +1558,15 @@ impl Behavior for FdcanCutBehavior {
                 word
             }
             CUT_RXF0A => {
-                self.acknowledge_fifo(view, 0, (word & 0x7) as usize);
+                if shift == 0 {
+                    self.acknowledge_fifo(view, 0, (word & 0x7) as usize);
+                }
                 0
             }
             CUT_RXF1A => {
-                self.acknowledge_fifo(view, 1, (word & 0x7) as usize);
+                if shift == 0 {
+                    self.acknowledge_fifo(view, 1, (word & 0x7) as usize);
+                }
                 0
             }
             CUT_RXGFC => {
@@ -2071,8 +2090,8 @@ mod tests {
         assert_eq!(cut_word(&mut f, CUT_RXF0S) & 0xF, 3);
         assert_ne!(cut_word(&mut f, CUT_RXF0S) & (1 << 24), 0);
         assert_ne!(cut_word(&mut f, CUT_RXF0S) & (1 << 25), 0);
-        // Acknowledge two, room for one more.
-        cut_write(&mut f, CUT_RXF0A, 2);
+        // Acknowledge through index 1 (pops indices 0 and 1), leaving 1 item.
+        cut_write(&mut f, CUT_RXF0A, 1);
         assert_eq!(cut_word(&mut f, CUT_RXF0S) & 0xF, 1);
         // Overwrite mode keeps the newest three.
         cut_write(&mut f, CUT_RXGFC, 1 << 9);

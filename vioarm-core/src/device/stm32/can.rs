@@ -316,7 +316,7 @@ impl CanBehavior {
         let btr = view.get(BTR);
         let brp = (btr & 0x3FF) + 1;
         let ts1 = ((btr >> 16) & 0xF) + 1;
-        let ts2 = (btr >> 20) & 0x7;
+        let ts2 = ((btr >> 20) & 0x7) + 1;
         let bit_time = brp * (1 + ts1 + ts2);
         let dlc = frame.tdt & DLC;
         let bits = if frame.ti & IDE != 0 {
@@ -396,9 +396,12 @@ impl CanBehavior {
         let locked = view.get(MCR) & RFLM != 0;
         if queue.len() < 3 {
             queue.push(frame);
-        } else if !locked {
-            // Full (3-deep hardware FIFO, RM0090 §32.9.6): overwrite newest and latch FOVR.
-            queue[2] = frame;
+        } else {
+            // Full (3-deep hardware FIFO, RM0090 §32.9.6): FOVR latches in both
+            // locked and unlocked modes; unlocked mode overwrites the newest slot.
+            if !locked {
+                queue[2] = frame;
+            }
             view.set(fifo_reg(fifo), view.get(fifo_reg(fifo)) | fovr_bit(fifo));
         }
         self.sync_fifo_flags(view, fifo);
@@ -1347,11 +1350,11 @@ mod tests {
     #[test]
     fn tx_timing_follows_btr_bit_time() {
         let mut c = can();
-        // BRP=9, TS1=8, TS2=3: 10 * (1 + 9 + 3) = 130 ticks per bit.
+        // BRP=9, TS1=8, TS2=3: 10 * (1 + (8+1) + (3+1)) = 140 ticks per bit.
         write_word(&mut c, BASE + 0x1C, 9 | (8 << 16) | (3 << 20));
         load_mailbox(&mut c, 0, 0x321, 0, &[]);
-        // A standard empty frame is 44 bits: 44 * 130 = 5720 ticks.
-        tx_wait(&mut c, 5719);
+        // A standard empty frame is 44 bits: 44 * 140 = 6160 ticks.
+        tx_wait(&mut c, 6159);
         assert_eq!(read_word(&mut c, BASE + 0x08) & RQCP0, 0, "not yet");
         assert_eq!(read_word(&mut c, BASE + 0x08) & (1 << 26), 0, "TME0 busy");
         tx_wait(&mut c, 1);
@@ -1363,11 +1366,11 @@ mod tests {
     #[test]
     fn tx_error_latches_terr_and_counts() {
         let mut c = can();
-        write_word(&mut c, BASE + 0x1C, 0); // BTR reset: 2 ticks per bit
+        write_word(&mut c, BASE + 0x1C, 0); // BTR reset: 1 * (1 + 1 + 1) = 3 ticks per bit
         write_word(&mut c, BASE + 0x14, LECIE | ERRIE);
         load_mailbox(&mut c, 0, 0x321, 2, &[0xDE, 0xAD]);
         c.inject_error(3, true); // ack error mid-flight
-        tx_wait(&mut c, 120); // (44 + 16) bits * 2
+        tx_wait(&mut c, 180); // (44 + 16) bits * 3
         let tsr = read_word(&mut c, BASE + 0x08);
         assert_ne!(tsr & RQCP0, 0, "RQCP0");
         assert_ne!(tsr & TERR0, 0, "TERR0");
@@ -1380,7 +1383,7 @@ mod tests {
         // A later success decrements the counter but keeps the last code.
         write_word(&mut c, BASE + 0x08, RQCP0 | TERR0); // W1C
         load_mailbox(&mut c, 0, 0x321, 2, &[0xDE, 0xAD]);
-        tx_wait(&mut c, 120);
+        tx_wait(&mut c, 180);
         let esr = read_word(&mut c, BASE + 0x18);
         assert_eq!((esr >> 24) & 0xFF, 7, "TEC -1 on success");
         assert_eq!(esr & LEC, 3 << 4, "LEC holds");
@@ -1395,7 +1398,7 @@ mod tests {
         for _ in 0..12 {
             load_mailbox(&mut c, 0, 0x321, 0, &[]);
             c.inject_error(3, true);
-            tx_wait(&mut c, 88); // 44 bits * 2
+            tx_wait(&mut c, 132); // 44 bits * 3
             write_word(&mut c, BASE + 0x08, RQCP0 | TERR0);
         }
         let esr = read_word(&mut c, BASE + 0x18);
@@ -1414,7 +1417,7 @@ mod tests {
         load_mailbox(&mut c, 0, 0x321, 0, &[]);
         for _ in 0..20 {
             c.inject_error(3, true);
-            tx_wait(&mut c, 88);
+            tx_wait(&mut c, 132);
             write_word(&mut c, BASE + 0x08, RQCP0 | TERR0);
             load_mailbox(&mut c, 0, 0x321, 0, &[]);
         }
@@ -1431,7 +1434,20 @@ mod tests {
         assert_eq!(esr & (EWGF | EPVF | BOFF), 0, "flags clear");
         assert_eq!((esr >> 24) & 0xFF, 0, "TEC reset");
         assert_eq!((esr >> 16) & 0xFF, 0, "REC reset");
-        tx_wait(&mut c, 88);
+        tx_wait(&mut c, 132);
         assert_ne!(read_word(&mut c, BASE + 0x08) & TXOK0, 0, "TX resumes");
+    }
+
+    #[test]
+    fn rflm_locked_fifo_overrun_sets_fovr() {
+        let mut c = can();
+        // Enable RFLM (bit 3) so a 4th RX frame is discarded while still setting FOVR0.
+        write_word(&mut c, BASE, 1 << 3);
+        for i in 0..4u32 {
+            inject(&mut c, 0x100 + i, 1, &[i as u8]);
+        }
+        let rf0r = read_word(&mut c, BASE + 0x0C);
+        assert_eq!(rf0r & 0x3, 3, "FIFO depth stays at 3");
+        assert_ne!(rf0r & (1 << 4), 0, "FOVR0 set even in locked mode");
     }
 }

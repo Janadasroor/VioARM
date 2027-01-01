@@ -300,7 +300,7 @@ impl Behavior for UsartBehavior {
                 }
                 view.try_set(self.sr_off, sr);
             }
-            return view.merged(offset, val, shift);
+            return 0;
         }
         // New-gen request register (`RQR@0x18`, RM0316 §29.8.7):
         // RXFRQ@3 flushes RDR (clears ISR.RXNE and drops RX DMA request);
@@ -308,6 +308,11 @@ impl Behavior for UsartBehavior {
         if Some(offset) == self.rqr_off {
             let written = u32::from(val) << shift;
             if let Some(mut sr) = view.try_get(self.sr_off) {
+                if written & (1 << 0) != 0 {
+                    if let Some(abrf) = self.abrf_bit {
+                        sr &= !abrf;
+                    }
+                }
                 if written & (1 << 3) != 0 {
                     sr &= !self.rxne_bit;
                     self.drop_rx_request();

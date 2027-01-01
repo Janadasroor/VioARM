@@ -1102,6 +1102,11 @@ impl Behavior for FlashH7Behavior {
         self.gate.lock().unwrap_or_else(|e| e.into_inner()).reset();
         self.key_word = 0;
         self.key_step = 0;
+        self.key_word2 = 0;
+        self.key_step2 = 0;
+        self.opt_word = 0;
+        self.opt_step = 0;
+        self.opt_unlocked = false;
     }
 }
 
@@ -2546,6 +2551,26 @@ mod h7_tests {
         assert_eq!(f.pending(), 1, "EOP1 + EOPIE1 raises the line");
         write_word(&mut f, BASE + CCR1, 1 << 16);
         assert_eq!(f.pending(), 0, "cleared");
+    }
+
+    #[test]
+    fn reset_relocks_option_bytes() {
+        use super::{H7_OPTCR, H7_OPTKEY1, H7_OPTKEY2, H7_OPTKEYR, H7_OPTSR_CUR, H7_OPTSR_PRG};
+        let mut f = device(gate());
+        f.reset();
+        // Unlock option bytes via OPTKEYR (0x08).
+        write_word(&mut f, BASE + H7_OPTKEYR, H7_OPTKEY1);
+        write_word(&mut f, BASE + H7_OPTKEYR, H7_OPTKEY2);
+        assert_eq!(read_word(&mut f, BASE + H7_OPTCR) & 1, 0, "OPTLOCK cleared");
+        // Reset must clear opt_unlocked so subsequent OPTCR writes are ignored.
+        f.reset();
+        write_word(&mut f, BASE + H7_OPTSR_PRG, 0xA5A5_5A5A);
+        write_word(&mut f, BASE + H7_OPTCR, 1 << 1); // OPTSTART while locked
+        assert_ne!(
+            read_word(&mut f, BASE + H7_OPTSR_CUR),
+            0xA5A5_5A5A,
+            "OPTSTART ignored after reset"
+        );
     }
 }
 

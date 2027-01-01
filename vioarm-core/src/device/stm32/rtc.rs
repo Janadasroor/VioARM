@@ -227,7 +227,7 @@ impl RtcBehavior {
                     if view.get(self.cr_off) & NG_CR_ALRAE != 0 {
                         view.set(sr_off, view.get(sr_off) | 1);
                     }
-                } else {
+                } else if view.get(self.cr_off) & NG_CR_ALRAE != 0 {
                     view.set(NG_ISR, view.get(NG_ISR) | NG_ISR_ALRAF);
                 }
             }
@@ -670,6 +670,31 @@ mod tests {
         write_word(&mut r, 0x1C, 0x80 | 0x30);
         r.tick(60);
         assert_eq!(r.pending(), 0, "masked alarm never fires");
+    }
+
+    #[test]
+    fn newgen_rtc_alraf_requires_alrae() {
+        use crate::device::svd::stm32l476::Stm32l476;
+        let mut r = Rtc::new_for::<Stm32l476>();
+        write_word(&mut r, 0x24, 0xCA);
+        write_word(&mut r, 0x24, 0x53);
+        write_word(&mut r, 0x1C, 0x02); // Alarm A seconds = 02
+                                        // Leave CR.ALRAE=0: reaching :02 must NOT latch ISR.ALRAF.
+        r.tick(2);
+        assert_eq!(
+            read_word(&mut r, 0x0C) & (1 << 8),
+            0,
+            "ALRAF gated by ALRAE"
+        );
+        // Enable CR.ALRAE (bit 8) and program seconds = 04.
+        write_word(&mut r, 0x1C, 0x04);
+        write_word(&mut r, 0x08, 1 << 8);
+        r.tick(2);
+        assert_ne!(
+            read_word(&mut r, 0x0C) & (1 << 8),
+            0,
+            "ALRAF fires with ALRAE=1"
+        );
     }
 
     #[test]
