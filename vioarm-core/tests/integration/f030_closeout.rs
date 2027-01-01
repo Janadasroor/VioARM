@@ -203,7 +203,7 @@ fn rtc_calendar_and_alarm() {
     assert_ne!(rw(mem, RTC + ISR_R) & INITS, 0, "INITS after init");
     // Alarm A at seconds 03 with its IRQ armed.
     ww(mem, RTC + ALRMAR, 0x03);
-    ww(mem, RTC + ISR_R, ALRAIE);
+    ww(mem, RTC + 0x08, (1 << 8) | ALRAIE);
     pump(mem, 1);
     pump(mem, 1);
     pump(mem, 1);

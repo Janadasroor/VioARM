@@ -97,8 +97,8 @@ fn l5_tim4_irq47_tim5_irq48_single_irq_and_lptim2_irq68() {
         "TIM5 must pend IRQ 48"
     );
     mem.acknowledge_exception(16 + 48);
+    w32(&mut mem, TIM5 + 0x10, 0); // clear TIM5 SR.UIF before ISR return
     mem.note_exception_return(16 + 48);
-    w32(&mut mem, TIM5 + 0x10, 0); // clear TIM5 SR.UIF
 
     // 2. TIM4 CC1 raises IRQ 47 (single-IRQ mode, not split to IRQ 48).
     w32(&mut mem, TIM4 + 0x0C, 1 << 1); // DIER.CC1IE
@@ -110,8 +110,8 @@ fn l5_tim4_irq47_tim5_irq48_single_irq_and_lptim2_irq68() {
         "TIM4 CC1 must pend single IRQ 47"
     );
     mem.acknowledge_exception(16 + 47);
+    w32(&mut mem, TIM4 + 0x10, 0); // clear TIM4 SR before ISR return
     mem.note_exception_return(16 + 47);
-    w32(&mut mem, TIM4 + 0x10, 0); // clear TIM4 SR
 
     // 3. LPTIM2 ARR match raises IRQ 68 (not LPTIM1 IRQ 67).
     w32(&mut mem, LPTIM2 + 0x08, 1 << 1); // IER.ARRMIE@1
