@@ -800,7 +800,9 @@ impl<B: PeripheralBus> Core<B> {
                 | Inst32::Qadd { rn, rm, .. }
                 | Inst32::Par { rn, rm, .. }
                 | Inst32::ExtendAdd { rn, rm, .. } => [Some(rn), Some(rm), None],
-                Inst32::Sel { rd: _, rn, rm } => [Some(rn), Some(rm), None],
+                Inst32::Sel { rd: _, rn, rm } | Inst32::Pkh { rd: _, rn, rm, .. } => {
+                    [Some(rn), Some(rm), None]
+                }
                 Inst32::Mul { op, ra, rn, rm, .. } => [
                     Some(rn),
                     Some(rm),
@@ -991,22 +993,7 @@ impl<B: PeripheralBus> Core<B> {
     /// blocks (estimates only ever approximate — staleness is bounded by
     /// one native call either way).
     pub(crate) fn flash_ws(&mut self) -> u64 {
-        let ws_f1 = self
-            .mem
-            .read_word(0x4002_2000)
-            .map(|v| (v & 0x7) as u64)
-            .unwrap_or(0);
-        let ws_f4 = self
-            .mem
-            .read_word(0x4002_3C00)
-            .map(|v| (v & 0xF) as u64)
-            .unwrap_or(0);
-        let ws_h7 = self
-            .mem
-            .read_word(0x5200_2000)
-            .map(|v| (v & 0xF) as u64)
-            .unwrap_or(0);
-        ws_f1.max(ws_f4).max(ws_h7)
+        self.mem.flash_wait_states()
     }
 
     fn cache_latency(&mut self, pc: u32, _next_pc: u32) -> u64 {
@@ -1895,12 +1882,13 @@ impl<B: PeripheralBus> Core<B> {
             SysReg::MspLim | SysReg::PspLim if !self.is_v8m() => {}
             SysReg::MspLim => self.msp_lim = v & !7,
             SysReg::PspLim => self.psp_lim = v & !7,
-            SysReg::Basepri => self.basepri = v as u8,
+            SysReg::Basepri => self.basepri = (v as u8) & crate::device::nvic::PRIO_MASK,
             SysReg::BasepriMax => {
                 // Raises the mask (moves toward higher priority / lower
                 // number); writes that would reduce it are ignored, and a
-                // zero never re-enables a set mask.
-                let new = v as u8;
+                // zero never re-enables a set mask. Unimplemented low priority
+                // bits are RAZ/WI (masked by `PRIO_MASK`).
+                let new = (v as u8) & crate::device::nvic::PRIO_MASK;
                 if new != 0 && (self.basepri == 0 || new < self.basepri) {
                     self.basepri = new;
                 }
@@ -3615,6 +3603,30 @@ impl<B: PeripheralBus> Core<B> {
                     }
                 }
                 self.regs.write(rd, (n & mask) | (m & !mask));
+                Ok(Next::Advance(pc + 4))
+            }
+            #[allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)]
+            I::Pkh {
+                rd,
+                rn,
+                rm,
+                tb,
+                shift,
+            } => {
+                let n = self.regs.read(rn);
+                let m = self.regs.read(rm);
+                let res = if tb {
+                    // PKHTB: top half of Rn | bottom half of (Rm ASR shift).
+                    // Encoded shift 0 represents ASR #32 (sign bit replicated).
+                    let eff = if shift == 0 { 31 } else { u32::from(shift) };
+                    let shifted = ((m as i32) >> eff) as u32;
+                    (n & 0xFFFF_0000) | (shifted & 0x0000_FFFF)
+                } else {
+                    // PKHBT: bottom half of Rn | top half of (Rm LSL shift).
+                    let shifted = m.wrapping_shl(u32::from(shift));
+                    (n & 0x0000_FFFF) | (shifted & 0xFFFF_0000)
+                };
+                self.regs.write(rd, res);
                 Ok(Next::Advance(pc + 4))
             }
             #[allow(
@@ -5579,6 +5591,7 @@ impl<B: PeripheralBus> Core<B> {
         self.regs.pc = vector & !1;
         self.xpsr.set(self.xpsr.get() | XPSR_T);
         self.ipsr = ex.number();
+        self.mem.note_exception_entry(self.ipsr);
         self.itstate = 0;
         // ARMv8-M v8.0M: an exception targeting the Non-secure state clears the
         // caller-saved registers (r0-r3, r12) that were pushed in the frame

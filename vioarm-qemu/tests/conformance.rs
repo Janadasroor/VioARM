@@ -5018,3 +5018,43 @@ fn mrs_handler_mode_ipsr_and_xpsr() {
     a.b("halt");
     conformance("mrs_handler_mode_ipsr_and_xpsr", &mut a, "halt", &mt);
 }
+
+/// ARMv7E-M `PKHBT` / `PKHTB` (including `shift == 0` -> `ASR #32` sign fill on
+/// `PKHTB`) diffed live against QEMU Cortex-M4.
+#[test]
+fn m4_pkhbt_pkhtb_conformance() {
+    let Some(mt) = qemu_m4() else { return };
+    let mut a = Asm::new();
+    sync_flags(&mut a);
+
+    // r0 = 0x1234_5678, r1 = 0x89AB_CDEF, r2 = 0x7654_3210
+    a.mov_imm32(0, 0x1234_5678);
+    a.mov_imm32(1, 0x89AB_CDEF);
+    a.mov_imm32(2, 0x7654_3210);
+
+    // PKHBT r3, r0, r1 (LSL #0): hi=0xEAC0, lo=0x0301
+    a.raw(0xEAC0);
+    a.raw(0x0301);
+    // PKHBT r4, r0, r1, LSL #16: imm3=4, imm2=0, tb=0 -> hi=0xEAC0, lo=0x4401
+    a.raw(0xEAC0);
+    a.raw(0x4401);
+    // PKHBT r5, r0, r1, LSL #5: imm3=1, imm2=1, tb=0 -> hi=0xEAC0, lo=0x1541
+    a.raw(0xEAC0);
+    a.raw(0x1541);
+    // PKHTB r6, r0, r1, ASR #16: imm3=4, imm2=0, tb=1 -> hi=0xEAC0, lo=0x4621
+    a.raw(0xEAC0);
+    a.raw(0x4621);
+    // PKHTB r7, r0, r1, ASR #32 (imm5=0, negative r1 -> 0xFFFF): hi=0xEAC0, lo=0x0721
+    a.raw(0xEAC0);
+    a.raw(0x0721);
+    // PKHTB r8, r0, r2, ASR #32 (imm5=0, positive r2 -> 0x0000): hi=0xEAC0, lo=0x0822
+    a.raw(0xEAC0);
+    a.raw(0x0822);
+    // PKHTB r9, r0, r1, ASR #5: imm3=1, imm2=1, tb=1 -> hi=0xEAC0, lo=0x1961
+    a.raw(0xEAC0);
+    a.raw(0x1961);
+
+    a.label("halt");
+    a.b("halt");
+    conformance_v7em("m4_pkhbt_pkhtb_conformance", &mut a, "halt", &mt);
+}

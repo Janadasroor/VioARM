@@ -11751,7 +11751,10 @@ pub fn tm4c123gh6pz() -> BoardMemory {
         crate::device::svd::tm4c123gh6pz::Tm4c123gh6pz,
     >(udma_data, udma_table)));
     for p in crate::device::svd::tm4c123gh6pz::PERIPHERALS {
-        if p.base >= 0xE000_0000 || p.base == crate::device::ti::sysctl::SYSCTL_BASE {
+        if p.base >= 0xE000_0000
+            || p.base == crate::device::ti::sysctl::SYSCTL_BASE
+            || mem.window_claimed(p.base)
+        {
             continue;
         }
         mem.attach(Box::new(crate::device::svd::RegisterFile::<
@@ -11906,7 +11909,10 @@ pub fn tm4c123gh6zrb() -> BoardMemory {
         crate::device::svd::tm4c123gh6zrb::Tm4c123gh6zrb,
     >(udma_data, udma_table)));
     for p in crate::device::svd::tm4c123gh6zrb::PERIPHERALS {
-        if p.base >= 0xE000_0000 || p.base == crate::device::ti::sysctl::SYSCTL_BASE {
+        if p.base >= 0xE000_0000
+            || p.base == crate::device::ti::sysctl::SYSCTL_BASE
+            || mem.window_claimed(p.base)
+        {
             continue;
         }
         mem.attach(Box::new(crate::device::svd::RegisterFile::<
@@ -12047,7 +12053,10 @@ pub fn tm4c123gh6pm() -> BoardMemory {
         crate::device::svd::tm4c123gh6pm::Tm4c123gh6pm,
     >(udma_data, udma_table)));
     for p in crate::device::svd::tm4c123gh6pm::PERIPHERALS {
-        if p.base >= 0xE000_0000 || p.base == crate::device::ti::sysctl::SYSCTL_BASE {
+        if p.base >= 0xE000_0000
+            || p.base == crate::device::ti::sysctl::SYSCTL_BASE
+            || mem.window_claimed(p.base)
+        {
             continue;
         }
         mem.attach(Box::new(crate::device::svd::RegisterFile::<

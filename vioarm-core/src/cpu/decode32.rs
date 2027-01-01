@@ -634,6 +634,20 @@ pub enum Inst32 {
         /// Second operand register.
         rm: u8,
     },
+    /// ARMv7E-M `PKHBT` (`tb == false`) / `PKHTB` (`tb == true`): pack
+    /// halfwords from `Rn` and shifted `Rm`. Flags are not affected.
+    Pkh {
+        /// Destination register.
+        rd: u8,
+        /// First operand register.
+        rn: u8,
+        /// Second operand register.
+        rm: u8,
+        /// `false` for `PKHBT` (LSL), `true` for `PKHTB` (ASR).
+        tb: bool,
+        /// 5-bit immediate shift (`0..=31`; for `PKHTB`, `0` means `ASR #32`).
+        shift: u8,
+    },
     /// ARMv7-M register-extend: `SXTAH`/`UXTAH`/`SXTAB16`/`UXTAB16`/`SXTAB`/
     /// `UXTAB`. `rot` is the `ROR #rot*8` amount; `rn == 15` selects the
     /// two-operand `SXTH`/`UXTH`/`SXTB16`/`UXTB16`/`SXTB`/`UXTB` forms, which
@@ -1269,6 +1283,7 @@ pub fn decode32_v7m(hi: u16, lo: u16) -> Result<Inst32, DecodeError> {
         .or_else(|| decode_ldrd_strd(hi, lo))
         .or_else(|| decode_dp_plain(hi, lo))
         .or_else(|| decode_dp_modified(hi, lo))
+        .or_else(|| decode_pkh(hi, lo))
         .or_else(|| decode_dp_reg(hi, lo))
         .or_else(|| decode_shift_reg(hi, lo))
         .or_else(|| decode_div(hi, lo))
@@ -1300,6 +1315,7 @@ pub fn decode32_v7em(hi: u16, lo: u16) -> Result<Inst32, DecodeError> {
         .or_else(|| decode_ldrd_strd(hi, lo))
         .or_else(|| decode_dp_plain(hi, lo))
         .or_else(|| decode_dp_modified(hi, lo))
+        .or_else(|| decode_pkh(hi, lo))
         .or_else(|| decode_dp_reg(hi, lo))
         .or_else(|| decode_shift_reg(hi, lo))
         .or_else(|| decode_div(hi, lo))
@@ -2129,6 +2145,32 @@ fn decode_shift_reg(hi: u16, lo: u16) -> Option<Result<Inst32, DecodeError>> {
 }
 
 /// register operand.
+/// Decode ARMv7E-M `PKHBT` / `PKHTB` (encoding T1):
+/// `1110 1010 1100 Rn / 0 imm3 Rd imm2 tb 0 Rm`.
+fn decode_pkh(hi: u16, lo: u16) -> Option<Result<Inst32, DecodeError>> {
+    if hi & 0xFFF0 != 0xEAC0 {
+        return None;
+    }
+    if lo & 0x8010 != 0 {
+        return Some(Err(err_for(hi)));
+    }
+    let rn = (hi & 0xF) as u8;
+    let rd = ((lo >> 8) & 0xF) as u8;
+    let rm = (lo & 0xF) as u8;
+    if matches!(rd, 13 | 15) || matches!(rn, 13 | 15) || matches!(rm, 13 | 15) {
+        return Some(Err(err_for(hi)));
+    }
+    let tb = lo & 0x20 != 0;
+    let shift = ((((lo >> 12) & 0x7) as u8) << 2) | (((lo >> 6) & 0x3) as u8);
+    Some(Ok(Inst32::Pkh {
+        rd,
+        rn,
+        rm,
+        tb,
+        shift,
+    }))
+}
+
 fn decode_dp_reg(hi: u16, lo: u16) -> Option<Result<Inst32, DecodeError>> {
     // 1110 101 1 C op S Rn / 0 imm3 Rd imm2 type Rm. The shift type field is
     // 00 LSL, 01 LSR, 10 ASR, 11 ROR (ROR #0 is the RRX form).

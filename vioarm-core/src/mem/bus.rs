@@ -266,10 +266,34 @@ pub trait PeripheralBus: Bus {
     /// pending latch(es).
     fn acknowledge_exception(&mut self, n: u8);
 
+    /// Entry: the core has entered exception `n` (including synchronous
+    /// exceptions such as `SVC` and faults). Default: untracked.
+    fn note_exception_entry(&mut self, _n: u16) {}
+
     /// Return: the core is leaving exception `n` via `EXC_RETURN`. A bus that
     /// masks re-pending while a line is active clears the mark here, so a
     /// still-asserted source may pend again. Default: untracked.
     fn note_exception_return(&mut self, _n: u16) {}
+
+    /// Flash wait-state latency sampled for fetch-cycle accounting.
+    /// Bare `FlatMemory` falls back to probing the legacy STM32 ACR addresses
+    /// for synthetic cycle-count tests; `SystemMemory` overrides this to read
+    /// only the board's actual attached STM32 Flash device (0 on non-STM32).
+    fn flash_wait_states(&mut self) -> u64 {
+        let ws_f1 = self
+            .read_word(0x4002_2000)
+            .map(|v| (v & 0x7) as u64)
+            .unwrap_or(0);
+        let ws_f4 = self
+            .read_word(0x4002_3C00)
+            .map(|v| (v & 0xF) as u64)
+            .unwrap_or(0);
+        let ws_h7 = self
+            .read_word(0x5200_2000)
+            .map(|v| (v & 0xF) as u64)
+            .unwrap_or(0);
+        ws_f1.max(ws_f4).max(ws_h7)
+    }
 
     /// Advance all peripherals by one machine cycle.
     fn tick_cycle(&mut self) {}

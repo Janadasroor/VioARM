@@ -503,7 +503,9 @@ fn op_timing(op: &TbOp) -> (u64, Option<u8>, [Option<u8>; 3]) {
                 | Inst32::Qadd { rn, rm, .. }
                 | Inst32::Par { rn, rm, .. }
                 | Inst32::ExtendAdd { rn, rm, .. } => [Some(*rn), Some(*rm), None],
-                Inst32::Sel { rn, rm, .. } => [Some(*rn), Some(*rm), None],
+                Inst32::Sel { rn, rm, .. } | Inst32::Pkh { rn, rm, .. } => {
+                    [Some(*rn), Some(*rm), None]
+                }
                 Inst32::Mul { op, ra, rn, rm, .. } => [
                     Some(*rn),
                     Some(*rm),

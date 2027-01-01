@@ -891,6 +891,32 @@ pub fn fmt32(inst: &Inst32, pc: u32) -> String {
         Inst32::Sel { rd, rn, rm } => {
             format!("sel {}, {}, {}", reg_name(rd), reg_name(rn), reg_name(rm))
         }
+        Inst32::Pkh {
+            rd,
+            rn,
+            rm,
+            tb,
+            shift,
+        } => {
+            if tb {
+                let eff = if shift == 0 { 32 } else { shift };
+                format!(
+                    "pkhtb {}, {}, {}, asr #{eff}",
+                    reg_name(rd),
+                    reg_name(rn),
+                    reg_name(rm)
+                )
+            } else if shift == 0 {
+                format!("pkhbt {}, {}, {}", reg_name(rd), reg_name(rn), reg_name(rm))
+            } else {
+                format!(
+                    "pkhbt {}, {}, {}, lsl #{shift}",
+                    reg_name(rd),
+                    reg_name(rn),
+                    reg_name(rm)
+                )
+            }
+        }
         Inst32::ExtendAdd {
             op,
             rd,

@@ -412,6 +412,7 @@ impl Uart {
                 }
             }
             b.rx_cleared_at = None;
+            b.refresh(view);
         });
     }
 
@@ -446,6 +447,7 @@ impl Peripheral for Uart {
                     if popped.is_some() {
                         b.rx_cleared_at = None;
                     }
+                    b.refresh(view);
                     popped.map_or(0, |(byte, _)| byte)
                 });
                 return Ok(byte);
@@ -721,5 +723,30 @@ mod tests {
         // (empty TX FIFO) but is not stored by the write.
         write_word(&mut uart, RIS_OFF, 0xFFFFFFFF);
         assert_eq!(read_word(&mut uart, RIS_OFF) & RIS_RX, 0);
+    }
+
+    /// `inject_rx` and `DR` lane-0 reads immediately refresh `RIS`/`MIS` and
+    /// `pending()` without waiting for a register write.
+    #[test]
+    fn inject_rx_and_dr_read_refresh_interrupt_pending_immediately() {
+        use crate::device::InterruptSource;
+        let mut uart = uart0();
+        enable(&mut uart);
+        // Unmask RXIM (bit 4); FIFO disabled so 1 byte triggers RXRIS.
+        write_word(&mut uart, IM_OFF, RIS_RX);
+        assert_eq!(uart.pending(), 0);
+        uart.inject_rx(&[0x55]);
+        assert_ne!(
+            uart.pending(),
+            0,
+            "inject_rx must assert pending immediately"
+        );
+        let b = uart.read(UART0_BASE + DR_OFF).unwrap();
+        assert_eq!(b, 0x55);
+        assert_eq!(
+            uart.pending(),
+            0,
+            "DR read must deassert pending immediately"
+        );
     }
 }

@@ -58,6 +58,10 @@ struct DacBehavior {
     ch2_dma: Vec<(u8, u8)>,
     /// Waveform state per channel: triangle counter + direction, and the
     /// noise LFSR (reset seed `0xAAA`).
+    /// Unified 12-bit right-aligned data holding registers (updated by
+    /// any 12R, 12L, 8R, or dual DHR write, matching silicon).
+    dhr1: u16,
+    dhr2: u16,
     tri1: u16,
     tri1_up: bool,
     lfsr1: u16,
@@ -85,6 +89,8 @@ impl Default for DacBehavior {
             // Default RM0008 Table 79: DAC_CH1 -> DMA2 Ch3, DAC_CH2 -> DMA2 Ch4.
             ch1_dma: vec![(1, 3)],
             ch2_dma: vec![(1, 4)],
+            dhr1: 0,
+            dhr2: 0,
             tri1: 0,
             tri1_up: true,
             lfsr1: LFSR_SEED,
@@ -159,6 +165,8 @@ impl DacBehavior {
         }
     }
     fn transfer_ch1(&mut self, view: &mut Registers<&mut [u32]>, val12: u32) {
+        let v = val12 & 0xFFF;
+        self.dhr1 = v as u16;
         let cr = view.get(CR);
         if cr & CR_EN1 == 0 {
             return;
@@ -167,10 +175,12 @@ impl DacBehavior {
         if cr & self.ten1_bit != 0 && cr & CR_DMAEN1 == 0 {
             return;
         }
-        view.set(DOR1, val12 & 0xFFF);
-        self.publish(val12 & 0xFFF);
+        view.set(DOR1, v);
+        self.publish(v);
     }
     fn transfer_ch2(&mut self, view: &mut Registers<&mut [u32]>, val12: u32) {
+        let v = val12 & 0xFFF;
+        self.dhr2 = v as u16;
         let cr = match view.try_get(CR) {
             Some(v) => v,
             None => return,
@@ -181,8 +191,8 @@ impl DacBehavior {
         if cr & self.ten2_bit != 0 && cr & CR_DMAEN2 == 0 {
             return;
         }
-        view.try_set(DOR2, val12 & 0xFFF);
-        self.publish(val12 & 0xFFF);
+        view.try_set(DOR2, v);
+        self.publish(v);
     }
     /// Amplitude mask from `MAMP[3:0]`: `(1 << (MAMP+1)) - 1`.
     fn wave_mask(mamp: u32) -> u32 {
@@ -197,7 +207,7 @@ impl DacBehavior {
     /// adds to the `DHR` base (clipped at full scale), like silicon.
     fn step_wave1(&mut self, view: &mut Registers<&mut [u32]>) {
         let cr = view.get(CR);
-        let base = view.get(DHR12R1) & 0xFFF;
+        let base = u32::from(self.dhr1) & 0xFFF;
         let mask = Self::wave_mask((cr >> CR_MAMP1_SHIFT) & 0xF);
         let out = if (cr >> CR_WAVE1_SHIFT) & 0x3 == 1 {
             self.lfsr1 = Self::lfsr_step(self.lfsr1);
@@ -225,10 +235,10 @@ impl DacBehavior {
     /// Step channel 2's waveform (mirror of channel 1).
     fn step_wave2(&mut self, view: &mut Registers<&mut [u32]>) {
         let cr = view.get(CR);
-        let base = match view.try_get(DHR12R2) {
-            Some(v) => v & 0xFFF,
-            None => return,
-        };
+        if view.try_get(DHR12R2).is_none() {
+            return;
+        }
+        let base = u32::from(self.dhr2) & 0xFFF;
         let mask = Self::wave_mask((cr >> CR_MAMP2_SHIFT) & 0xF);
         let out = if (cr >> CR_WAVE2_SHIFT) & 0x3 == 1 {
             self.lfsr2 = Self::lfsr_step(self.lfsr2);
@@ -270,6 +280,8 @@ impl Behavior for DacBehavior {
         false
     }
     fn reset(&mut self) {
+        self.dhr1 = 0;
+        self.dhr2 = 0;
         self.tri1 = 0;
         self.tri1_up = true;
         self.lfsr1 = LFSR_SEED;
@@ -300,7 +312,7 @@ impl Behavior for DacBehavior {
                         } else if (cr >> CR_WAVE1_SHIFT) & 0x3 != 0 {
                             self.step_wave1(view);
                         } else {
-                            let v = view.get(DHR12R1) & 0xFFF;
+                            let v = u32::from(self.dhr1) & 0xFFF;
                             view.set(DOR1, v);
                             self.publish(v);
                         }
@@ -315,8 +327,8 @@ impl Behavior for DacBehavior {
                             self.assert_dma(true);
                         } else if (cr >> CR_WAVE2_SHIFT) & 0x3 != 0 {
                             self.step_wave2(view);
-                        } else if let Some(v) = view.try_get(DHR12R2) {
-                            let v = v & 0xFFF;
+                        } else if view.try_get(DHR12R2).is_some() {
+                            let v = u32::from(self.dhr2) & 0xFFF;
                             view.try_set(DOR2, v);
                             self.publish(v);
                         }
@@ -336,7 +348,9 @@ impl Behavior for DacBehavior {
                 word
             }
             DHR8R1 => {
-                let v = word & 0xFF;
+                // RM0008/RM0090: 8-bit right-aligned data is left-shifted by 4
+                // into bits [11:4] of the 12-bit holding register.
+                let v = (word & 0xFF) << 4;
                 self.transfer_ch1(view, v);
                 word
             }
@@ -351,7 +365,7 @@ impl Behavior for DacBehavior {
                 word
             }
             DHR8R2 => {
-                let v = word & 0xFF;
+                let v = (word & 0xFF) << 4;
                 self.transfer_ch2(view, v);
                 word
             }
@@ -370,8 +384,8 @@ impl Behavior for DacBehavior {
                 word
             }
             DHR8RD => {
-                let v1 = word & 0xFF;
-                let v2 = (word >> 8) & 0xFF;
+                let v1 = (word & 0xFF) << 4;
+                let v2 = ((word >> 8) & 0xFF) << 4;
                 self.transfer_ch1(view, v1);
                 self.transfer_ch2(view, v2);
                 word
@@ -566,5 +580,35 @@ mod tests {
         write_word(&mut d, 0x00, 0x0000_0001); // EN1, direct
         write_word(&mut d, 0x08, 2048);
         assert_eq!(AnalogBusState::millivolts(&bus), Some(2048 * 3300 / 4095));
+    }
+
+    /// 8-bit right-aligned registers (`DHR8R1`/`DHR8R2`/`DHR8RD`) left-shift by
+    /// 4 into the 12-bit holding register, and `SWTRIGR` transfers from the
+    /// unified holding register regardless of which DHR alias was written.
+    #[test]
+    fn dac_dhr8r_shifts_left_by_4_and_swtrigr_uses_unified_dhr() {
+        let mut d = Dac::new_for::<Stm32f103>();
+        // Direct mode (EN1 | EN2, no triggers): DHR8R1 and DHR8R2 shift << 4.
+        write_word(&mut d, 0x00, 0x0001_0001);
+        write_word(&mut d, 0x10, 0xAB); // DHR8R1
+        assert_eq!(read_word(&mut d, 0x2C) & 0xFFF, 0xAB0);
+        write_word(&mut d, 0x1C, 0x5C); // DHR8R2
+        assert_eq!(read_word(&mut d, 0x30) & 0xFFF, 0x5C0);
+        // Dual 8-bit register DHR8RD (offset 0x28): low byte -> ch1, high byte -> ch2.
+        write_word(&mut d, 0x28, 0x0000_3412);
+        assert_eq!(read_word(&mut d, 0x2C) & 0xFFF, 0x120);
+        assert_eq!(read_word(&mut d, 0x30) & 0xFFF, 0x340);
+
+        // Triggered mode (EN1 | TEN1 | TSEL1=0 SW): write DHR12L1 then SWTRIGR.
+        write_word(&mut d, 0x00, 0x0000_0005);
+        write_word(&mut d, 0x0C, 0x0000_BEE0); // DHR12L1 -> 0xBEE
+        assert_eq!(read_word(&mut d, 0x2C) & 0xFFF, 0x120, "held until trigger");
+        write_word(&mut d, 0x04, 0x01); // SWTRIG1
+        assert_eq!(read_word(&mut d, 0x2C) & 0xFFF, 0xBEE);
+
+        // Triggered mode via DHR8R1 -> 0x7F0.
+        write_word(&mut d, 0x10, 0x7F);
+        write_word(&mut d, 0x04, 0x01);
+        assert_eq!(read_word(&mut d, 0x2C) & 0xFFF, 0x7F0);
     }
 }

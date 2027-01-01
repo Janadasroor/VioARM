@@ -388,7 +388,11 @@ pub fn sysclk_hz_for(rcc: u32, rcc2: u32, locked: bool, mosc_ready: bool) -> u32
     let bypass = cfg & BYPASS_BIT != 0;
     let pwrdn = cfg & PWRDN_BIT != 0;
     let usesysdiv = rcc & RCC_USESYSDIV != 0;
-    let div400 = usercc2 && (rcc2 & RCC2_DIV400 != 0);
+    // Apply MINSYSDIV floor + reserved substitution on the PLL path only
+    // (RCC p254: only when the PLL is being used; DIV400 note: only valid
+    // when BYPASS2=0).
+    let pll_in_use = !bypass && !pwrdn;
+    let div400 = usercc2 && pll_in_use && (rcc2 & RCC2_DIV400 != 0);
     let raw_sysdiv = if div400 {
         let s2 = (rcc2 >> SYSDIV_LSB) & RCC2_SYSDIV2_MASK;
         let lsb = (rcc2 & RCC2_SYSDIV2LSB) >> 22;
@@ -398,10 +402,6 @@ pub fn sysclk_hz_for(rcc: u32, rcc2: u32, locked: bool, mosc_ready: bool) -> u32
     } else {
         (rcc >> RCC_SYSDIV_SHIFT) & RCC_SYSDIV_MASK
     };
-    // Apply MINSYSDIV floor + reserved substitution on the PLL path only
-    // (RCC p254: only when the PLL is being used; DIV400 note: only valid
-    // when BYPASS2=0).
-    let pll_in_use = !bypass && !pwrdn;
     let sysdiv = if div400 {
         if !pll_in_use {
             raw_sysdiv
@@ -1393,5 +1393,22 @@ mod tests {
         write_word(&mut sys, RCC_OFF, rcc | RCC_PWRDN);
         assert_eq!(word(&mut sys, PLLSTAT_OFF) & PLLSTAT_LOCK, 0);
         assert_eq!(word(&mut sys, RIS_OFF) & RIS_PLLLRIS, 0);
+    }
+
+    /// `DIV400` and `SYSDIV2LSB` are ignored when `BYPASS2=1` (PLL bypassed):
+    /// divisor uses the 6-bit `SYSDIV2` field directly.
+    #[test]
+    fn div400_ignored_when_pll_bypassed() {
+        let rcc = RCC_USESYSDIV | RCC_BYPASS;
+        // USERCC2 | DIV400 | BYPASS2 | OSCSRC2=PIOSC (1) | SYSDIV2=3 (/4) | SYSDIV2LSB=1.
+        // With DIV400 wrongly applied, divisor would be ((3 << 1) | 1) + 1 = 8 (2 MHz);
+        // with DIV400 gated on !bypass && !pwrdn, divisor is 3 + 1 = 4 (4 MHz).
+        let rcc2 = RCC2_USERCC2
+            | RCC2_DIV400
+            | BYPASS_BIT
+            | (0x01 << 4)
+            | (3 << SYSDIV_LSB)
+            | RCC2_SYSDIV2LSB;
+        assert_eq!(sysclk_hz_for(rcc, rcc2, false, false), PIOSC_HZ / 4);
     }
 }

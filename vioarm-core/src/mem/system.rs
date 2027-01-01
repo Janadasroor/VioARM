@@ -67,6 +67,10 @@ pub struct SystemMemory<M: Bus> {
     /// Per-device APB timer domain (`tim_apb` of the device name), built
     /// with the window index. Saves a string match per device per tick.
     dev_apb: Vec<Option<u8>>,
+    /// Detected STM32 FLASH_ACR register `(addr, latency_mask)` when a
+    /// `"flash"` device is attached at a known STM32 address; `None` on
+    /// non-STM32 boards so wait-state sampling never probes unrelated MMIO.
+    flash_acr: Option<(u32, u32)>,
     /// NVIC lines currently inside their handler (consumed, not yet
     /// returned). While a line is active its source flag may legitimately
     /// stay set — firmware clears it inside the handler, which has not run
@@ -202,6 +206,7 @@ impl<M: Bus> SystemMemory<M> {
             route_force_linear: false,
             dev_index_max_len: 0,
             dev_apb: Vec::new(),
+            flash_acr: None,
             active: [0; crate::device::nvic::WORDS],
             active_stack: Vec::new(),
             nvic: Nvic::new(),
@@ -283,6 +288,20 @@ impl<M: Bus> SystemMemory<M> {
             .iter()
             .map(|d| Self::tim_apb(d.name()))
             .collect();
+        self.flash_acr = self.devices.iter().find_map(|d| {
+            if d.name() != "flash" {
+                return None;
+            }
+            for r in d.ranges() {
+                match r.base {
+                    0x4002_2000 => return Some((0x4002_2000, 0x7)),
+                    0x4002_3C00 => return Some((0x4002_3C00, 0xF)),
+                    0x5200_2000 => return Some((0x5200_2000, 0xF)),
+                    _ => {}
+                }
+            }
+            None
+        });
     }
 
     /// Route `addr` to the attached device index, attach-order-first.
@@ -924,12 +943,12 @@ impl<M: Bus> SystemMemory<M> {
     fn current_priority(&self, ipsr: u16) -> u8 {
         match ipsr {
             0 => u8::MAX,
-            // HardFault is priority -1: encoded as the highest possible
-            // (lowest numeric) priority, so nothing preempts it.
-            3 => 0,
-            4..=6 => self.scb.priority(ipsr as u8),
-            11 | 14 | 15 => self.scb.priority(ipsr as u8),
-            n => self.nvic.priority(u32::from(n - 16)),
+            // Reset (1), NMI (2, priority -2), and HardFault (3, priority -1)
+            // have fixed negative priorities: nothing configurable preempts them.
+            1..=3 => 0,
+            4..=6 | 11 | 14 | 15 => self.scb.priority(ipsr as u8),
+            n if n >= 16 => self.nvic.priority(u32::from(n - 16)),
+            _ => 0,
         }
     }
 
@@ -1012,7 +1031,9 @@ impl<M: Bus> SystemMemory<M> {
         // BusFault 5, UsageFault 6, SVCall 11, PendSV 14, SysTick 15, and
         // external IRQs >= 16) whose priority number is `>=` its value.
         // A zero BASEPRI never masks.
-        if basepri != 0 && (matches!(n, 4..=6 | 11) || n >= 14) && priority >= basepri {
+        let masked_basepri = basepri & crate::device::nvic::PRIO_MASK;
+        if masked_basepri != 0 && (matches!(n, 4..=6 | 11) || n >= 14) && priority >= masked_basepri
+        {
             return None;
         }
         // Only a strictly higher-priority (numerically lower) group preempts
@@ -1680,6 +1701,14 @@ impl<M: Bus> PeripheralBus for SystemMemory<M> {
         self.consume_exception(n);
     }
 
+    fn note_exception_entry(&mut self, n: u16) {
+        if let Ok(n8) = u8::try_from(n) {
+            if n8 != 0 && self.active_stack.last() != Some(&n8) {
+                self.active_stack.push(n8);
+            }
+        }
+    }
+
     fn note_exception_return(&mut self, n: u16) {
         if let Ok(n8) = u8::try_from(n) {
             if let Some(pos) = self.active_stack.iter().rposition(|&e| e == n8) {
@@ -1692,7 +1721,20 @@ impl<M: Bus> PeripheralBus for SystemMemory<M> {
             if bit < crate::device::nvic::MAX_LINES {
                 self.active[(bit / 32) as usize] &= !(1u32 << (bit % 32));
             }
+            self.latch_device_asserts();
         }
+    }
+
+    fn flash_wait_states(&mut self) -> u64 {
+        if self.dev_index_len != self.devices.len() {
+            self.rebuild_dev_index();
+        }
+        let Some((addr, mask)) = self.flash_acr else {
+            return 0;
+        };
+        self.read_word(addr)
+            .map(|v| u64::from(v & mask))
+            .unwrap_or(0)
     }
 
     fn tick_cycle(&mut self) {
@@ -3031,5 +3073,117 @@ mod tests {
         sys.perform_erase(FlashErase::Page(0x0800_0000), r, 0);
         sys.perform_erase(FlashErase::Range(0xFFFF_FFFE, 4), r, 1024);
         sys.perform_erase(FlashErase::Mass, r, 1024);
+    }
+
+    #[test]
+    fn nmi_current_priority_does_not_underflow_and_blocks_configurable_preemption() {
+        let mut sys = SystemMemory::new(ram());
+        // Enable and pend IRQ 0 at priority 0x00 (highest configurable).
+        sys.write_word(0xE000_E100, 1).unwrap();
+        sys.write_word(0xE000_E200, 1).unwrap();
+        // While executing inside NMI (ipsr == 2), current_priority must not
+        // underflow `ipsr - 16`, and IRQ 0 must not preempt NMI.
+        assert_eq!(sys.next_exception(false, false, 0, 2), None);
+        // Same for SecureFault (ipsr == 7).
+        assert_eq!(sys.next_exception(false, false, 0, 7), None);
+    }
+
+    #[test]
+    fn basepri_masks_low_unimplemented_bits() {
+        let mut sys = SystemMemory::new(ram());
+        // Enable and pend IRQ 0 with priority 0x40.
+        sys.write_word(0xE000_E100, 1).unwrap();
+        sys.write(0xE000_E400, 0x40).unwrap();
+        sys.write_word(0xE000_E200, 1).unwrap();
+        // BASEPRI = 0x41 masks to 0x40 (PRIO_MASK = 0xF0), which must block
+        // IRQ 0 at priority 0x40.
+        assert_eq!(sys.next_exception(false, false, 0x41, 0), None);
+        // BASEPRI = 0x0F masks to 0x00 (disabled), so IRQ 0 is allowed.
+        assert_eq!(sys.next_exception(false, false, 0x0F, 0), Some(16));
+    }
+
+    #[test]
+    fn note_exception_return_relatches_held_level_irq_immediately() {
+        use crate::device::InterruptSource;
+        struct HeldIrq;
+        impl Peripheral for HeldIrq {
+            fn name(&self) -> &'static str {
+                "held_irq"
+            }
+            fn ranges(&self) -> &[Region] {
+                &[Region {
+                    base: 0x4005_0000,
+                    len: 4,
+                }]
+            }
+            fn read(&mut self, _addr: u32) -> Result<u8, BusError> {
+                Ok(0)
+            }
+            fn write(&mut self, _addr: u32, _v: u8) -> Result<(), BusError> {
+                Ok(())
+            }
+        }
+        impl InterruptSource for HeldIrq {
+            fn exception_number(&self) -> Option<u8> {
+                Some(19)
+            }
+            fn pending(&self) -> u32 {
+                1
+            }
+        }
+
+        let mut sys = SystemMemory::new(ram());
+        sys.attach(Box::new(HeldIrq));
+        sys.write_word(0xE000_E100, 1 << 3).unwrap();
+        sys.tick_cycle();
+        assert_eq!(sys.next_exception(false, false, 0, 0), Some(19));
+        sys.acknowledge_exception(19);
+        assert_eq!(sys.next_exception(false, false, 0, 19), None);
+        // On exception return, the still-held level IRQ must re-latch
+        // immediately without waiting for another tick_cycle().
+        sys.note_exception_return(19);
+        assert_eq!(sys.next_exception(false, false, 0, 0), Some(19));
+    }
+
+    #[test]
+    fn flash_wait_states_ignores_non_flash_devices_at_0x4002_2000() {
+        use crate::device::InterruptSource;
+        struct FakeGpioI;
+        impl InterruptSource for FakeGpioI {}
+        impl Peripheral for FakeGpioI {
+            fn name(&self) -> &'static str {
+                "gpioi"
+            }
+            fn ranges(&self) -> &[Region] {
+                &[Region {
+                    base: 0x4002_2000,
+                    len: 0x400,
+                }]
+            }
+            fn read(&mut self, _addr: u32) -> Result<u8, BusError> {
+                Ok(0xFF)
+            }
+            fn write(&mut self, _addr: u32, _v: u8) -> Result<(), BusError> {
+                Ok(())
+            }
+        }
+        let mut sys = SystemMemory::new(ram());
+        sys.attach(Box::new(FakeGpioI));
+        assert_eq!(
+            sys.flash_wait_states(),
+            0,
+            "GPIOI at 0x4002_2000 must not be mistaken for STM32F1 FLASH_ACR"
+        );
+    }
+
+    #[test]
+    fn sync_svc_entry_updates_icsr_vectactive() {
+        let mut sys = SystemMemory::new(ram());
+        sys.note_exception_entry(11);
+        let icsr = sys.read_word(0xE000_ED04).unwrap();
+        assert_eq!(icsr & 0x1FF, 11, "ICSR.VECTACTIVE reflects active SVC");
+        sys.note_exception_return(11);
+        let icsr_after = sys.read_word(0xE000_ED04).unwrap();
+        assert_eq!(icsr_after & 0x1FF, 0, "ICSR.VECTACTIVE clears on return");
     }
 }
