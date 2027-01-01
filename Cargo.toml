@@ -3,7 +3,7 @@ resolver = "2"
 members = ["vioarm-svd-tables", "vioarm-core", "vioarm-cli", "vioarm-svd", "vioarm-gdb", "vioarm-qemu", "vioarm-jit-call", "vioarm-cosim", "xtask"]
 
 [workspace.package]
-version = "1.13.0"
+version = "1.13.1"
 edition = "2021"
 license = "MIT"
 rust-version = "1.83"
