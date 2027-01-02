@@ -60,10 +60,10 @@ jobs:
       matrix:
         include:
           - label: Linux x86_64
-            runner: ubuntu-24.04
+            runner: ubuntu-22.04
             arch: linux-x86_64
           - label: Linux arm64
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-22.04-arm
             arch: linux-arm64
     steps:
       - name: Assemble & Smoke-Test Bundle
@@ -104,7 +104,7 @@ jobs:
           TMPINIT=$(mktemp -d)
           trap 'rm -rf "$TMPINIT"' EXIT
           for cm in analog digital spice2poly tlines xtradev xtraevt; do
-            [ -f "${ROOT}/cm/${cm}.cm" ] && echo "codemodel ${ROOT}/cm/${cm}.cm" >> "${TMPINIT}/.spiceinit"
+            [ -f "${ROOT}/cm/${cm}.cm" ] && echo "codemodel ${ROOT}/cm/${cm}.cm" >> "${TMPINIT}/spinit"
           done
           export SPICE_SCRIPTS="${TMPINIT}"
           exec "${ROOT}/bin/ngspice" "$@"
@@ -123,12 +123,29 @@ jobs:
 
           In your SPICE netlist, point d_cosim to:
             simulation="./lib/libvioarm_xspice_shim.so"
+
+          Diagnostics:
+            VIOARM_TRACE_FAULTS=1 ./bin/vioarm-spice -b your_circuit.cir
+              Prints a one-line stderr warning (with PC, LR, CFSR, HFSR) if the
+              MCU enters HardFault/MemManage/BusFault/UsageFault/SecureFault or
+              locks up mid-simulation.
           EOF
 
           # Smoke tests
           "${PKG}/bin/vioarm-cli" --help >/dev/null
           if [ -x "${PKG}/bin/ngspice" ]; then
             "${PKG}/bin/vioarm-spice" --version
+            cat > smoke_cm.cir <<'CIR'
+          * Verify spinit loads XSPICE codemodels
+          v1 in 0 dc 2.0
+          a1 in out g1
+          .model g1 gain(gain=3.0)
+          r1 out 0 1k
+          .op
+          .end
+          CIR
+            "${PKG}/bin/vioarm-spice" -b smoke_cm.cir
+            rm -f smoke_cm.cir
           fi
           ldd "${PKG}/lib/libvioarm_xspice_shim.so" | grep -q "libvioarm_cosim.so"
           if ldd "${PKG}/lib/libvioarm_xspice_shim.so" | grep -q "not found"; then
@@ -175,10 +192,23 @@ jobs:
 
           @"
           @echo off
-          setlocal
-          set ROOT=%~dp0..
-          set PATH=%ROOT%\lib;%ROOT%\bin;%PATH%
+          setlocal enabledelayedexpansion
+          for %%I in ("%~dp0..") do set "ROOT=%%~fI"
+          set "PATH=%ROOT%\lib;%ROOT%\bin;%PATH%"
+          set "VIOARM_SHIM=%ROOT%\lib\vioarm_xspice_shim.dll"
+          set "TMPINIT=%TEMP%\vioarm_spice_%RANDOM%%RANDOM%"
+          mkdir "%TMPINIT%" 2>nul
+          set "ROOT_FWD=%ROOT:\=/%"
+          (
+            for %%C in (analog digital spice2poly tlines xtradev xtraevt) do (
+              if exist "%ROOT%\cm\%%C.cm" echo codemodel %ROOT_FWD%/cm/%%C.cm
+            )
+          ) > "%TMPINIT%\spinit"
+          set "SPICE_SCRIPTS=%TMPINIT%"
           "%ROOT%\bin\ngspice.exe" %*
+          set "RC=%ERRORLEVEL%"
+          rmdir /s /q "%TMPINIT%" 2>nul
+          exit /b %RC%
           "@ | Set-Content -Path "$pkg\bin\vioarm-spice.cmd" -Encoding ASCII
 
           @"
@@ -188,6 +218,10 @@ jobs:
 
           Usage:
             bin\vioarm-cli.exe --help
+            bin\vioarm-spice.cmd -b your_circuit.cir
+
+          Diagnostics:
+            set VIOARM_TRACE_FAULTS=1
             bin\vioarm-spice.cmd -b your_circuit.cir
           "@ | Set-Content -Path "$pkg\README_COSIM_BUNDLE.txt" -Encoding ASCII
 

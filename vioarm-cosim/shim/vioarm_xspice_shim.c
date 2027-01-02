@@ -70,6 +70,9 @@ typedef struct {
     double last_time;
     uint64_t last_quantum;
     uint8_t halted_logged;
+    uint8_t trace_faults;
+    uint32_t last_fault_ipsr;
+    uint32_t last_fault_cfsr;
     double cached_dac[NUM_DAC_CH];
     unsigned int in_count;
     unsigned int out_count;
@@ -483,6 +486,101 @@ static void vioarm_in(struct co_info *pinfo, unsigned int bit, Digital_t *val) {
     shim_unlock();
 }
 
+static uint8_t env_flag_enabled(const char *name) {
+    const char *v = getenv(name);
+    if (!v || !*v) return 0;
+    if (strcmp(v, "0") == 0 || strcasecmp(v, "false") == 0 ||
+        strcasecmp(v, "no") == 0 || strcasecmp(v, "off") == 0) {
+        return 0;
+    }
+    return 1;
+}
+
+static uint32_t read_u32_le(struct VioArmHandle *vio, uint32_t addr) {
+    uint32_t val = 0;
+    for (uint32_t i = 0; i < 4; i++) {
+        uint8_t b = 0;
+        if (vioarm_cosim_read_data(vio, addr + i, &b) != 0) return 0;
+        val |= ((uint32_t)b) << (i * 8u);
+    }
+    return val;
+}
+
+static const char *fault_ipsr_name(uint32_t ipsr) {
+    switch (ipsr) {
+    case 3u: return "HardFault";
+    case 4u: return "MemManage";
+    case 5u: return "BusFault";
+    case 6u: return "UsageFault";
+    case 7u: return "SecureFault";
+    default: return NULL;
+    }
+}
+
+static void format_cfsr_flags(uint32_t cfsr, char *buf, size_t cap) {
+    static const struct { uint32_t bit; const char *name; } k_flags[] = {
+        { 1u << 0,  "IACCVIOL"    },
+        { 1u << 1,  "DACCVIOL"    },
+        { 1u << 3,  "MUNSTKERR"   },
+        { 1u << 4,  "MSTKERR"     },
+        { 1u << 5,  "MLSPERR"     },
+        { 1u << 8,  "IBUSERR"     },
+        { 1u << 9,  "PRECISERR"   },
+        { 1u << 10, "IMPRECISERR" },
+        { 1u << 11, "UNSTKERR"    },
+        { 1u << 12, "STKERR"      },
+        { 1u << 13, "LSPERR"      },
+        { 1u << 16, "UNDEFINSTR"  },
+        { 1u << 17, "INVSTATE"    },
+        { 1u << 18, "INVPC"       },
+        { 1u << 19, "NOCP"        },
+        { 1u << 20, "STKOF"       },
+        { 1u << 24, "UNALIGNED"   },
+        { 1u << 25, "DIVBYZERO"   },
+    };
+    if (!buf || cap == 0) return;
+    buf[0] = '\0';
+    size_t pos = 0;
+    for (size_t i = 0; i < sizeof(k_flags) / sizeof(k_flags[0]); i++) {
+        if ((cfsr & k_flags[i].bit) == 0u) continue;
+        int n = snprintf(buf + pos, cap - pos, "%s%s",
+                         pos > 0 ? "," : "", k_flags[i].name);
+        if (n < 0 || (size_t)n >= cap - pos) {
+            pos = cap - 1;
+            break;
+        }
+        pos += (size_t)n;
+    }
+}
+
+static void check_and_warn_fault_locked(ShimCtx *ctx, double sim_time) {
+    if (!ctx || !ctx->vio || !ctx->trace_faults) return;
+    uint32_t xpsr = 0;
+    if (vioarm_cosim_reg_read(ctx->vio, 16u, &xpsr) != 0) return;
+    uint32_t ipsr = xpsr & 0x1FFu;
+    const char *fname = fault_ipsr_name(ipsr);
+    if (!fname) {
+        ctx->last_fault_ipsr = 0;
+        ctx->last_fault_cfsr = 0;
+        return;
+    }
+    uint32_t cfsr = read_u32_le(ctx->vio, 0xE000ED28u);
+    uint32_t hfsr = read_u32_le(ctx->vio, 0xE000ED2Cu);
+    if (ipsr != ctx->last_fault_ipsr || cfsr != ctx->last_fault_cfsr) {
+        uint32_t pc = vioarm_cosim_get_pc(ctx->vio);
+        uint32_t lr = 0;
+        (void)vioarm_cosim_reg_read(ctx->vio, 14u, &lr);
+        char flags[192];
+        format_cfsr_flags(cfsr, flags, sizeof(flags));
+        fprintf(stderr,
+                "vioarm_xspice_shim: WARNING t=%.9gs chip%d %s (IPSR=%u) pc=0x%08x lr=0x%08x cfsr=0x%08x%s%s%s hfsr=0x%08x\n",
+                sim_time, ctx->chip_slot, fname, ipsr, pc, lr, cfsr,
+                flags[0] ? "(" : "", flags, flags[0] ? ")" : "", hfsr);
+        ctx->last_fault_ipsr = ipsr;
+        ctx->last_fault_cfsr = cfsr;
+    }
+}
+
 static void vioarm_step(struct co_info *pinfo) {
     if (!pinfo) return;
     double target = pinfo->vtime;
@@ -523,13 +621,16 @@ static void vioarm_step(struct co_info *pinfo) {
         } else if (rc > 0) {
             if (!ctx->halted_logged) {
                 const char *kind = (rc == VIOARM_STEP_BREAKPOINT) ? "breakpoint" : "halted";
-                fprintf(stderr, "vioarm_xspice_shim: step_duration(%.9g) %s (%d): %s\n",
-                        dt, kind, rc, vioarm_cosim_last_error());
+                uint32_t pc = vioarm_cosim_get_pc(ctx->vio);
+                fprintf(stderr,
+                        "vioarm_xspice_shim: WARNING t=%.9gs chip%d %s (%d) pc=0x%08x: %s\n",
+                        target, ctx->chip_slot, kind, rc, pc, vioarm_cosim_last_error());
                 ctx->halted_logged = 1;
             }
         } else {
             ctx->halted_logged = 0;
         }
+        check_and_warn_fault_locked(ctx, target);
         uint32_t hz_after = vioarm_cosim_cpu_hz(ctx->vio);
         uint64_t cyc_after = vioarm_cosim_get_cycles(ctx->vio);
         if (rc == 0 && hz_before > 0 && hz_after == hz_before && cyc_after >= cyc_before) {
@@ -633,6 +734,7 @@ void Cosim_setup(struct co_info *pinfo) {
         return;
     }
     ctx->chip_slot = -1;
+    ctx->trace_faults = env_flag_enabled("VIOARM_TRACE_FAULTS");
 
     if (parse_pin_list(in_spec, ctx->in_pins, MAX_PINS, &ctx->in_count) != 0 ||
         parse_pin_list(out_spec, ctx->out_pins, MAX_PINS, &ctx->out_count) != 0 ||
